@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "anti-analysis-seeker",
   "package": "anti_analysis",
-  "source": {"repo": "y637F9QQ2x/anti-analysis-seeker", "ref": "1.0.0"},
+  "source": {"repo": "y637F9QQ2x/anti-analysis-seeker", "ref": "1.0.1"},
   "tools": [
     {"name": "anti-analysis-seeker.scan", "requirement": "raw_bytes", "bn_sources": []},
     {

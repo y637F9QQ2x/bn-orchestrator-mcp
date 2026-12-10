@@ -209,7 +209,7 @@ def address_schema(description: str) -> Dict[str, Any]:
 
 
 def offset_schema(description: str = "Index of the first item to return (paging; default 0).") -> Dict[str, Any]:
-    return {"type": "integer", "minimum": 0, "default": 0, "description": description}
+    return {"type": "integer", "minimum": 0, "maximum": SAFE_INTEGER, "default": 0, "description": description}
 
 
 def limit_schema(default: int = DEFAULT_PAGE_LIMIT, maximum: int = MAX_PAGE_LIMIT, description: Optional[str] = None) -> Dict[str, Any]:

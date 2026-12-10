@@ -575,9 +575,7 @@ precise.
   slices (see `deep_search.regex_scan_limits` and `byte_atlas._shannon_entropy`). A scan inside a core that
   the adapter cannot cut into pieces -- one regex call over the whole buffer -- is fixed in the core, by
   searching in windows that overlap by the longest match (a regex that repeats a unit without bound, such as
-  printable-string extraction, follows a run that reaches the end of a window into the next one). Known
-  cases: the 1.0.0 cores of `anti-analysis-seeker` (`matchers.extract_strings`, `hexpattern.HexPattern.finditer`)
-  and `go-recover` (`recover._find_build_version`), about half a second per 32 MiB each.
+  printable-string extraction, follows a run that reaches the end of a window into the next one).
 
 ## 14. Manifest fragment
 

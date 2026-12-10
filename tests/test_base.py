@@ -502,6 +502,11 @@ def test_schema_fragments():
     assert validator.is_valid("0xffffffffffffffff") and validator.is_valid((1 << 53) - 1)
     assert not validator.is_valid(1 << 53)  # a larger address is a string, which no JSON parser rounds
     assert offset_schema()["default"] == 0
+    off = offset_schema()
+    assert off["minimum"] == 0 and off["maximum"] == (1 << 53) - 1 == base.SAFE_INTEGER
+    off_validator = base.StrictValidator(off)
+    assert off_validator.is_valid(0) and off_validator.is_valid((1 << 53) - 1)
+    assert not off_validator.is_valid(1 << 53)  # beyond JSON safe integer; rejected at input, not echoed back as internal_error
     assert limit_schema()["default"] == 100
     assert limit_schema(5, 20, "Rows.")["description"] == "Rows."
     for bad in ((0, 10), (11, 10), (5, 10_001)):

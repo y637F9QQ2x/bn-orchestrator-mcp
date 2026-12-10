@@ -1,7 +1,7 @@
 # bn-orchestrator-mcp
 
 An [MCP](https://modelcontextprotocol.io) server that lets an LLM orchestrate a suite of 40 Binary Ninja
-reverse-engineering extensions by Kazuma Matsumoto (`pe-triage`, `deep-search`, `call-paths`,
+reverse-engineering extensions (`pe-triage`, `deep-search`, `call-paths`,
 `go-recover`, ...). It exposes the pure-Python analysis cores of those plugins as MCP tools, so that one
 model, in one conversation, can triage a binary, recover its metadata, resolve API hashes, ordinals and
 system calls, decode strings, hunt for indicators and reason over call graphs, cross-references and IL.
@@ -699,10 +699,7 @@ within fixed limits:
   every other thread, the protocol included. `deep-search` bounds the work of every regex call from the
   expression itself (smaller blocks, the start of very long lines, for expressions that can rescan text
   from every start position) and refuses expressions too costly for any useful buffer; argument schema
-  patterns are anchored and repeat no group without a bound. Known exception: in the 1.0.0 cores of
-  `anti-analysis-seeker` (string extraction, byte patterns without a literal prefix) and `go-recover` (the
-  fallback search for the Go version), one regex call covers the whole file, about half a second of GIL
-  time per 32 MiB.
+  patterns are anchored and repeat no group without a bound.
 - The package never uses `eval`, `exec`, subprocesses, sockets or other network access.
 - Standard output is reserved for the protocol; stray output from any code goes to stderr.
 
