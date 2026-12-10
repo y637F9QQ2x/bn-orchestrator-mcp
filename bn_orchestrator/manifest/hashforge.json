@@ -1,0 +1,15 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "hashforge",
+  "package": "hashforge",
+  "source": {"repo": "y637F9QQ2x/hashforge", "ref": "1.0.0"},
+  "tools": [
+    {"name": "hashforge.compute_hash", "requirement": "none", "bn_sources": []},
+    {"name": "hashforge.identify", "requirement": "none", "bn_sources": []},
+    {"name": "hashforge.resolve_hashes", "requirement": "none", "bn_sources": []},
+    {"name": "hashforge.find_tables", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "hashforge.list_exports", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "hashforge.resolve_constants", "requirement": "bn_analysis", "bn_sources": ["fetch_disassembly", "get_il", "bn_il_search", "decompile_function", "bn_decompile", "bn_functions"]}
+  ],
+  "note": "HashForge (offline API-hash resolver). compute_hash (none): hash one export name with the 22 built-in algorithms and custom hash-language programs; input name, optional module, algorithms, custom_algorithms. identify (none): find the algorithm, XOR/additive key or ROR rotation behind name/hash samples; input samples [{name, hash}]. resolve_hashes (none): resolve 32-bit values against the bundled Windows export corpus plus caller-supplied exports; input values, resolution options (algorithms, custom_algorithms, xor_key, min_value, use_bundled, exports). find_tables (raw_bytes): scan any file's bytes for runs of known API hashes (uint32 or uint64 slots); input path, word_sizes, min_run, big_endian, unaligned, max_tables, resolution options. list_exports (raw_bytes): export names of a PE image from its export directory, optionally hashed; input path, algorithms. resolve_constants (bn_analysis): resolve constants of functions taken from Binary Ninja disassembly or IL (analysis.constants, analysis.lines, analysis.functions) and return the comment and inline label the plugin would write; it never derives constants from file bytes."
+}

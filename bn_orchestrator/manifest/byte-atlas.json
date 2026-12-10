@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "byte-atlas",
+  "package": "byte_atlas",
+  "source": {"repo": "y637F9QQ2x/byte-atlas", "ref": "1.0.0"},
+  "tools": [
+    {"name": "byte-atlas.find_regions", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "byte-atlas.compute_entropy", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "byte-atlas.compute_byte_pairs", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "byte-atlas.resolve_pixel", "requirement": "none", "bn_sources": []}
+  ],
+  "note": "Byte Atlas (Hilbert curve and entropy binary visualization). Its core analyses bytes only, so the file tools are raw_bytes and accept any format. find_regions (path; optional file_offset/length, block, threshold, merge_gap, max_regions, offset/limit): high-entropy regions by file offset with chi-square randomness verdicts, via regions.scan_source, regions.combine_scans and statistics.randomness as in the plugin's region report. compute_entropy (path; optional file_offset/length, block, columns): Shannon entropy, byte classes, randomness and an entropy profile, via entropy.shannon_entropy, entropy.class_histogram, statistics.randomness and a profile.EntropyProfile filled by regions.scan_source as the plugin fills its entropy chart. The file is scanned as one piece (as the plugin scans a raw file), so a region may cross a section boundary that the plugin, scanning each section's file range separately, would split at. compute_byte_pairs (path; optional file_offset/length, max_bytes): byte-pair counts and the top 10 pairs, via renderer.digraph_map_source; the PNG is described by size and SHA-256 only. resolve_pixel (length, order, x/y or source_offset; requirement none): pixel <-> source-offset mapping of a Hilbert map, via renderer.plan_layout and navigation.pixel_range/pixel_of_offset/tiles. Not offered: rendering Hilbert maps (images are never returned in bulk), and placing regions at virtual addresses with section, permission and function-overlap columns, which needs each segment's file offset (Segment.data_offset) that the Binary Ninja MCP server's list_segments does not report; a bn_analysis tool can be added once a source for segment file offsets exists."
+}

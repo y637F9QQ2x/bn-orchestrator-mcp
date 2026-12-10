@@ -1,0 +1,14 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "coverage-explorer",
+  "package": "coverage_explorer",
+  "source": {"repo": "y637F9QQ2x/coverage-explorer", "ref": "1.0.0"},
+  "tools": [
+    {"name": "coverage-explorer.parse_coverage", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "coverage-explorer.match_modules", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "coverage-explorer.compute_coverage", "requirement": "bn_analysis", "bn_sources": ["bn_binary_info", "bn_functions", "bn_cfg"]},
+    {"name": "coverage-explorer.find_frontier", "requirement": "bn_analysis", "bn_sources": ["bn_binary_info", "bn_functions", "bn_cfg"]},
+    {"name": "coverage-explorer.compute_set", "requirement": "bn_analysis", "bn_sources": ["bn_binary_info", "bn_functions", "bn_cfg"]}
+  ],
+  "note": "Coverage Explorer: code coverage (drcov, module+offset, address lists) mapped onto basic blocks, with set algebra and the coverage frontier. parse_coverage (raw_bytes; input: path of a coverage file) reports the format, module table and record totals. match_modules (raw_bytes; input: path of a coverage file and binary_path of the analysed binary) decides which coverage modules are the binary by PE identity, name, stem or size. compute_coverage, find_frontier and compute_set (bn_analysis) need Binary Ninja's basic blocks and CFG edges, supplied as analysis = {binary: {name, image_base, size?, pe_timestamp?, pe_checksum?} from bn_binary_info, functions: [{address, name?, blocks: [{start, end}], edges?: [{source, target}], unresolved?}] from bn_functions + bn_cfg (level disasm)}; the coverage comes from a file (path, or a_path..d_path for compute_set) or inline records. compute_coverage reports per-function block/byte coverage, find_frontier the covered blocks with uncovered successors ranked by uncovered code behind them, compute_set the blocks selected by an expression such as 'B - A'. Instruction-level detail (partly executed blocks per instruction, frontier branch addresses) needs Binary Ninja's instruction lists and is not offered."
+}

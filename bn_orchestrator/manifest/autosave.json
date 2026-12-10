@@ -1,0 +1,27 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "autosave",
+  "package": "autosave",
+  "source": {
+    "repo": "y637F9QQ2x/autosave",
+    "ref": "1.0.0"
+  },
+  "tools": [
+    {
+      "name": "autosave.verify_database",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "autosave.compute_retention",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "autosave.lint_settings",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ],
+  "note": "Autosave (Periodic database autosave with rolling backups) saves and backs up open Binary Ninja databases inside a live session; that part of its core reads and writes files and is not exposed. autosave.verify_database (raw_bytes; input: path of a .bndb or backup) checks that the file is a complete SQLite database with sqlite_header.parse_header and the size checks of inspect_database_file. autosave.compute_retention (none; input: database_name, backups [{name, size}], optional naming/max_backups/keep_hourly/keep_daily/max_backup_mib/day_offset/protect/offset/limit) shows which backups the retention policy keeps and deletes (RetentionPolicy.plan; nothing is deleted; kept and deleted lists are paged). autosave.lint_settings (none; input: settings object, optional database_name/now) validates autosave.* settings with config.coerce_config. No tool needs Binary Ninja analysis."
+}

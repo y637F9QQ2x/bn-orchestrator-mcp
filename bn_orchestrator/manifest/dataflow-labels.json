@@ -1,0 +1,15 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "dataflow-labels",
+  "package": "dataflow_labels",
+  "source": {"repo": "y637F9QQ2x/dataflow-labels", "ref": "1.0.0"},
+  "tools": [
+    {
+      "name": "dataflow-labels.scan",
+      "requirement": "bn_analysis",
+      "bn_sources": ["bn_functions", "get_il", "bn_ssa_def", "bn_ssa_uses", "bn_callees", "bn_var_refs"]
+    },
+    {"name": "dataflow-labels.parse_rules", "requirement": "none", "bn_sources": []}
+  ],
+  "note": "Dataflow Labels (user-defined taint propagation over MLIL SSA). scan: find labeled data reaching sinks; input: analysis = {functions [{address, name, returns, ...}], defs [{function, var name#version, kind, operands, callee, args, index, address}], call_sites [{function, address, callee, callee_name, args, outputs, memory_out, writes, kind}], contents} built from get_il view=mlil ssa=true, bn_functions and bn_callees, plus optional rules, manual_sources, manual_sinks, unknown_calls, budget limits and alert paging; output: alerts (most severe first, with arguments, traces and the site comment), labeled variables, statistics. Core entry points: analysis.analyze, rules.default_rules / rules.rules_from_dict, engine.Budget, reporter.severity_order, analysis.comment_for_alerts, analysis.labeled_variables. parse_rules: validate a rules document or return the built-in rules in canonical form (rules.rules_from_dict, rules.rules_to_dict). The core has no byte-level parser of executables, so there is no raw_bytes tool; an export-file input for the plugin's alerts JSON and stored snapshot would be wanted."
+}

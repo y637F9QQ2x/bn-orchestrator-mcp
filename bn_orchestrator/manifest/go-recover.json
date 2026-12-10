@@ -1,0 +1,56 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "go-recover",
+  "package": "go_recover",
+  "source": {
+    "repo": "y637F9QQ2x/go-recover",
+    "ref": "1.0.0"
+  },
+  "tools": [
+    {
+      "name": "go-recover.identify",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "go-recover.scan",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "go-recover.parse_buildinfo",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "go-recover.list_functions",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "go-recover.list_types",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "go-recover.list_itabs",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "go-recover.resolve_lines",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "go-recover.resolve_functions",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "function_at",
+        "search_functions_by_name"
+      ]
+    }
+  ],
+  "note": "Go Metadata Recovery. The core decodes Go runtime metadata from file bytes (core.recover.analyze_file: ELF/PE/Mach-O container, build info, pclntab, moduledata, type descriptors, itabs), so the recovery tools are raw_bytes and take path (+ optional arch for fat Mach-O). identify: is it Go, version, pclntab/moduledata location, build info headline. scan: Recover All summary (function/type/itab counts, top packages, split text sections). parse_buildinfo: Go version, main module, build settings, dependencies (paged). list_functions: pclntab functions with package and entry file:line (filters, paged). list_types: type descriptors with fields, methods and interface methods (filters, paged). list_itabs: interface tables (paged). resolve_lines: source ranges and inlined calls of the function containing an address (paged). resolve_functions is bn_analysis: analysis.functions is Binary Ninja's current {address, name} list (bn_functions), plus path for the pclntab; it returns the plugin's create/rename/unchanged/keep plan with symbols and [go-recover] comments (paged)."
+}

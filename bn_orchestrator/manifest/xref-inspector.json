@@ -1,0 +1,47 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "xref-inspector",
+  "package": "xref_inspector",
+  "source": {
+    "repo": "y637F9QQ2x/xref-inspector",
+    "ref": "1.0.0"
+  },
+  "tools": [
+    {
+      "name": "xref-inspector.classify_xrefs",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_xrefs",
+        "get_il",
+        "bn_il_search",
+        "fetch_disassembly",
+        "bn_functions",
+        "get_type_info",
+        "bn_bytes_at",
+        "bn_binary_info"
+      ]
+    },
+    {
+      "name": "xref-inspector.classify_field_xrefs",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "get_xrefs_to_field",
+        "get_il",
+        "bn_il_search",
+        "fetch_disassembly",
+        "bn_functions",
+        "get_type_info"
+      ]
+    },
+    {
+      "name": "xref-inspector.classify_paths",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "get_il",
+        "bn_il_search",
+        "bn_xrefs"
+      ]
+    }
+  ],
+  "note": "Xref Inspector: cross-references classified by access type (read, write, address taken, call, unknown). Every tool is bn_analysis: the core classifies Binary Ninja IL expressions by operation and operand role and cannot compute anything from file bytes, so no tool takes a path or derives IL. classify_xrefs takes analysis = {sites: [{address, function?, disassembly?, instructions: [{il_level MLIL|LLIL, text, nodes}]}], data_refs?, functions?, layout?, address_bits?} plus the target start/end, and runs the plugin's site search (constants in MLIL, then LLIL, then data-flow values); classify_field_xrefs takes the same sites with HLIL|MLIL instructions plus type_name/member/field_offset and finds the member accesses; both return per-kind counts, per-function and per-field summaries and filtered, sorted, paginated rows. classify_paths takes analysis = {references: [{path: [{op, role, position?, label?}], leaf_op?}]} and classifies each chain. Each IL instruction is a pre-order node list whose nodes carry the operation name, the sub-expression operands by role, the integer operands and, for the data-flow tier, the value Binary Ninja's data flow knows. The Binary Ninja MCP server prints IL as text only, so the caller transcribes that structure; a structured IL-tree export (operation, detailed_operands, address, size, value per expression) is wanted, as is an input for the plugin's own JSON/CSV export files."
+}

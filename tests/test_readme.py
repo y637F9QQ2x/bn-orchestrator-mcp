@@ -1,0 +1,105 @@
+"""The README documents the shipped catalogue and configuration exactly (it cannot drift from the code)."""
+
+from __future__ import annotations
+
+import collections
+import os
+import re
+
+from bn_orchestrator import config as config_module
+from bn_orchestrator.config import Config
+from bn_orchestrator.registry import Registry
+from conftest import REPO_ROOT
+
+#: A row of a catalog table: | plugin (Name) or nothing | `tool` | `requirement` | title |
+_ROW = re.compile(r"^\| (?P<plugin>[^|]*) \| `(?P<tool>[a-z0-9-]+\.[a-z0-9_]+)` \| `(?P<requirement>[a-z_]+)` \| "
+                  r"(?P<title>[^|]+?) \|$")
+
+
+def readme() -> str:
+    with open(os.path.join(REPO_ROOT, "README.md"), encoding="utf-8") as handle:
+        return handle.read()
+
+
+def catalog_section(text: str) -> str:
+    start = text.index("\n## Tool catalog\n")
+    return text[start:text.index("\n## ", start + 1)]
+
+
+def shipped():
+    return Registry.discover(Config()).list_tools()
+
+
+def test_the_catalog_lists_every_plugin_tool_once_with_its_requirement_and_title():
+    rows = [match.groupdict() for match in map(_ROW.match, catalog_section(readme()).splitlines()) if match]
+    listed = collections.Counter(row["tool"] for row in rows)
+    assert [tool for tool, count in listed.items() if count > 1] == []
+    expected = {spec.name: (spec.requirement, spec.title) for spec in shipped() if spec.plugin != "orchestrator"}
+    found = {row["tool"]: (row["requirement"], row["title"]) for row in rows}
+    assert sorted(set(expected) - set(found)) == [], "tools missing from the README catalog"
+    assert sorted(set(found) - set(expected)) == [], "README catalog rows for tools that do not exist"
+    wrong = {tool: (found[tool], expected[tool]) for tool in expected if found[tool] != expected[tool]}
+    assert wrong == {}, "README rows whose requirement or title differ from the tool (found, expected)"
+    # a plugin's rows sit together, introduced once by "plugin-id (Name)"
+    plugins = [row["plugin"].split(" ")[0] for row in rows if row["plugin"].strip()]
+    assert len(plugins) == len(set(plugins)) == len({tool.split(".")[0] for tool in found})
+    current = None
+    for row in rows:
+        current = row["plugin"].split(" ")[0] if row["plugin"].strip() else current
+        assert row["tool"].split(".")[0] == current, row["tool"]
+
+
+def test_the_stated_counts_match_the_catalogue():
+    text = " ".join(readme().split())  # paragraphs rewrap freely
+    specs = shipped()
+    every = collections.Counter(spec.requirement for spec in specs)
+    plugin = collections.Counter(spec.requirement for spec in specs if spec.plugin != "orchestrator")
+    own = len(specs) - sum(plugin.values())
+    assert (f"It offers **{len(specs)} tools**: {own} `orchestrator.*` tools of its own and {sum(plugin.values())} "
+            "tools over the cores of the 40 plugins.") in text
+    assert (f"By requirement, {every['raw_bytes']} tools read a file (`raw_bytes`), {every['bn_analysis']} take data "
+            f"from Binary Ninja (`bn_analysis`) and {every['none']} need only their arguments (`none`)") in text
+    assert (f"{len(specs)} tools: {own} `orchestrator.*` tools") in text
+    assert (f"and {sum(plugin.values())} plugin tools, of which {plugin['raw_bytes']} read a file (`raw_bytes`), "
+            f"{plugin['bn_analysis']} take Binary Ninja data (`bn_analysis`) and {plugin['none']} need only their "
+            "arguments (`none`)") in text
+    assert (f"Counting the orchestrator's own: {every['raw_bytes']} `raw_bytes`, {every['bn_analysis']} "
+            f"`bn_analysis`, {every['none']} `none`.") in text
+    assert f"The {every['bn_analysis']} `bn_analysis` tools need data that only Binary Ninja has" in text
+
+
+def test_the_orchestrator_tools_are_documented():
+    text = readme()
+    for spec in shipped():
+        if spec.plugin == "orchestrator":
+            assert re.search(rf"^\| `{re.escape(spec.name)}` \| `{spec.requirement}` \| ", text, re.MULTILINE), spec.name
+
+
+def test_every_setting_is_documented():
+    text = readme()
+    names = {value for key, value in vars(config_module).items() if key.startswith("ENV_")}
+    names |= {"BN_ORCH_LOG_LEVEL", "BN_EXTENSIONS_PATH"}
+    for name in sorted(names):
+        assert re.search(rf"^\| `{name}` \| ", text, re.MULTILINE), f"{name} is missing from the configuration table"
+
+
+def test_the_adapter_contract_counts_every_plugin_tool():
+    with open(os.path.join(REPO_ROOT, "docs", "adapter-contract.md"), encoding="utf-8") as handle:
+        section = handle.read().split("\n## 18. The 40 plugins\n", 1)[1]
+    counts = collections.defaultdict(collections.Counter)
+    for spec in shipped():
+        if spec.plugin != "orchestrator":
+            counts[spec.plugin][spec.requirement] += 1
+    row = re.compile(r"^\| ([a-z0-9-]+) \| [a-z_]+ \| (\d+) \| (\d+) \| (\d+) \| (\d+) \|$", re.MULTILINE)
+    found = {match.group(1): tuple(int(match.group(index)) for index in range(2, 6)) for match in row.finditer(section)}
+    expected = {plugin: (c["raw_bytes"], c["bn_analysis"], c["none"], sum(c.values())) for plugin, c in counts.items()}
+    assert found == expected
+    total = tuple(sum(values[index] for values in expected.values()) for index in range(4))
+    assert "| **all 40** | | **%d** | **%d** | **%d** | **%d** |" % total in section
+
+
+def test_the_clone_loop_names_every_plugin():
+    from bn_orchestrator.plugins import KNOWN_PLUGINS
+
+    loop = readme().split("for id in ", 1)[1].split("; do", 1)[0]
+    assert sorted(loop.replace("\\", " ").split()) == sorted(KNOWN_PLUGINS)

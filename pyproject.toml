@@ -1,0 +1,76 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bn-orchestrator-mcp"
+version = "1.0.0"
+description = "MCP server that lets an LLM orchestrate the pure-Python analysis cores of a Binary Ninja extension suite"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Kazuma Matsumoto" }]
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=1.27,<2",
+    "anyio>=4.5",
+    "jsonschema>=4.20",
+]
+keywords = ["mcp", "model-context-protocol", "binary-ninja", "reverse-engineering", "binary-analysis", "llm"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: Software Development :: Disassemblers",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10", "coverage[toml]>=7.5"]
+
+[project.scripts]
+bn-orchestrator-mcp = "bn_orchestrator.server:main"
+
+[project.urls]
+Homepage = "https://github.com/y637F9QQ2x/bn-orchestrator-mcp"
+Repository = "https://github.com/y637F9QQ2x/bn-orchestrator-mcp"
+Issues = "https://github.com/y637F9QQ2x/bn-orchestrator-mcp/issues"
+
+[tool.setuptools.packages.find]
+include = ["bn_orchestrator*"]
+
+[tool.setuptools.package-data]
+"bn_orchestrator.manifest" = ["*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+filterwarnings = [
+    # emitted by anyio's pytest plugin under pytest 9 (third-party, harmless)
+    "ignore:_pytest.python.CallSpec2 has been renamed",
+]
+markers = [
+    "real_binaries: reads uncontrolled system binaries; runs only when BN_ORCH_REAL_BINARIES is set",
+    "suite: imports the real plugin cores of a local suite checkout; skipped when none is found",
+]
+
+[tool.coverage.run]
+source_pkgs = ["bn_orchestrator"]
+branch = true
+# The two-line ``python -m`` shim only runs in a child process (tests/test_e2e_stdio.py).
+omit = ["*/bn_orchestrator/__main__.py"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+skip_covered = false
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]

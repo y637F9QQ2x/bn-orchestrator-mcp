@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "work-list",
+  "package": "work_list",
+  "source": {"repo": "y637F9QQ2x/work-list", "ref": "1.0.0"},
+  "tools": [
+    {"name": "work-list.parse_list", "requirement": "none", "bn_sources": []},
+    {"name": "work-list.find_items", "requirement": "none", "bn_sources": []},
+    {"name": "work-list.merge_lists", "requirement": "none", "bn_sources": []},
+    {"name": "work-list.list_tags", "requirement": "none", "bn_sources": []}
+  ],
+  "note": "Work List (analyst TODO tracker kept in the database). Its core reads, searches, merges and tags work-list documents and never reads the binary or Binary Ninja analysis, so every tool takes the document text in its arguments (requirement none). parse_list: read a JSON (any schema) or CSV document -> header, content-revision check, counts, paged items (input: document, format, strict, formula_guard, offset, limit). find_items: plugin search syntax plus sort -> parsed criteria, paged matches (input: document, query, sort, format, formula_guard, offset, limit); fn: criteria need Binary Ninja function names and are refused. merge_lists: three-way merge with the plugin's base check, image-base relocation and partial-CSV completion -> counts, paged entries with conflicts, merged revision and merged JSON document (input: local_document, remote_document, base_document, prefer, resolutions, include_document, formula_guard, offset, limit); the plugin's func_addr refresh from Binary Ninja functions is not reproduced and is reported as a warning. list_tags: tags the plugin would place for open located items (input: document, format, formula_guard, offset, limit). An export-file input (reading a work-list file by path) would spare callers from relaying documents inline."
+}

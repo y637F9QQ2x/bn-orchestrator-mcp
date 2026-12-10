@@ -1,0 +1,23 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "com-guid-resolver",
+  "package": "com_guid",
+  "source": {"repo": "y637F9QQ2x/com-guid-resolver", "ref": "1.0.0"},
+  "tools": [
+    {"name": "com-guid-resolver.find_guids", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "com-guid-resolver.resolve_guids", "requirement": "none", "bn_sources": []},
+    {"name": "com-guid-resolver.find_names", "requirement": "none", "bn_sources": []},
+    {"name": "com-guid-resolver.list_methods", "requirement": "none", "bn_sources": []},
+    {
+      "name": "com-guid-resolver.find_string_guids",
+      "requirement": "bn_analysis",
+      "bn_sources": ["bn_strings", "list_strings", "list_all_strings", "bn_derived_strings"]
+    },
+    {
+      "name": "com-guid-resolver.resolve_calls",
+      "requirement": "bn_analysis",
+      "bn_sources": ["decompile_function", "get_il", "list_imports", "get_xrefs_to", "bn_bytes_at", "hexdump_address", "bn_strings", "list_strings"]
+    }
+  ],
+  "note": "COM GUID Resolver: names COM GUIDs and resolves COM calls. find_guids (raw_bytes; input: path, alignment, image_base, offset/limit) scans the file bytes for the known GUIDs and PROPERTYKEYs of the plugin's database (GUIDDatabase.find_known + plan_guid_annotations) and maps PE file offsets to virtual addresses. resolve_guids (none; input: guids, raw_hex, progids) names GUIDs and ProgIDs. find_names (none; input: query, offset/limit) searches the database by name. list_methods (none; input: interface, pointer_size, offset/limit) lists an interface's vtable slots and the GUID/out-pointer roles of each method. find_string_guids (bn_analysis; input: analysis.strings from bn_strings) finds GUIDs written as text in strings (guids_in_text). resolve_calls (bn_analysis; input: analysis.call_sites read from the decompiler or IL, analysis.memory/strings or an optional PE path for the bytes they point at) resolves CLSID/IID/LIBID/service arguments and out-pointer interfaces (resolve_call). Not exposed: the unknown-GUID candidate list (it needs Binary Ninja data references to filter false positives), the MLIL data flow that finds call sites, and everything that writes types, symbols or comments into a view. An export-file input for whole-program call-site lists is wanted."
+}

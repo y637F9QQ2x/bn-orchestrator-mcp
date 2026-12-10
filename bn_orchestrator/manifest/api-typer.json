@@ -1,0 +1,19 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "api-typer",
+  "package": "api_typer",
+  "source": {"repo": "y637F9QQ2x/api-typer", "ref": "1.0.0"},
+  "tools": [
+    {
+      "name": "api-typer.resolve_calls",
+      "requirement": "bn_analysis",
+      "bn_sources": ["get_il", "list_imports", "bn_xrefs", "bn_functions", "bn_cfg", "bn_strings", "bn_bytes_at", "bn_binary_info", "list_exports"]
+    },
+    {"name": "api-typer.compute_hash", "requirement": "none", "bn_sources": []},
+    {"name": "api-typer.resolve_hashes", "requirement": "none", "bn_sources": []},
+    {"name": "api-typer.resolve_ordinals", "requirement": "none", "bn_sources": []},
+    {"name": "api-typer.classify_names", "requirement": "none", "bn_sources": []},
+    {"name": "api-typer.list_resolvers", "requirement": "none", "bn_sources": []}
+  ],
+  "note": "API Typer (Name and type runtime-resolved APIs). Its core never parses a file: the plugin feeds it MLIL call sites, function facts and view memory, so there is no raw_bytes tool. resolve_calls (bn_analysis; Resolve run-time API resolution calls): input analysis.calls (MLIL call sites: address, function, callee, target/target_value, args as {kind, value, offset, base}, dest, block, order, stack_args), optional analysis.functions (blocks, returns, pointer copies), analysis.strings and analysis.memory (view bytes the names are read from), pointer_size, big_endian, platform, own_exports, export_names; plus resolvers (extraResolvers syntax), ordinal_tables, max_wrapper_depth, offset/limit. compute_hash (none; Compute API-name hashes under one algorithm, seed and XOR key): names, algorithm, module, case, wide, seed, xor. resolve_hashes (none; Resolve API hashes to export names): hashes, candidates [{module, names}], algorithms, case, wide, seed, xor. resolve_ordinals (none; Resolve export ordinals to names): items [{module, ordinal}], ordinal_tables. classify_names (none; Classify API and module names): names, modules, resolvers. list_resolvers (none; List the known resolution APIs): role, resolvers. An input for the plugin's exported results file (api-typer-results JSON) is wanted once the framework accepts Binary Ninja export files."
+}

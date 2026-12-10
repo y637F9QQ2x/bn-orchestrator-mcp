@@ -1,0 +1,83 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    # The suite takes minutes; a hang (threads, timeouts) must not hold a runner for the 6-hour default.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      # Adapter tests need the real plugin cores.  Every manifest fragment that lists tools names the plugin
+      # repository and tag to test against; they are cloned outside the work tree.  BN_ORCH_REQUIRE_PLUGINS
+      # makes a missing checkout fail the adapter tests instead of skipping them.
+      - name: Check out the plugins the adapters wrap
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/plugins"
+          python - > "$RUNNER_TEMP/plugins.txt" <<'EOF'
+          import glob
+          import json
+
+          for path in sorted(glob.glob("bn_orchestrator/manifest/*.json")):
+              with open(path, encoding="utf-8") as handle:
+                  fragment = json.load(handle)
+              if fragment["tools"]:
+                  print(fragment["plugin_id"], fragment["source"]["repo"], fragment["source"]["ref"])
+          EOF
+          # Python on Windows prints CRLF; strip the CR so it does not end up in the tag name.
+          tr -d '\r' < "$RUNNER_TEMP/plugins.txt" | while read -r plugin repo ref; do
+            git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$ref" \
+              "https://github.com/$repo.git" "$RUNNER_TEMP/plugins/$plugin"
+          done
+          echo "BN_EXTENSIONS_PATH=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
+          echo "BN_ORCH_REQUIRE_PLUGINS=1" >> "$GITHUB_ENV"
+
+      - name: Install the package and the test tools
+        run: python -m pip install ".[test]"
+
+      - name: Run the tests
+        run: python -m coverage run -m pytest -q
+
+      - name: Coverage (line and branch, at least 90%)
+        run: python -m coverage report --fail-under=90
+
+      # The adapter contract requires every adapter module to reach 90% line+branch coverage on its own,
+      # so a well-tested package cannot hide a poorly tested adapter.  The report goes outside the work tree.
+      - name: Coverage per adapter module (line and branch, at least 90%)
+        shell: bash
+        run: |
+          python -m coverage json -q -o "$RUNNER_TEMP/coverage.json"
+          python - "$RUNNER_TEMP/coverage.json" <<'EOF'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              report = json.load(handle)
+          low = []
+          for path, entry in sorted(report["files"].items()):
+              normalized = path.replace("\\", "/")
+              if "/adapters/" in normalized and not normalized.endswith(("/__init__.py", "/base.py")):
+                  percent = entry["summary"]["percent_covered"]
+                  print(f"{normalized}: {percent:.1f}% line+branch")
+                  if percent < 90:
+                      low.append(normalized)
+          if low:
+              sys.exit("adapter modules below 90% line+branch coverage: " + ", ".join(low))
+          EOF

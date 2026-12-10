@@ -1,0 +1,45 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "magic-strings",
+  "package": "magic_strings",
+  "source": {
+    "repo": "y637F9QQ2x/magic-strings",
+    "ref": "1.0.0"
+  },
+  "tools": [
+    {
+      "name": "magic-strings.resolve_names",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_strings",
+        "list_strings",
+        "list_all_strings",
+        "get_xrefs_to",
+        "bn_xrefs",
+        "bn_refs_from",
+        "bn_functions",
+        "get_il",
+        "bn_callees",
+        "list_imports",
+        "list_exports",
+        "list_sections"
+      ]
+    },
+    {
+      "name": "magic-strings.classify_strings",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_strings",
+        "list_strings",
+        "list_all_strings",
+        "list_strings_filter"
+      ]
+    },
+    {
+      "name": "magic-strings.decode_string",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    }
+  ],
+  "note": "Magic Strings Namer: names unnamed functions from the debug and log strings they reference. resolve_names (bn_analysis) runs the plugin's own pipeline (callsites.analyze_calls, engine.plan_names) on caller-supplied Binary Ninja data: strings {address, value}, code xrefs {from, to, function}, functions {address, name, auto}, MLIL call sites {caller, address, callee, callee_names, args} and reserved symbol names; it returns proposed renames with evidence, rejections and inferred loggers, and renames nothing. classify_strings (bn_analysis) classifies supplied strings (engine.classify_all_for_naming, engine.diagnose_string). decode_string (raw_bytes) decodes the C string at a file offset with textdecode.decode_c_string and classifies it. Naming needs string cross-references and call-site constants, which only Binary Ninja's analysis provides, so no tool derives names from file bytes alone."
+}

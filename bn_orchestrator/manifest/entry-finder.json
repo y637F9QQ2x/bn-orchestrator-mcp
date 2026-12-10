@@ -1,0 +1,39 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "entry-finder",
+  "package": "entry_finder",
+  "source": {
+    "repo": "y637F9QQ2x/entry-finder",
+    "ref": "1.0.0"
+  },
+  "tools": [
+    {
+      "name": "entry-finder.parse_header",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "entry-finder.find_go_functions",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "entry-finder.identify_runtimes",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "entry-finder.find_entry_points",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "get_entry_points",
+        "get_il",
+        "bn_functions",
+        "list_imports",
+        "bn_binary_info",
+        "bn_callees"
+      ]
+    }
+  ],
+  "note": "Main Finder (entry-finder): follows C-runtime start-up code to the program's own entry point. parse_header (raw_bytes; input: path, layout) decodes the PE/ELF/Mach-O header with core.binfmt. find_go_functions (raw_bytes; input: path, names, text_start) finds main.main/runtime.main in the Go pclntab with core.gopclntab. identify_runtimes (raw_bytes; input: path) reports Go and Rust runtime evidence with core.gopclntab and core.runtimes. find_entry_points (bn_analysis; input: analysis = {entry, functions[{address, name, calls[{site, target, args, tail, noreturn, returned}]}], imports, known_functions, binary, symbols, runtimes}, optional path, min_confidence) runs core.matcher.analyze over call lists the caller extracts from Binary Ninja's MLIL; it never derives calls from bytes. An export-file input for whole-program call lists is wanted."
+}

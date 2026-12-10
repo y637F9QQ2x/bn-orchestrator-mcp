@@ -1,0 +1,16 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "anti-analysis-seeker",
+  "package": "anti_analysis",
+  "source": {"repo": "y637F9QQ2x/anti-analysis-seeker", "ref": "1.0.0"},
+  "tools": [
+    {"name": "anti-analysis-seeker.scan", "requirement": "raw_bytes", "bn_sources": []},
+    {
+      "name": "anti-analysis-seeker.scan_bn_analysis",
+      "requirement": "bn_analysis",
+      "bn_sources": ["list_segments", "bn_bytes_at", "bn_strings", "list_imports", "bn_functions", "get_xrefs_to", "bn_xrefs", "fetch_disassembly"]
+    },
+    {"name": "anti-analysis-seeker.list_rules", "requirement": "none", "bn_sources": []}
+  ],
+  "note": "Anti-Analysis Seeker: rule-based detection of anti-debug, anti-VM and anti-sandbox checks (core: rules.RuleSet, scanner.scan, matchers.extract_strings/api_refs_from_strings, disasm.parse_instruction_tokens). scan (raw_bytes; input: path, rule filters, paging) is the core's raw-buffer mode (scanner.scan_buffer): byte patterns anywhere in the file, API names as strings, artifact strings; file offsets; CONSTANT rules cannot match without disassembly. scan_bn_analysis (bn_analysis; input: analysis = {code[{start,data_hex}], strings[{address,value,encoding?}], imports[{address,name}], functions[{address,name}], xrefs[{from,to,function?}], instructions[{address,text,function?}]}, rule filters, align_to_instructions, paging) builds the snapshot bn_adapter.build_snapshot builds from a BinaryView; it does not apply the plugin's in-session refinements (down-weighting strings without code references and evidence inside library functions). list_rules (none; input: rule filters, rules_json, include_patterns, paging) lists and validates the rule set. Every tool accepts an optional custom rules document (rules_json) merged with the built-in rules, like the plugin's custom rules file."
+}

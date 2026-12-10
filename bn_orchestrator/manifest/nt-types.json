@@ -1,0 +1,64 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "nt-types",
+  "package": "nt_types",
+  "source": {
+    "repo": "y637F9QQ2x/nt-types",
+    "ref": "1.0.0"
+  },
+  "tools": [
+    {
+      "name": "nt-types.parse_pe",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "nt-types.list_exports",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "nt-types.list_imports",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "nt-types.find_syscall_stubs",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "nt-types.resolve_prototypes",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "nt-types.list_types",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "nt-types.list_members",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "nt-types.resolve_members",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "nt-types.classify_segment_accesses",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "fetch_disassembly",
+        "bn_il_search",
+        "bn_bytes_at",
+        "bn_possible_values",
+        "bn_binary_info",
+        "bn_functions"
+      ]
+    }
+  ],
+  "note": "NT Native Types: Windows PEB/TEB/KPCR/PE structure layouts for six Windows builds, ntdll prototypes and FS/GS access classification. raw_bytes tools (path): parse_pe, list_exports, list_imports and find_syscall_stubs parse the PE file with nt_types.core.pe and nt_types.core.syscalls. none tools: list_types, list_members and resolve_members (type_name, bitness, build) query the bundled headers; resolve_prototypes (names, bitness) the bundled ntdll prototypes. bn_analysis tool: classify_segment_accesses takes analysis = {arch, instructions: [{address, code_hex, function?, base_value?, index_value?}], functions?} from Binary Ninja, because instruction boundaries and register values are Binary Ninja analysis; it never disassembles the file. Not exposed: type import, prototype application and comment/tag writing, which change a Binary Ninja database."
+}

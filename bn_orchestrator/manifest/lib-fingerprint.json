@@ -1,0 +1,25 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "lib-fingerprint",
+  "package": "lib_fingerprint",
+  "source": {"repo": "y637F9QQ2x/lib-fingerprint", "ref": "1.0.0"},
+  "tools": [
+    {"name": "lib-fingerprint.scan", "requirement": "raw_bytes", "bn_sources": []},
+    {
+      "name": "lib-fingerprint.scan_symbols",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "search_functions_by_name",
+        "list_exports",
+        "list_data_items",
+        "decompile_function",
+        "bn_refs_from",
+        "get_il",
+        "fetch_disassembly"
+      ]
+    },
+    {"name": "lib-fingerprint.list_signatures", "requirement": "none", "bn_sources": []}
+  ],
+  "note": "Library Fingerprint: detect statically linked libraries and their versions. scan (raw_bytes; input: path, optional signature_path, scan options) runs the core Scanner over the file bytes in file-offset space, as the plugin's raw scan and command line do: version banners, strings, constants, source paths, Go build info, Rust crates. scan_symbols (bn_analysis; input: analysis.symbols / version_texts / version_numbers from Binary Ninja, optional path) feeds Scanner.add_symbols, add_version_texts and add_version_numbers, the symbol half of the plugin's Scan binary; it never derives symbols from bytes. list_signatures (none; input: optional category, query) lists the built-in signatures. An export-file input for the plugin's stored reports is not offered yet."
+}

@@ -1,0 +1,42 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "deep-search",
+  "package": "deep_search",
+  "source": {
+    "repo": "y637F9QQ2x/deep-search",
+    "ref": "1.0.0"
+  },
+  "note": "Deep Search tools. find_bytes (raw_bytes): searches a file's raw bytes for a hex, YARA hex, regex, text-string (any encoding, ignore case, XOR, base64) or integer-value pattern; input: path, pattern, kind and pattern options, optional file_offset/length; output: file offsets with byte previews, variants and capture groups. find_mapped_bytes (bn_analysis): the same search over bytes Binary Ninja maps at virtual addresses; input: analysis.regions [{address, data_hex}] from bn_bytes_at/hexdump_address; output: virtual addresses. find_text (bn_analysis): substring, word or regex search of disassembly/IL/Pseudo C lines; input: analysis.lines [{address, text, function?}] from get_il/bn_decompile/fetch_disassembly and optional analysis.functions [{address, name}] from bn_functions; output: matching lines with their functions. parse_pattern (none): compiles a pattern and explains it without searching. Not exposed: tagging, highlighting, navigation and search history, which only exist inside a live Binary Ninja session. A Binary Ninja export-file input for whole-program listings is wanted.",
+  "tools": [
+    {
+      "name": "deep-search.find_bytes",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "deep-search.find_mapped_bytes",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_bytes_at",
+        "hexdump_address",
+        "list_segments"
+      ]
+    },
+    {
+      "name": "deep-search.find_text",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "get_il",
+        "bn_decompile",
+        "decompile_function",
+        "fetch_disassembly",
+        "bn_functions"
+      ]
+    },
+    {
+      "name": "deep-search.parse_pattern",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ]
+}

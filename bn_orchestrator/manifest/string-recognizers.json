@@ -1,0 +1,16 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "string-recognizers",
+  "package": "string_recognizers",
+  "source": {"repo": "y637F9QQ2x/string-recognizers", "ref": "1.0.0"},
+  "tools": [
+    {"name": "string-recognizers.scan", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "string-recognizers.identify_string", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "string-recognizers.resolve_pointers", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "string-recognizers.list_string_tables", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "string-recognizers.decode_range", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "string-recognizers.decode_bytes", "requirement": "none", "bn_sources": []},
+    {"name": "string-recognizers.find_stack_strings", "requirement": "bn_analysis", "bn_sources": ["get_il", "bn_stack_frame", "bn_functions"]}
+  ],
+  "note": "String Recognizers: strings stored in layouts a plain string search misses. scan (path, kinds, mapping, code page and layout options; paged strings) sweeps a file for Delphi/Free Pascal literals and RTTI names, UNICODE_STRING/ANSI_STRING, BSTR, ShortString, length-prefixed chains, std::string and PE RT_STRING tables; identify_string (path, address or file_offset) tries every layout at one address; resolve_pointers (path, addresses) resolves constant pointer values like the plugin's decompiler recognizer; list_string_tables (path) lists RT_STRING resources with IDs, languages and the implied ANSI code page; decode_range (path, address or file_offset, length, operations) and decode_bytes (data_hex, operations) decode bytes with given or auto-detected operations. PE files are mapped like the loader maps them (headers at ImageBase, sections at ImageBase+RVA), so addresses match Binary Ninja's. find_stack_strings (analysis.functions[].writes from MLIL constant stack stores) is bn_analysis: the stores come from Binary Ninja, the tool never lifts code."
+}

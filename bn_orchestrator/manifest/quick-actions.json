@@ -1,0 +1,45 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "quick-actions",
+  "package": "quick_actions",
+  "source": {
+    "repo": "y637F9QQ2x/quick-actions",
+    "ref": "1.0.0"
+  },
+  "tools": [
+    {
+      "name": "quick-actions.parse_value",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "quick-actions.render_displays",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "quick-actions.find_immediates",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "quick-actions.plan_edit",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "quick-actions.compute_nop_padding",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "quick-actions.find_next_use",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_var_refs",
+        "get_il"
+      ]
+    }
+  ],
+  "note": "Quick Actions (key-bound constant and variable commands). parse_value: evaluate Edit Constant input (literals, character constants, C expressions; symbolic expressions rewritten for Binary Ninja), input text. render_displays: renderings of a constant in every IntegerDisplayType and the next/previous display of the cycle, input value, size, current display. find_immediates: byte-aligned immediate fields of one instruction read from a file and its in-place re-encodings, input path, file_offset, length, old_value, new_value. plan_edit: the same from instruction_hex. compute_nop_padding: NOP bytes for a shortened instruction, input arch, original_length, new_length. find_next_use: next/previous use of a variable, input analysis.uses from bn_var_refs (va, ref_id, optional get_il line) and the cursor address. Not exposed: bit-field edits and re-assembly need Binary Ninja's disassembler and assembler, so edit candidates are reported unverified."
+}

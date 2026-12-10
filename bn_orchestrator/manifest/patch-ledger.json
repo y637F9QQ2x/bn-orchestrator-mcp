@@ -1,0 +1,14 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "patch-ledger",
+  "package": "patch_ledger",
+  "source": {"repo": "y637F9QQ2x/patch-ledger", "ref": "1.0.0"},
+  "tools": [
+    {"name": "patch-ledger.diff", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "patch-ledger.parse_patch_file", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "patch-ledger.convert_patch_file", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "patch-ledger.verify_patches", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "patch-ledger.encode_patches", "requirement": "none", "bn_sources": []}
+  ],
+  "note": "Patch Ledger (byte patch tracking and patch file import/export). Its core works on bytes only, so no tool needs Binary Ninja analysis. diff (path = unmodified original, patched_path = patched copy of the same size; optional segments, target_format) reports every run of changed bytes as a patch (core diff_bytes, coalesce, resolve_from_file, as bn_adapter.scan_view). parse_patch_file (path = IPS/IPS32/IDA DIF/Patch Ledger JSON/x64dbg 1337 file; optional format, module, image_base) lists its patches, totals and overlaps (formats loads, X64DBG.loads_modules, detect_conflicts). convert_patch_file (path, target_format; optional segments, original_path, module_name, image_base) re-encodes a patch file in memory (core resolve, PatchManager.with_base_originals, fmt.dumps, as the plugin's export). verify_patches (path = binary, patch_path = patch file; optional segments) says per patch whether the binary holds the patched bytes, the original bytes or neither (PatchManager.reconcile, report.patch_state). encode_patches (requirement none: patches with address/file_offset and hex bytes, target_format) encodes caller-supplied patches. The optional segments argument (a Binary Ninja view's list_segments or a PE section table) maps virtual addresses to file offsets; the adapter never derives a mapping itself. Nothing is written to disk."
+}

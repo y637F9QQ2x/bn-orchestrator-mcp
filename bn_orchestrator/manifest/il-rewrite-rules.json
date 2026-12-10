@@ -1,0 +1,31 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "il-rewrite-rules",
+  "package": "il_rewrite",
+  "source": {
+    "repo": "y637F9QQ2x/il-rewrite-rules",
+    "ref": "1.0.0"
+  },
+  "note": "IL Rewrite Rules tools. The core works on MLIL expression trees and a rule language; it never reads a file, so there is no raw_bytes tool. list_rules (none): lists the bundled rule packs; input: optional packs; output: each pack's description, default flag and rules (canonical text, shrinking, width restriction). verify_rules (none): parses rules and checks each with the plugin's equivalence checker per width and operand-width signature; input: rules (text lines), optional widths, samples, seed, offset/limit; output: per rule and width the verdict, how it was checked (exhaustive, samples, small values, constant-derived values) and a counterexample, plus parse issues. find_simplifications (bn_analysis): runs the plugin's rule set, soundness guard and rewrite engine (as Find Simplifications builds them) over MLIL expressions the caller copied from Binary Ninja; input: analysis.expressions [{address, text, width, function?}] from bn_il_search/get_il (view=mlil) and optional analysis.functions [{address, name}] from bn_functions, plus packs, user rules, verify_rules, fold_constants, samples, max_iterations, address_width; output: paged findings (before, after, rules, steps), unparsable expressions with the reason, and active/rejected/blocked rules. Binary Ninja spellings the rule syntax lacks (variable fields such as rcx.ecx) are reported, never guessed. The z3 proof back end is optional and outside the pure core, so verification here is sampling- and exhaustion-based. Not exposed: the MLIL rewrite workflow activity, comments and the ledger, which only exist inside a live Binary Ninja session.",
+  "tools": [
+    {
+      "name": "il-rewrite-rules.list_rules",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "il-rewrite-rules.verify_rules",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "il-rewrite-rules.find_simplifications",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_il_search",
+        "get_il",
+        "bn_functions"
+      ]
+    }
+  ]
+}

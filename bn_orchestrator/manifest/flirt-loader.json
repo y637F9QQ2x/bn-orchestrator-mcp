@@ -1,0 +1,30 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "flirt-loader",
+  "package": "flirt_loader",
+  "source": {
+    "repo": "y637F9QQ2x/flirt-loader",
+    "ref": "1.0.0"
+  },
+  "tools": [
+    {
+      "name": "flirt-loader.parse_signatures",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "flirt-loader.identify_functions",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "bn_bytes_at",
+        "bn_refs_from",
+        "list_imports",
+        "list_data_items",
+        "get_entry_points",
+        "bn_binary_info"
+      ]
+    }
+  ],
+  "note": "FLIRT Loader applies IDA FLIRT signatures. parse_signatures (raw_bytes; input: path of a .sig or .pat file) describes a signature file with core.loader.load_signatures: header, flags, module counts, needed_length and the names it defines (paged). identify_functions (bn_analysis; input: signature_path plus analysis = {functions [{address, name, size?, bytes_hex?}], references?, symbols?, entry_points?, view?} from Binary Ninja) matches the supplied functions with SignatureSet.matcher.match_detailed, checks the header with compat.check_compatibility and plans names with planner.plan_renames, as the plugin does inside Binary Ninja. Function boundaries come only from the caller. Not exposed: matching several signature files in one call (planner.merge_file_matches), creating functions for module names, writing signature files."
+}

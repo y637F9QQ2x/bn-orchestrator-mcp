@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "quick-rename",
+  "package": "quick_rename",
+  "source": {"repo": "y637F9QQ2x/quick-rename", "ref": "1.0.0"},
+  "tools": [
+    {"name": "quick-rename.propose_names", "requirement": "bn_analysis", "bn_sources": ["get_il", "decompile_function", "bn_stack_frame", "bn_var_refs", "bn_functions", "function_at", "list_imports", "get_type_info"]},
+    {"name": "quick-rename.classify_variables", "requirement": "bn_analysis", "bn_sources": ["bn_stack_frame", "bn_var_refs", "get_il", "bn_functions"]},
+    {"name": "quick-rename.parse_signatures", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "quick-rename.resolve_signatures", "requirement": "none", "bn_sources": []}
+  ],
+  "note": "Quick Rename (rule-based variable naming). propose_names: analysis.functions = function models in the plugin's JSON expression-model format (name, arch, vars with auto flags or storage facts, params, stmts transcribed from HLIL), plus optional callee_prototypes and signature_path; runs rules.default_rules + engine.RenameEngine and returns renames with rules and evidence. classify_variables: analysis.variables = names plus storage facts; returns detector.classify_variable verdicts. parse_signatures: path = a C-prototype signature file; returns signatures.parse_signatures results. resolve_signatures: names = function names; returns built-in SignatureDB.lookup matches. The core never parses executables, so no tool reads a binary's bytes."
+}

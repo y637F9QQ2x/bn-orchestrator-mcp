@@ -1,0 +1,55 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "heap-lens",
+  "package": "heap_lens",
+  "source": {
+    "repo": "y637F9QQ2x/heap-lens",
+    "ref": "1.0.0"
+  },
+  "tools": [
+    {
+      "name": "heap-lens.scan",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "heap-lens.list_chunks",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "heap-lens.scan_arenas",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "heap-lens.decode_chunk",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "heap-lens.identify_glibc",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "heap-lens.decode_pointer",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "heap-lens.scan_memory",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_dbg_mem",
+        "bn_bytes_at",
+        "hexdump_address",
+        "bn_resolve_entity",
+        "list_data_items",
+        "bn_strings",
+        "bn_binary_info"
+      ]
+    }
+  ],
+  "note": "Heap Lens (glibc ptmalloc heap analyzer) decodes the heap from process MEMORY, never from IL: its core needs bytes at addresses, which the plugin reads from a Binary Ninja view of a core dump, debugger or raw dump. raw_bytes tools read a memory snapshot file (a raw dump, or an ELF core dump with caller-given segments) mapped at base/segments; PE and Mach-O images are refused (no heap on disk). scan: analysis.analyze_heap (target layout, arena, tcache, mp_, chunk state counts, free lists, issues paged; inputs path, base/segments, heap_start, arena_address, tcache_address, main_arena, mp_address, global_max_fast_address, discover, ptrsize, endian, glibc_version, malloc_alignment, safe_linking, limits, offset/limit). list_chunks: analyze_heap chunks paged with states and issue kinds (same inputs). scan_arenas: analysis.analyze_arenas over the main_arena.next ring (path, main_arena, mp_address, global_max_fast_address, max_arenas, issues paged). decode_chunk: chunkview.inspect_chunk (path, address, user_pointer, tcache_key). identify_glibc: version.version_from_banner/version_from_path over the file (path). decode_pointer: safe_linking.reveal_ptr/protect_ptr/deobfuscate_ptr (value, position, operation, ptrsize). scan_memory: analyze_heap on memory relayed from Binary Ninja (analysis.regions from bn_dbg_mem/bn_bytes_at, analysis.symbols main_arena/mp_/global_max_fast, analysis.strings with the libc banner, address_size/endianness from bn_binary_info). An input for a Binary Ninja exported memory snapshot (whole core-dump view) is wanted."
+}

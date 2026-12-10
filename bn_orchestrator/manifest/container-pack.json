@@ -1,0 +1,12 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "container-pack",
+  "package": "container_pack",
+  "source": {"repo": "y637F9QQ2x/container-pack", "ref": "1.0.0"},
+  "tools": [
+    {"name": "container-pack.identify", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "container-pack.list_entries", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "container-pack.scan", "requirement": "raw_bytes", "bn_sources": []}
+  ],
+  "note": "Container Formats Pack: parses 7-Zip, Microsoft Cabinet, OLE2 compound files (MSI), ISO 9660 / UDF, SquashFS, Electron ASAR, PyInstaller, UF2 and Android boot / vendor boot / sparse images from file bytes; nothing needs Binary Ninja analysis, so every tool is raw_bytes. identify (path, optional file_offset/formats/password): registry.detect plus the format's header rows, detected=false for non-containers. list_entries (path, optional file_offset/format/formats/password/max_decomp_mib, offset/limit paging): registry.analyze in memory with name, size, file offset, SHA-256, preview, status and nested format per member; nothing is written to disk. scan (path, optional formats/max_results): registry.scan for containers embedded anywhere in the file."
+}

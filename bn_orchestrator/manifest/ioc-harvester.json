@@ -1,0 +1,17 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "ioc-harvester",
+  "package": "ioc_harvester",
+  "source": {"repo": "y637F9QQ2x/ioc-harvester", "ref": "1.0.0"},
+  "tools": [
+    {"name": "ioc-harvester.scan", "requirement": "raw_bytes", "bn_sources": []},
+    {
+      "name": "ioc-harvester.scan_strings",
+      "requirement": "bn_analysis",
+      "bn_sources": ["bn_strings", "list_strings", "list_all_strings", "list_strings_filter"]
+    },
+    {"name": "ioc-harvester.find_iocs", "requirement": "none", "bn_sources": []},
+    {"name": "ioc-harvester.decode_ipv4", "requirement": "none", "bn_sources": []}
+  ],
+  "note": "IOC Harvester: extract and validate indicators of compromise (URLs, domains, IPv4/IPv6, e-mail, Bitcoin addresses, MD5/SHA-1/SHA-256, registry keys, file paths). scan (raw_bytes): path plus an optional file_offset/max_bytes window (16 MiB, the plugin's selection limit), byte views ascii/utf-16-le, IOC types, min_confidence, include_non_public, dedupe, offset/limit; results carry file offsets. scan_strings (bn_analysis): analysis.strings = Binary Ninja's string table ({address, value, encoding, refs} from bn_strings), same options; results carry virtual addresses, the containing string and its referencing code sites. find_iocs (none): text, refang, same options; results carry character offsets. decode_ipv4 (none): value (32-bit constant) or data_hex (bytes as stored in memory) plus an optional address."
+}

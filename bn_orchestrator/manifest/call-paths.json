@@ -1,0 +1,57 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "call-paths",
+  "package": "call_paths",
+  "source": {
+    "repo": "y637F9QQ2x/call-paths",
+    "ref": "1.0.0"
+  },
+  "tools": [
+    {
+      "name": "call-paths.find_paths",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "bn_callees",
+        "bn_callers",
+        "list_imports"
+      ]
+    },
+    {
+      "name": "call-paths.find_sinks",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "bn_callees",
+        "bn_callers",
+        "list_imports"
+      ]
+    },
+    {
+      "name": "call-paths.find_connections",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "bn_callees",
+        "bn_callers",
+        "list_imports"
+      ]
+    },
+    {
+      "name": "call-paths.find_recursive_groups",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "bn_callees",
+        "bn_callers",
+        "list_imports"
+      ]
+    },
+    {
+      "name": "call-paths.classify_image",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    }
+  ],
+  "note": "Call Paths: call-graph path search. The four find_* tools take the call graph from the caller as analysis = {edges: [{caller, callee}] from bn_callees, functions: [{address, name, aliases?}] from bn_functions plus list_imports} (find_sinks and find_connections need functions, to match names): find_paths returns the k shortest paths between two functions (optionally through waypoints, or the cycles through one function); find_sinks returns the sinks a function reaches with a shortest path to each; find_connections returns source-to-sink connections through a common caller; find_recursive_groups returns the recursive function groups. classify_image reads a PE/ELF/Mach-O header (raw bytes) and says executable, library or object. The core cannot build a call graph from file bytes, so no tool derives one; an input for the plugin's exported JSON report is wanted."
+}

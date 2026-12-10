@@ -1,0 +1,11 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "upx-unpacker",
+  "package": "upx_unpacker",
+  "source": {"repo": "y637F9QQ2x/upx-unpacker", "ref": "1.0.0"},
+  "tools": [
+    {"name": "upx-unpacker.identify_packer", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "upx-unpacker.unpack", "requirement": "raw_bytes", "bn_sources": []}
+  ],
+  "note": "UPX Unpacker: detects and unpacks UPX-packed PE and ELF files from their bytes (core.detect.detect_upx, core.unpack.unpack), exactly as the plugin does on a view's raw bytes; no Binary Ninja analysis is needed, so both tools are raw_bytes. identify_packer (input: path) reports packed or not, container, UPX format and release, method, confidence and evidence, whether the file can be unpacked, and the PackHeader / p_info / b_info fields. unpack (input: path; optional max_output_mib, verify_checksums, offset/limit paging the imports) rebuilds the original file in memory and describes it (status, original entry point, image base, method, filter, output size, SHA-256, format, preview, sections, restored imports); the output is never written to disk."
+}

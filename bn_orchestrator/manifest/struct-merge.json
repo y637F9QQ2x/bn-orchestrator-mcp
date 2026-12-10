@@ -1,0 +1,12 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "struct-merge",
+  "package": "struct_merge",
+  "source": {"repo": "y637F9QQ2x/struct-merge", "ref": "1.0.0"},
+  "tools": [
+    {"name": "struct-merge.find_duplicates", "requirement": "bn_analysis", "bn_sources": ["get_type_info", "list_local_types", "search_types", "get_user_defined_type"]},
+    {"name": "struct-merge.diff", "requirement": "bn_analysis", "bn_sources": ["get_type_info", "list_local_types", "search_types", "get_user_defined_type"]},
+    {"name": "struct-merge.merge", "requirement": "bn_analysis", "bn_sources": ["get_type_info", "list_local_types", "search_types", "get_user_defined_type"]}
+  ],
+  "note": "Struct Merge (finds, compares and merges duplicate structure definitions). Every tool is bn_analysis: the core works on structure definitions from a Binary Ninja type list, never on file bytes. Input: analysis = {structures: [{name, kind, size, members: [{name, type, offset, size, bit_position?, bit_width?, is_padding?, inline?}], bases?}], typedefs?: [{name, type, size?}]}, as get_type_info returns them per type listed by list_local_types. find_duplicates wraps compare.scan_duplicates; diff wraps compare.compare_structs and compare.similarity_score; merge wraps compare.referenced_duplicates, merge.merge_structs and rewriter.build_rewrite_plan and is a preview only (nothing is changed). Usages outside the type list (data variables, parameters, locals) are not an input yet, so the rewrite plan covers type-list places only."
+}

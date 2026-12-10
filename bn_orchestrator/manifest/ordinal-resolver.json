@@ -1,0 +1,40 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "ordinal-resolver",
+  "package": "ordinal_resolver",
+  "source": {
+    "repo": "y637F9QQ2x/ordinal-resolver",
+    "ref": "1.0.0"
+  },
+  "tools": [
+    {
+      "name": "ordinal-resolver.resolve_imports",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "ordinal-resolver.resolve_symbols",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "list_imports",
+        "bn_binary_info"
+      ]
+    },
+    {
+      "name": "ordinal-resolver.list_exports",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "ordinal-resolver.parse_map",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "ordinal-resolver.resolve_ordinals",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ],
+  "note": "Ordinal Resolver names PE imports made by ordinal (Binary Ninja's Ordinal_<dll>_<n> placeholders). resolve_imports (raw_bytes; path, optional dll_path/map_path/dll_module) reads a PE file's import and delay-load tables and resolves each import by ordinal with the bundled maps, a DLL and a map source. resolve_symbols (bn_analysis; analysis.imports from list_imports, analysis.arch from bn_binary_info) plans renames for placeholder symbols of a view and checks by_ordinal names against the bundled maps. list_exports (raw_bytes; path, optional pdb_path) lists a DLL's exports by ordinal with forwarders and PDB-named ordinal-only exports. parse_map (raw_bytes; path) reads a map document, COFF import library or .def file. resolve_ordinals (none; module, ordinals, arch) looks ordinals up in the bundled maps. Map sources combine as in the plugin: dll_path, then map_path, then the bundled maps."
+}

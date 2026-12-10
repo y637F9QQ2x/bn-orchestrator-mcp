@@ -1,0 +1,21 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "string-decoder",
+  "package": "string_decoder",
+  "source": {"repo": "y637F9QQ2x/string-decoder", "ref": "1.0.0"},
+  "tools": [
+    {"name": "string-decoder.decode_bytes", "requirement": "none", "bn_sources": []},
+    {"name": "string-decoder.decode_at", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "string-decoder.decode_table", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "string-decoder.find_keys", "requirement": "none", "bn_sources": []},
+    {"name": "string-decoder.find_keys_at", "requirement": "raw_bytes", "bn_sources": []},
+    {
+      "name": "string-decoder.decode_call_sites",
+      "requirement": "bn_analysis",
+      "bn_sources": ["bn_callers", "get_xrefs_to", "get_il", "bn_possible_values", "bn_bytes_at", "hexdump_address", "bn_binary_info"]
+    },
+    {"name": "string-decoder.parse_recipe", "requirement": "none", "bn_sources": []},
+    {"name": "string-decoder.list_steps", "requirement": "none", "bn_sources": []}
+  ],
+  "note": "String Decoder: decode encrypted or encoded strings with recipes (pipelines of ciphers, encodings and compressors such as xor_single(0x55) | base64_decode) and brute-force the keys of simple string ciphers. decode_bytes (data_hex + recipe), find_keys (samples_hex), parse_recipe (recipe) and list_steps need only their arguments. decode_at, decode_table and find_keys_at read a file (path + file_offset, a file position rather than a virtual address; layout, length, recipe). decode_call_sites decodes the string passed at every call of a decryptor: the call sites with their constant arguments and the bytes of the binary at the referenced virtual addresses come from Binary Ninja (analysis.call_sites, analysis.memory), and $argN / @ADDRESS:LENGTH recipe references are resolved per call. Record tables of virtual-address pointers (pointers, ptr_len, len_ptr, offset_len) need an address mapping the file tools do not have and are not offered; the plugin's write-back actions (comments, symbols, patches) belong to a live Binary Ninja session."
+}

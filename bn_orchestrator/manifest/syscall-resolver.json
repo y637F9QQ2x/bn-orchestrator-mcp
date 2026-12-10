@@ -1,0 +1,43 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "syscall-resolver",
+  "package": "syscall_resolver",
+  "source": {
+    "repo": "y637F9QQ2x/syscall-resolver",
+    "ref": "1.0.0"
+  },
+  "note": "Windows Syscall Resolver. scan (raw_bytes): path to a PE file or raw code blob (arch required for raw), optional base/mapped/executable_only/build/min_confidence/ssn_table_path; finds direct, indirect, hooked, run-time-SSN and Hell's Gate stubs in the executable sections and names their SSNs. scan_regions (bn_analysis): analysis {arch, regions [{address, data_hex}]} read from a Binary Ninja view with bn_bytes_at; same scan as the plugin's scan-function command, nothing is lifted. parse_ssn_table (raw_bytes): path to ntdll.dll/win32u.dll; returns its SSN table. resolve_syscalls (none): ssns and/or names against the bundled SSN database. list_builds (none): the builds of the bundled SSN database.",
+  "tools": [
+    {
+      "name": "syscall-resolver.scan",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "syscall-resolver.scan_regions",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_binary_info",
+        "function_at",
+        "bn_cfg",
+        "bn_bytes_at",
+        "hexdump_address"
+      ]
+    },
+    {
+      "name": "syscall-resolver.parse_ssn_table",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "syscall-resolver.resolve_syscalls",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "syscall-resolver.list_builds",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ]
+}

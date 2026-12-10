@@ -1,0 +1,15 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "pe-rebuilder",
+  "package": "pe_rebuilder",
+  "source": {"repo": "y637F9QQ2x/pe-rebuilder", "ref": "1.0.0"},
+  "tools": [
+    {"name": "pe-rebuilder.parse_headers", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "pe-rebuilder.list_imports", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "pe-rebuilder.parse_fixups", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "pe-rebuilder.list_exports", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "pe-rebuilder.resolve_imports", "requirement": "bn_analysis", "bn_sources": ["bn_dbg_modules", "list_exports", "bn_dbg_symbols"]},
+    {"name": "pe-rebuilder.rebuild", "requirement": "bn_analysis", "bn_sources": ["bn_dbg_modules", "list_exports", "bn_dbg_symbols"]}
+  ],
+  "note": "PE Rebuilder: rebuild a loadable PE file from the memory image of a module. raw_bytes tools take path (+ layout file|memory): parse_headers (headers, sections, directories, checksum, overlay, header repairs), list_imports (import and delay-load directories, paged slots), parse_fixups (relocation validation and inferred load base, TLS callbacks, security cookie, CFG pointers), list_exports (a DLL's exports at a load base). bn_analysis tools take path (the dump) plus analysis.modules = [{name, base, size?, exports: [{address, name}], forwarded?}], the other modules of the process from the Binary Ninja debugger: resolve_imports (which IAT slots are imports) and rebuild (dry-run rebuild; the output file is reported by size, SHA-256 and format, never written). A module-map file input (the plugin's own export) is wanted but not offered by the framework yet."
+}

@@ -1,0 +1,42 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "pe-triage",
+  "package": "pe_triage",
+  "source": {
+    "repo": "y637F9QQ2x/pe-triage",
+    "ref": "1.0.0"
+  },
+  "tools": [
+    {
+      "name": "pe-triage.scan",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "pe-triage.identify_packer",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "pe-triage.list_imports",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "pe-triage.list_exports",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "pe-triage.list_resources",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "pe-triage.parse_rich_header",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    }
+  ],
+  "note": "PE Anomaly Triage parses the PE file itself (the plugin reads the bytes behind the view), so every tool is raw_bytes and reads `path`; no tool needs Binary Ninja analysis. scan: report.triage (whole report, anomalies paged; inputs path, optional signature_path, entropy_threshold, now, offset/limit). identify_packer: signatures.detect_packer_compiler plus UPX/Go/MPRESS/PECompact/.NET verdicts (path, optional signature_path). list_imports: imports and delay imports with imphash (path, optional dll filter, offset/limit). list_exports: export directory (path, offset/limit). list_resources: resource tree, version information, manifest level (path, offset/limit). parse_rich_header: Rich header records with product names and Visual Studio releases (path; PE or DOS MZ files)."
+}

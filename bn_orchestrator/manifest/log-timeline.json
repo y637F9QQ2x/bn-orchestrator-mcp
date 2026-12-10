@@ -1,0 +1,11 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "log-timeline",
+  "package": "log_timeline",
+  "source": {"repo": "y637F9QQ2x/log-timeline", "ref": "1.0.0"},
+  "tools": [
+    {"name": "log-timeline.parse_timeline", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "log-timeline.find_entries", "requirement": "raw_bytes", "bn_sources": []}
+  ],
+  "note": "Log Timeline (Timestamped filterable log console). Both tools read a timeline file the plugin writes (JSON, JSON Lines, CSV or text export, or its rotating log file) from bytes, as its 'Open Saved Timeline...' command does: format detection by extension then content, keep_newest reading, lenient mode on request, with the core's detect_format and read_json/read_jsonl/read_csv/read_text. parse_timeline (input: path; format, lenient, max_entries, order, render_text, max_message_chars, utc_offset_minutes, offset/limit) summarises the read (counts, skipped records, incomplete tail, time span, levels, top loggers and sessions) and pages the entries. find_entries (same input plus the plugin's filter fields: levels, logger_pattern, exclude_loggers, message_regex, invert_message, search_traces, ignore_case, sessions, threads, since, until) applies LogFilter.resolved(...).apply(...) with now = the newest entry and pages the matches. A timeline file holds log messages, not Binary Ninja analysis, so the tools are raw_bytes; executables are refused as unsupported_binary. Live capture (log listener, ring buffer, file sink) needs a running Binary Ninja and is not exposed."
+}

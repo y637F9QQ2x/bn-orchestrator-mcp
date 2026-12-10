@@ -1,0 +1,16 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "plugin-devkit",
+  "package": "plugin_devkit",
+  "source": {"repo": "y637F9QQ2x/plugin-devkit", "ref": "1.0.0"},
+  "tools": [
+    {"name": "plugin-devkit.lint_manifest_file", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "plugin-devkit.lint_manifest", "requirement": "none", "bn_sources": []},
+    {"name": "plugin-devkit.lint_readme", "requirement": "none", "bn_sources": []},
+    {"name": "plugin-devkit.lint_requirements", "requirement": "none", "bn_sources": []},
+    {"name": "plugin-devkit.identify_license", "requirement": "none", "bn_sources": []},
+    {"name": "plugin-devkit.verify_version", "requirement": "none", "bn_sources": []},
+    {"name": "plugin-devkit.list_rules", "requirement": "none", "bn_sources": []}
+  ],
+  "note": "Author Devkit lints a Binary Ninja plugin's own files (plugin.json, LICENSE, README.md, requirements.txt) against the Extension Manager and release-action rules; its core never reads a binary under analysis, so no tool needs Binary Ninja analysis data. lint_manifest_file (raw_bytes): path = plugin.json, optional license_path/readme_path/requirements_path, running_build, warnings_as_errors, offset/limit -> verdict, counts, manifest facts and paginated findings (core.repo.lint_manifest_files, as Lint Plugin Folder). lint_manifest (none): the same checks on manifest_text and optional license_text/readme_text/requirements_text. lint_readme (none): readme_text, file_name, displayed -> verdict, structure and findings (core.readme_checker.check_readme). lint_requirements (none): requirements_text, optional dependencies_pip -> parsed requirements and findings (core.requirements). identify_license (none): license_name, optional license_text -> family, version, SPDX status, findings (core.licenses). verify_version (none): version, optional core_version -> status, release refusal, server form, tag names, build number (core.versions). list_rules (none): the rule catalogue (core.rules). Release readiness (core.release_checker) and scaffolding are not exposed: they read a repository folder and its .git directory by path, or produce files to write."
+}

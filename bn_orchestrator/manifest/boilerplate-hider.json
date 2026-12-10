@@ -1,0 +1,12 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "boilerplate-hider",
+  "package": "boilerplate_hider",
+  "source": {"repo": "y637F9QQ2x/boilerplate-hider", "ref": "1.0.0"},
+  "note": "Boilerplate Hider recognises compiler boilerplate (MSVC /GS cookies, GCC/Clang stack protectors, CFG checks, stack probes; opt-in /GS prolog helpers and /RTC checks) in HLIL statements and decides which can be hidden while the listing stays coherent. Its core reads HLIL statement text with nesting depths, which only Binary Ninja produces, so find_boilerplate (one function) and scan (many functions) are bn_analysis tools: pass analysis.statements ({text, depth, address?, kind?, refs?}) or analysis.hlil_text (bn_decompile il=hlil render=ast text, verbatim), plus platform/view_type from bn_binary_info. list_patterns needs nothing. No raw_bytes tool exists: the core parses no file format. An export-file input for the plugin's saved scan JSON (report.scan_from_json) is wanted but not offered.",
+  "tools": [
+    {"name": "boilerplate-hider.find_boilerplate", "requirement": "bn_analysis", "bn_sources": ["bn_decompile", "get_il", "bn_functions", "bn_binary_info"]},
+    {"name": "boilerplate-hider.scan", "requirement": "bn_analysis", "bn_sources": ["bn_decompile", "get_il", "bn_functions", "bn_binary_info"]},
+    {"name": "boilerplate-hider.list_patterns", "requirement": "none", "bn_sources": []}
+  ]
+}

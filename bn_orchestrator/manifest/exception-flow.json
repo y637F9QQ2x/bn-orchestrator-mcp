@@ -1,0 +1,17 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "exception-flow",
+  "package": "exception_flow",
+  "source": {"repo": "y637F9QQ2x/exception-flow", "ref": "1.0.0"},
+  "tools": [
+    {"name": "exception-flow.scan", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "exception-flow.list_runtime_functions", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "exception-flow.parse_unwind_info", "requirement": "raw_bytes", "bn_sources": []},
+    {
+      "name": "exception-flow.find_state_ranges",
+      "requirement": "bn_analysis",
+      "bn_sources": ["bn_cfg", "fetch_disassembly", "bn_bytes_at", "bn_possible_values", "function_at"]
+    }
+  ],
+  "note": "Exception Flow (Recover SEH, MSVC C++ EH and DWARF/LSDA exception handlers). scan (path; optional include_cleanups, function, offset/limit): recovers protected regions and handlers from PE x64/ARM64 unwind data (C scope tables, FuncInfo/FuncInfo4, MinGW LSDAs), x86 SEH/FuncInfo tables (unattributed) and ELF .eh_frame/ARM EHABI tables located through the program headers. list_runtime_functions (path, offset/limit): the .pdata entries of a PE x64/ARM64 image with decoded unwind info and classified handlers. parse_unwind_info (path, address): the unwind chain, handler and decoded handler data of one function. find_state_ranges (analysis = {function, blocks[{start, end, successors, instructions, bytes_hex}], register_values}; optional path + table + table_kind): x86 EH state runs from the caller's basic blocks and, with a table, its regions with exact ranges. Handler routines are named only from the PE import/export tables; DWARF catch clauses are reported at their landing pads (finding the catch block behind a pad needs IL); Mach-O compact unwind is not read."
+}

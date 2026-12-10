@@ -1,0 +1,16 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "driver-triage",
+  "package": "driver_triage",
+  "source": {"repo": "y637F9QQ2x/driver-triage", "ref": "1.0.0"},
+  "note": "Driver Triage recovers WDM/KMDF dispatch routines and IOCTL codes and flags IOCTL risks. raw_bytes: driver-triage.scan (path; PE facts, driver model, KMDF WDF_BIND_INFO, imports including delay-load imports, import risk) and driver-triage.find_ioctl_tables (path, min_run, max_entries; {code, handler} arrays in data sections; runs whose codes are really pointers into the image are discarded). none: driver-triage.decode_ioctl (codes; CTL_CODE fields and SDK names). bn_analysis: driver-triage.resolve_dispatch (analysis.stores = DRIVER_OBJECT stores read from DriverEntry, optional functions and imports; pointer_size) and driver-triage.assess_risk (analysis.ioctls, handlers, imports, intrinsics, runtime_routines). The plugin's full dispatch recovery walks MLIL/HLIL expression trees inside Binary Ninja; that input is not offered, so handler facts (probes, length checks) are not credited by assess_risk.",
+  "tools": [
+    {"name": "driver-triage.scan", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "driver-triage.find_ioctl_tables", "requirement": "raw_bytes", "bn_sources": []},
+    {"name": "driver-triage.decode_ioctl", "requirement": "none", "bn_sources": []},
+    {"name": "driver-triage.resolve_dispatch", "requirement": "bn_analysis",
+     "bn_sources": ["decompile_function", "get_il", "bn_functions", "function_at", "list_imports"]},
+    {"name": "driver-triage.assess_risk", "requirement": "bn_analysis",
+     "bn_sources": ["decompile_function", "bn_il_search", "list_imports", "bn_strings", "bn_xrefs"]}
+  ]
+}

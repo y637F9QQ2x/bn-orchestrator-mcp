@@ -1,0 +1,49 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "symbol-exporter",
+  "package": "symbol_exporter",
+  "source": {
+    "repo": "y637F9QQ2x/symbol-exporter",
+    "ref": "1.0.0"
+  },
+  "note": "Symbol Exporter. identify (raw_bytes; path): build-id / CodeView GUID+age / LC_UUID for symbol-file matching. list_symbols (raw_bytes; path, kind, name_contains, offset, limit): ELF .symtab merged with DWARF. parse_map (raw_bytes; path, name_contains, offset, limit): MSVC/IDA linker map. verify_script (none; script, dialect gdb|lldb): verdict on a loader script. compute_export (bn_analysis; analysis {arch, image_base, sections, functions, data_variables, types, entry_point, module_name}, optional path for identity, include_dwarf, symbol_file, runtime_base, verify_limit, offset, limit): runs the export pipeline and reports the ELF/DWARF file by size, SHA-256 and read-back counts, plus the linker map and GDB/LLDB scripts as text. An input for symbol files exported by the plugin inside Binary Ninja is served by list_symbols, which reads any ELF symbol file.",
+  "tools": [
+    {
+      "name": "symbol-exporter.identify",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "symbol-exporter.list_symbols",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "symbol-exporter.parse_map",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "symbol-exporter.verify_script",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "symbol-exporter.compute_export",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_binary_info",
+        "bn_functions",
+        "function_at",
+        "decompile_function",
+        "list_sections",
+        "list_segments",
+        "list_data_items",
+        "get_data_decl",
+        "get_entry_points",
+        "get_type_info",
+        "list_local_types"
+      ]
+    }
+  ]
+}
