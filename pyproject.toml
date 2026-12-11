@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bn-orchestrator-mcp"
-version = "1.0.0"
+version = "1.0.1"
 description = "MCP server that lets an LLM orchestrate the pure-Python analysis cores of a Binary Ninja extension suite"
 readme = "README.md"
 license = "MIT"
