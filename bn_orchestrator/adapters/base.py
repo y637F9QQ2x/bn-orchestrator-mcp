@@ -757,8 +757,8 @@ class CallContext:
     # -- time ---------------------------------------------------------------
 
     def remaining_s(self) -> float:
-        """Seconds left before the deadline (0 when it has passed)."""
-        return max(0.0, self.deadline - time.monotonic())
+        """Seconds left before the deadline (0 when it has passed, never more than the timeout)."""
+        return min(self.timeout_s, max(0.0, self.deadline - time.monotonic()))
 
     def should_stop(self) -> bool:
         """True once the call is cancelled or past its deadline (pass to cores as a stop callback)."""
