@@ -432,6 +432,48 @@ def test_context_hold_never_waits_past_the_deadline():
             pytest.fail("must not enter")  # pragma: no cover
 
 
+def test_context_import_core_never_waits_past_the_deadline(tmp_path):
+    """A core import that another (abandoned) call still holds makes this call time out, not hang."""
+    from conftest import make_plugin
+
+    make_plugin(str(tmp_path), "hashforge", core={"__init__.py": "VALUE = 'ok'\n"})
+    manager = plugins.configure([str(tmp_path)])
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with manager._plugin_lock("hashforge"):
+            held.set()
+            release.wait(30)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert held.wait(30)
+        started = time.monotonic()
+        ctx = CallContext("hashforge.compute_hash", NONE, timeout_s=0.2, deadline=time.monotonic() + 0.2)
+        with pytest.raises(DeadlineExceededError) as info:
+            ctx.import_core("hashforge", "hashforge")
+        assert info.value.details == {"timeout_s": 0.2}
+        assert time.monotonic() - started < 30  # an algorithmic bound only
+    finally:
+        release.set()
+        holder.join(30)
+    ctx = CallContext("hashforge.compute_hash", NONE, timeout_s=30)
+    assert ctx.import_core("hashforge", "hashforge").VALUE == "ok"  # nothing was remembered as a failure
+
+
+def test_context_import_core_reports_a_busy_core_as_a_timeout(monkeypatch):
+    """A refusal before the deadline has really passed still ends the call as a timeout, never as a broken plugin."""
+
+    def busy(plugin_id, pkg, module=""):
+        raise plugins.PluginBusyError(plugin_id)
+
+    monkeypatch.setattr(plugins, "import_core", busy)
+    ctx = CallContext("hashforge.compute_hash", NONE, timeout_s=30)
+    with pytest.raises(DeadlineExceededError, match="waiting for the plugin core to finish importing"):
+        ctx.import_core("hashforge", "hashforge")
+
+
 def test_context_results():
     ctx = CallContext("call-paths.count", BN_ANALYSIS)
     ctx.warn("  ")
@@ -571,6 +613,7 @@ def test_unique_items_only_on_short_arrays():
 def test_gunzip_capped_reads_like_gzipfile():
     import gzip
     import io
+    import random
 
     def reference(data, limit):
         with gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as stream:
@@ -586,6 +629,29 @@ def test_gunzip_capped_reads_like_gzipfile():
                           (one[:-8] + bytes(4) + one[-4:], "damaged")):  # a wrong CRC-32 in the trailer
         with pytest.raises(ValueError, match=fragment):
             base.gunzip_capped(bad, 1000)
+    # members that span several input chunks, back to back
+    noise = random.Random(1).randbytes(3 * base._GZIP_CHUNK)  # incompressible, so the members are large
+    big = gzip.compress(noise, mtime=0) + gzip.compress(noise[::-1], mtime=0)
+    assert len(big) > 2 * base._GZIP_CHUNK
+    for limit in (10, base._GZIP_CHUNK, len(noise), 10 * len(noise)):
+        assert base.gunzip_capped(big, limit) == reference(big, limit), limit
+
+
+def test_gunzip_capped_caps_the_member_count():
+    import gzip
+    import time
+
+    one = gzip.compress(b"a", mtime=0)
+    empty = gzip.compress(b"", mtime=0)
+    assert base.MAX_GZIP_MEMBERS == 64
+    assert base.gunzip_capped(one * 64, 1000) == b"a" * 64
+    with pytest.raises(ValueError, match="more than 64 gzip members"):
+        base.gunzip_capped(empty * 65, 1000)
+    many = empty * 100_000  # 2 MB of empty members: quadratic copying used to take minutes
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="more than 64 gzip members"):
+        base.gunzip_capped(many, 32 * 1024 * 1024)
+    assert time.monotonic() - started < 30  # an algorithmic bound only, not a benchmark
 
 
 def test_check_json_density():

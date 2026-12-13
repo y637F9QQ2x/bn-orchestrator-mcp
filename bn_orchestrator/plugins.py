@@ -39,6 +39,7 @@ still listed and answers ``plugin_unavailable`` with the reason.
 from __future__ import annotations
 
 import ast
+import contextvars
 import importlib
 import importlib.abc
 import importlib.machinery
@@ -59,6 +60,7 @@ from .errors import ConfigError, PluginUnavailableError, RegistrationError, clip
 __all__ = [
     "ENV_EXTENSIONS_PATH",
     "KNOWN_PLUGINS",
+    "PluginBusyError",
     "STATE_AVAILABLE",
     "STATE_NOT_PROBED",
     "STATE_UNAVAILABLE",
@@ -67,11 +69,41 @@ __all__ = [
     "configure",
     "default_manager",
     "import_core",
+    "lock_wait_limit",
     "missing_search_paths",
     "search_paths_from_env",
 ]
 
 ENV_EXTENSIONS_PATH = "BN_EXTENSIONS_PATH"
+#: Seconds a status probe waits for a plugin core another call is importing before it reports "not probed".
+PROBE_LOCK_WAIT_S = 1.0
+
+
+class PluginBusyError(PluginUnavailableError):
+    """Another call is still importing the plugin's core and the caller may not wait any longer.
+
+    Raised before the plugin's lock is taken, so it is never remembered as a failure of the plugin.
+    """
+
+    def __init__(self, plugin_id: str) -> None:
+        super().__init__(plugin_id, "its core is still being imported by another call")
+
+
+#: Seconds :meth:`PluginManager.import_core` waits for another call's import of the same plugin when the caller
+#: passes no ``timeout`` (``None``: no limit).  Set per call with :func:`lock_wait_limit`.
+_LOCK_WAIT: "contextvars.ContextVar[Optional[float]]" = contextvars.ContextVar("bn_orch_plugin_lock_wait",
+                                                                               default=None)
+
+
+@contextmanager
+def lock_wait_limit(seconds: Optional[float]) -> Iterator[None]:
+    """Within the block, wait at most ``seconds`` for a plugin core another call is importing (see
+    :class:`PluginBusyError`); a tool call sets it to the time it has left."""
+    token = _LOCK_WAIT.set(seconds)
+    try:
+        yield
+    finally:
+        _LOCK_WAIT.reset(token)
 
 #: Every plugin of the suite and its Python package name.  The package name is
 #: usually the id with hyphens replaced by underscores, but not always
@@ -380,16 +412,24 @@ class PluginManager:
                 return candidate
         return None
 
-    def import_core(self, plugin_id: str, pkg: str, module: str = "") -> ModuleType:
+    def import_core(self, plugin_id: str, pkg: str, module: str = "", *,
+                    timeout: Optional[float] = None) -> ModuleType:
         """The plugin's ``core`` package, or its sub-module ``core.<module>``.
 
         Raises :class:`PluginUnavailableError` when the plugin is missing or
-        broken, and :class:`RegistrationError` for an unknown plugin id, a
-        package name that does not belong to it or an invalid module name.
+        broken, :class:`PluginBusyError` when another call is still importing
+        it after ``timeout`` seconds (default: the :func:`lock_wait_limit` in
+        effect, else no limit), and :class:`RegistrationError` for an unknown
+        plugin id, a package name that does not belong to it or an invalid
+        module name.
         """
         _check_request(plugin_id, pkg, module)
         key = (plugin_id, module)
-        with self._plugin_lock(plugin_id):
+        wait = _LOCK_WAIT.get() if timeout is None else timeout
+        lock = self._plugin_lock(plugin_id)
+        if not lock.acquire(timeout=-1 if wait is None else max(0.0, wait)):
+            raise PluginBusyError(plugin_id)
+        try:
             cached = self._modules.get(key)
             if cached is not None:
                 return cached
@@ -404,6 +444,8 @@ class PluginManager:
                 raise PluginUnavailableError(plugin_id, failure.reason) from None
             self._modules[key] = loaded
             return loaded
+        finally:
+            lock.release()
 
     def _plugin_lock(self, plugin_id: str) -> "threading.RLock":
         with self._lock:
@@ -497,7 +539,10 @@ class PluginManager:
             state = STATE_AVAILABLE if loaded else STATE_NOT_PROBED
             return PluginStatus(plugin_id, pkg, state, plugin_dir, version, name)
         try:
-            core = self.import_core(plugin_id, pkg)
+            core = self.import_core(plugin_id, pkg, timeout=PROBE_LOCK_WAIT_S)
+        except PluginBusyError:
+            return PluginStatus(plugin_id, pkg, STATE_NOT_PROBED, plugin_dir, version, name,
+                                "its core is still being imported")
         except PluginUnavailableError as exc:
             return PluginStatus(plugin_id, pkg, STATE_UNAVAILABLE, plugin_dir, version, name, exc.reason)
         core_version = getattr(core, "__version__", None)
@@ -548,9 +593,9 @@ def configure(search_paths: Sequence[str]) -> PluginManager:
     return manager
 
 
-def import_core(plugin_id: str, pkg: str, module: str = "") -> ModuleType:
+def import_core(plugin_id: str, pkg: str, module: str = "", *, timeout: Optional[float] = None) -> ModuleType:
     """Import ``<plugin_id>/<pkg>/core`` (or ``core.<module>``) through the process-wide manager.
 
     See :meth:`PluginManager.import_core`.
     """
-    return default_manager().import_core(plugin_id, pkg, module)
+    return default_manager().import_core(plugin_id, pkg, module, timeout=timeout)

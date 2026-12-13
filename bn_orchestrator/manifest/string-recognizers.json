@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "string-recognizers",
   "package": "string_recognizers",
-  "source": {"repo": "y637F9QQ2x/string-recognizers", "ref": "1.0.0"},
+  "source": {"repo": "y637F9QQ2x/string-recognizers", "ref": "1.0.1"},
   "tools": [
     {"name": "string-recognizers.scan", "requirement": "raw_bytes", "bn_sources": []},
     {"name": "string-recognizers.identify_string", "requirement": "raw_bytes", "bn_sources": []},

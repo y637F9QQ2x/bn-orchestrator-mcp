@@ -155,7 +155,7 @@ def test_tool_specs_are_valid():
 
 def test_manifest_lists_exactly_the_tools():
     fragment = next(item for item in load_fragments() if item["plugin_id"] == "deep-search")
-    assert fragment["package"] == deep_search.PACKAGE and fragment["source"]["ref"] == "1.0.0"
+    assert fragment["package"] == deep_search.PACKAGE and fragment["source"]["ref"] == "1.0.1"
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in deep_search.TOOLS}
 

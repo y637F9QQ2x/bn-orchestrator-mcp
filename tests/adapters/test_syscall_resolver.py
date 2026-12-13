@@ -1,8 +1,9 @@
 """syscall-resolver adapter tests (need a syscall-resolver checkout: see the ``registry_for`` fixture).
 
-Every input is built here: Windows 10/11-style system-call stubs, raw code blobs, and small PE files (an
-ntdll-like DLL with Nt*/Zw* exports, a WoW64 variant, damaged and foreign-machine images).  System binaries
-are read only behind BN_ORCH_REAL_BINARIES.
+Every input is built here: Windows 10/11-style system-call stubs, raw code blobs, small PE files (an
+ntdll-like DLL with Nt*/Zw* exports, a WoW64 variant, damaged and foreign-machine images) and a synthetic SSN
+database file (the plugin bundles no SSN table since 1.0.1).  System binaries are read only behind
+BN_ORCH_REAL_BINARIES.
 
 The registry is built from this adapter's tools alone (``Registry(adapter.TOOLS, config)``), so the tests do
 not depend on which other adapters exist.
@@ -34,16 +35,30 @@ SCAN_REGIONS = "syscall-resolver.scan_regions"
 PARSE = "syscall-resolver.parse_ssn_table"
 RESOLVE = "syscall-resolver.resolve_syscalls"
 LIST_BUILDS = "syscall-resolver.list_builds"
-EXPECTED = {SCAN: RAW_BYTES, SCAN_REGIONS: BN_ANALYSIS, PARSE: RAW_BYTES, RESOLVE: NONE, LIST_BUILDS: NONE}
+EXPECTED = {SCAN: RAW_BYTES, SCAN_REGIONS: BN_ANALYSIS, PARSE: RAW_BYTES, RESOLVE: RAW_BYTES, LIST_BUILDS: RAW_BYTES}
 
 IMAGE_BASE = 0x180000000
 TEXT_RVA = 0x1000
 CODE = 0x60000020
 RDATA = 0x40000040
 KUSD_TEST = bytes.fromhex("f60425 0803fe7f 01".replace(" ", ""))
-UNKNOWN_SSN = 0x7FF0  # no bundled build defines it
-#: (name, SSN) pairs that every x64 build of the bundled database agrees on.
+UNKNOWN_SSN = 0x7FF0  # no build of SSN_DATABASE defines it
+#: (name, SSN) pairs that every build of SSN_DATABASE agrees on.
 KNOWN = [("NtAccessCheck", 0x0), ("NtClose", 0xF), ("NtQueryValueKey", 0x17), ("NtAllocateVirtualMemory", 0x18)]
+AMBIGUOUS_SSN = 0x50  # named differently by the two x64 builds of SSN_DATABASE
+#: A synthetic SSN database (the plugin's JSON format): two x64 builds and one WoW64 build, no x86 build.
+SSN_DATABASE = {
+    "format": "syscall-resolver.ssn-db",
+    "version": 1,
+    "builds": {
+        "10.0.19045.1-x64": {"arch": "x64", "source": "synthetic",
+                             "ssns": {**{str(ssn): name for name, ssn in KNOWN}, str(AMBIGUOUS_SSN): "NtOldName"}},
+        "10.0.26100.1-x64": {"arch": "x64", "source": "synthetic",
+                             "ssns": {**{str(ssn): name for name, ssn in KNOWN}, str(AMBIGUOUS_SSN): "NtNewName"}},
+        "10.0.26100.1-wow64": {"arch": "wow64", "source": "synthetic",
+                               "ssns": {str(ssn): name for name, ssn in KNOWN}},
+    },
+}
 
 
 # ---------------------------------------------------------------------------
@@ -178,6 +193,11 @@ def write(tmp_path, name: str, data: bytes) -> str:
     return str(path)
 
 
+def database_file(tmp_path, database=None, name: str = "ssn_db.json") -> str:
+    """An SSN database file (SSN_DATABASE by default) to pass as ssn_table_path or path."""
+    return write(tmp_path, name, json.dumps(SSN_DATABASE if database is None else database).encode())
+
+
 # ---------------------------------------------------------------------------
 # registry
 # ---------------------------------------------------------------------------
@@ -244,7 +264,7 @@ def test_manifest_fragment_matches_the_adapter():
     fragment = validate_fragment(json.loads(raw.decode("utf-8")), "syscall-resolver.json")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS}
-    assert fragment["package"] == adapter.PACKAGE and fragment["source"]["ref"] == "1.0.0"
+    assert fragment["package"] == adapter.PACKAGE and fragment["source"]["ref"] == "1.0.1"
 
 
 def test_missing_plugin_still_lists_the_tools(tmp_path):
@@ -254,8 +274,8 @@ def test_missing_plugin_still_lists_the_tools(tmp_path):
         SCAN: {"path": TINY_PE},
         PARSE: {"path": TINY_PE},
         SCAN_REGIONS: {"analysis": {"arch": "x64", "regions": [{"address": 0, "data_hex": "c3"}]}},
-        RESOLVE: {"ssns": [1]},
-        LIST_BUILDS: {},
+        RESOLVE: {"path": TINY_PE, "ssns": [1]},
+        LIST_BUILDS: {"path": TINY_PE},
     }
     for name, arguments in calls.items():
         assert registry.get(name) is not None
@@ -268,7 +288,7 @@ def test_missing_plugin_still_lists_the_tools(tmp_path):
 
 def test_scan_a_pe_names_its_stubs(registry_for, tmp_path):
     path = write(tmp_path, "ntdll_like.dll", ntdll_like(KNOWN))
-    result = registry_for().dispatch(SCAN, {"path": path})
+    result = registry_for().dispatch(SCAN, {"path": path, "ssn_table_path": database_file(tmp_path)})
     data = ok(result)
     assert data["arch"] == "x64" and data["file"] == {"name": "ntdll_like.dll", "format": "pe"}
     assert data["image"] == {"machine": "x64", "image_base": "0x180000000", "base": "0x180000000", "mapped": False,
@@ -279,21 +299,44 @@ def test_scan_a_pe_names_its_stubs(registry_for, tmp_path):
     first = items[1]
     assert first["address"] == "0x180001020" and first["file_offset"] == 0x420 and first["region"] == ".text"
     assert first["kind"] == "direct" and first["confidence"] == 0.95 and first["table_arch"] == "x64"
-    assert first["agreeing_builds"] >= 1 and first["names"] == ["NtClose"] and first["ambiguous"] is False
+    assert first["agreeing_builds"] == 2 and first["names"] == ["NtClose"] and first["ambiguous"] is False
     assert first["annotation"] == "[syscall-resolver] NtClose (SSN 0xf, direct, confidence 0.95)"
     assert first["bytes"]["hex"].startswith("4c8bd1b80f000000")
     assert data["summary"] == {"findings": 4, "by_kind": {"direct": 4}, "resolved": 4, "unresolved": 0,
                                "runtime_ssn": 0, "ambiguous": 0}
     database = data["database"]
-    assert database["builds"] >= 2 and database["selected_builds"] == database["builds"]
-    assert database["build_filter"] is None and [source["kind"] for source in database["sources"]] == ["bundled"]
+    assert database["builds"] == 3 and database["selected_builds"] == database["builds"]
+    assert database["build_filter"] is None and [source["kind"] for source in database["sources"]] == ["file"]
+    assert database["sources"][0]["name"] == "ssn_db.json" and database["sources"][0]["builds"] == 3
     assert result["warnings"] == [] and result["meta"]["truncated"] is False
     assert result["meta"]["inputs"][0]["format"] == "pe"
 
 
+def test_scan_without_an_ssn_table_reports_unnamed_ssns(registry_for, tmp_path, monkeypatch):
+    """The plugin bundles no SSN table: without ssn_table_path the stubs are found, their SSNs left unnamed."""
+    registry = registry_for()
+    ssn_table = plugins.import_core(adapter.PLUGIN_ID, adapter.PACKAGE, "ssn_table")
+
+    def never(*args, **kwargs):
+        raise AssertionError("the adapter must not consult a bundled SSN database")
+
+    monkeypatch.setattr(ssn_table, "load_default_database", never)
+    path = write(tmp_path, "ntdll_like.dll", ntdll_like(KNOWN))
+    result = registry.dispatch(SCAN, {"path": path})
+    data = ok(result)
+    assert [(item["ssn"], item["name"], item["names"]) for item in data["findings"]["items"]] == [
+        (ssn, None, []) for _, ssn in KNOWN]
+    assert data["summary"]["resolved"] == 0 and data["summary"]["unresolved"] == 4
+    assert data["database"] == {"builds": 0, "entries": 0, "build_filter": None, "selected_builds": 0,
+                                "sources": []}
+    assert any("4 stubs have an SSN but no SSN table was given, and the plugin bundles none" in item
+               for item in result["warnings"])
+
+
 def test_scan_pages_the_findings(registry_for, tmp_path):
     path = write(tmp_path, "ntdll_like.dll", ntdll_like(KNOWN))
-    result = registry_for().dispatch(SCAN, {"path": path, "offset": 1, "limit": 2})
+    result = registry_for().dispatch(SCAN, {"path": path, "offset": 1, "limit": 2,
+                                            "ssn_table_path": database_file(tmp_path)})
     page = ok(result)["findings"]
     assert [item["name"] for item in page["items"]] == ["NtClose", "NtQueryValueKey"]
     assert page["total"] == 4 and page["next_offset"] == 3 and result["meta"]["truncated"] is True
@@ -304,7 +347,8 @@ def test_scan_a_raw_blob_needs_an_architecture(registry_for, tmp_path):
     registry = registry_for()
     result = registry.dispatch(SCAN, {"path": path})
     assert code_of(result) == "invalid_input" and "pass arch" in result["error"]["message"]
-    result = registry.dispatch(SCAN, {"path": path, "arch": "x64", "base": "0x10000", "mapped": True})
+    result = registry.dispatch(SCAN, {"path": path, "arch": "x64", "base": "0x10000", "mapped": True,
+                                      "ssn_table_path": database_file(tmp_path)})
     data = ok(result)
     assert data["image"] is None and data["regions"] == [{"name": "file", "address": "0x10000", "size": 74,
                                                           "file_offset": 0}]
@@ -314,14 +358,15 @@ def test_scan_a_raw_blob_needs_an_architecture(registry_for, tmp_path):
     assert data["findings"]["items"][2]["file_offset"] == 0x2A
     assert data["summary"]["runtime_ssn"] == 1 and data["summary"]["unresolved"] == 1
     assert any("mapped only applies to PE files" in item for item in result["warnings"])
-    assert any("no selected build of the SSN database defines" in item for item in result["warnings"])
+    assert any("no selected build of the SSN table defines" in item for item in result["warnings"])
     dynamic = data["findings"]["items"][1]
     assert dynamic["annotation"].startswith("[syscall-resolver] syscall with a run-time SSN")
 
 
 def test_scan_filters_by_confidence(registry_for, tmp_path):
     path = write(tmp_path, "blob.bin", x64_stub(0xF) + x64_stub(UNKNOWN_SSN))
-    data = ok(registry_for().dispatch(SCAN, {"path": path, "arch": "x64", "min_confidence": 0.5}))
+    data = ok(registry_for().dispatch(SCAN, {"path": path, "arch": "x64", "min_confidence": 0.5,
+                                             "ssn_table_path": database_file(tmp_path)}))
     assert [item["ssn"] for item in data["findings"]["items"]] == [0xF] and data["min_confidence"] == 0.5
 
 
@@ -339,29 +384,27 @@ def test_scan_recovers_hooked_stubs(registry_for, tmp_path):
 
 def test_scan_flags_ssns_named_differently_across_builds(registry_for, tmp_path):
     registry = registry_for()
-    ssn_table = plugins.import_core(adapter.PLUGIN_ID, adapter.PACKAGE, "ssn_table")
-    ambiguous = ssn_table.load_default_database().ambiguities("x64")
-    if not ambiguous:
-        pytest.skip("the bundled database has no SSN named differently across x64 builds")
-    ssn, names = next(iter(ambiguous.items()))
-    result = registry.dispatch(SCAN, {"path": write(tmp_path, "blob.bin", x64_stub(ssn)), "arch": "x64"})
+    result = registry.dispatch(SCAN, {"path": write(tmp_path, "blob.bin", x64_stub(AMBIGUOUS_SSN)), "arch": "x64",
+                                      "ssn_table_path": database_file(tmp_path)})
     item = ok(result)["findings"]["items"][0]
-    assert item["ambiguous"] is True and set(item["names"]) == set(names) and item["names_total"] == len(names)
+    assert item["ambiguous"] is True and set(item["names"]) == {"NtOldName", "NtNewName"}
+    assert item["names_total"] == 2
     assert item["confidence"] < 0.95 and ok(result)["summary"]["ambiguous"] == 1
     assert any("pass build to choose" in warning for warning in result["warnings"])
 
 
 def test_scan_build_filter(registry_for, tmp_path):
     path = write(tmp_path, "ntdll_like.dll", ntdll_like(KNOWN))
+    table = database_file(tmp_path)
     registry = registry_for()
-    builds = ok(registry.dispatch(LIST_BUILDS, {"numbering": "x64"}))["builds"]["items"]
+    builds = ok(registry.dispatch(LIST_BUILDS, {"path": table, "numbering": "x64"}))["builds"]["items"]
     chosen = builds[0]["build_id"]
-    data = ok(registry.dispatch(SCAN, {"path": path, "build": chosen}))
+    data = ok(registry.dispatch(SCAN, {"path": path, "build": chosen, "ssn_table_path": table}))
     assert data["database"]["build_filter"] == chosen and data["database"]["selected_builds"] == 1
     assert all(item["agreeing_builds"] == 1 for item in data["findings"]["items"])
-    data = ok(registry.dispatch(SCAN, {"path": path, "build": "   "}))
+    data = ok(registry.dispatch(SCAN, {"path": path, "build": "   ", "ssn_table_path": table}))
     assert data["database"]["build_filter"] is None
-    result = registry.dispatch(SCAN, {"path": path, "build": "99999"})
+    result = registry.dispatch(SCAN, {"path": path, "build": "99999", "ssn_table_path": table})
     assert code_of(result) == "invalid_input" and "no SSN table matches build" in result["error"]["message"]
 
 
@@ -374,13 +417,13 @@ def test_scan_pe_architecture_override_and_foreign_machine(registry_for, tmp_pat
     arm = write(tmp_path, "arm64.dll", build_pe(machine=0xAA64, text=x64_stub(0xF)))
     result = registry.dispatch(SCAN, {"path": arm})
     assert code_of(result) == "unsupported_binary" and "0xaa64" in result["error"]["message"]
-    data = ok(registry.dispatch(SCAN, {"path": arm, "arch": "x64"}))
+    data = ok(registry.dispatch(SCAN, {"path": arm, "arch": "x64", "ssn_table_path": database_file(tmp_path)}))
     assert data["image"]["machine"] is None and data["findings"]["items"][0]["name"] == "NtClose"
 
 
 def test_scan_wow64_pe(registry_for, tmp_path):
     path = write(tmp_path, "wow64.dll", ntdll_like(KNOWN, machine=0x014C))
-    data = ok(registry_for().dispatch(SCAN, {"path": path}))
+    data = ok(registry_for().dispatch(SCAN, {"path": path, "ssn_table_path": database_file(tmp_path)}))
     assert data["arch"] == "x86" and data["image"]["image_base"] == "0x80000000"
     items = data["findings"]["items"]
     assert {item["kind"] for item in items} == {"wow64"} and items[1]["name"] == "NtClose"
@@ -465,12 +508,13 @@ def test_scan_with_an_extra_ssn_table_dll(registry_for, tmp_path):
     result = registry.dispatch(SCAN, {"path": blob, "arch": "x64", "ssn_table_path": table})
     data = ok(result)
     items = data["findings"]["items"]
-    assert items[1]["name"] == "NtMadeUp" and items[1]["confidence"] == 0.95 and items[0]["name"] == "NtClose"
+    assert items[1]["name"] == "NtMadeUp" and items[1]["confidence"] == 0.95
+    assert items[0]["ssn"] == 0xF and items[0]["name"] is None  # the table is the DLL's alone: nothing is bundled
     sources = data["database"]["sources"]
-    assert [source["kind"] for source in sources] == ["bundled", "file"]
-    assert sources[1]["name"] == "custom_ntdll.dll" and sources[1]["builds"] == 1 and sources[1]["entries"] == 1
-    assert "ntdll-00000000-x64" in sources[1]["detail"]
-    assert data["database"]["builds"] == sources[0]["builds"] + 1
+    assert [source["kind"] for source in sources] == ["file"]
+    assert sources[0]["name"] == "custom_ntdll.dll" and sources[0]["builds"] == 1 and sources[0]["entries"] == 1
+    assert "ntdll-00000000-x64" in sources[0]["detail"]
+    assert data["database"]["builds"] == 1
     assert len(result["meta"]["inputs"]) == 2
 
 
@@ -484,8 +528,8 @@ def test_scan_with_an_extra_ssn_database_file(registry_for, tmp_path):
     result = registry.dispatch(SCAN, {"path": blob, "arch": "x64", "ssn_table_path": table})
     data = ok(result)
     assert data["findings"]["items"][0]["name"] == "NtFromJson"
-    assert data["database"]["sources"][1]["detail"] == "SSN database with 2 builds"
-    assert any("skipped build 10.0.26100.9818-x64 from custom.json" in item for item in result["warnings"])
+    assert data["database"]["sources"][0]["detail"] == "SSN database with 2 builds"
+    assert data["database"]["builds"] == 2 and result["warnings"] == []
 
 
 def test_scan_rejects_unusable_ssn_tables(registry_for, tmp_path):
@@ -531,6 +575,20 @@ def test_scan_refuses_ssn_database_bracket_bombs_unparsed(registry_for, tmp_path
     assert code_of(result) == "analysis_failed" and "decompressed SSN database exceeds" in result["error"]["message"]
 
 
+def test_scan_refuses_an_ssn_database_of_many_gzip_members_quickly(registry_for, tmp_path):
+    """2 MB of empty gzip members used to cost quadratic copying (minutes); the member cap refuses it at once."""
+    import time
+
+    registry = registry_for()
+    blob = write(tmp_path, "blob.bin", x64_stub(0xF))
+    table = write(tmp_path, "members.json.gz", gzip.compress(b"", mtime=0) * 100_000)
+    started = time.monotonic()
+    result = registry.dispatch(SCAN, {"path": blob, "arch": "x64", "ssn_table_path": table})
+    assert code_of(result) == "analysis_failed"
+    assert "invalid gzip data: more than 64 gzip members" in result["error"]["message"]
+    assert time.monotonic() - started < 30  # an algorithmic bound only, not a benchmark
+
+
 def test_scan_rejects_an_ssn_table_dll_with_unusable_export_names(registry_for, tmp_path):
     registry = registry_for()
     blob = write(tmp_path, "blob.bin", x64_stub(0xF))
@@ -541,24 +599,6 @@ def test_scan_rejects_an_ssn_table_dll_with_unusable_export_names(registry_for, 
     result = registry.dispatch(SCAN, {"path": blob, "arch": "x64", "ssn_table_path": table})
     assert code_of(result) == "analysis_failed"
     assert "the SSN table of damaged_ntdll.dll cannot be used" in result["error"]["message"]
-
-
-def test_scan_counts_many_skipped_builds_of_an_extra_database(registry_for, tmp_path, monkeypatch):
-    registry = registry_for()
-    blob = write(tmp_path, "blob.bin", x64_stub(0xF))
-    builds = ok(registry.dispatch(LIST_BUILDS, {"numbering": "x64"}))["builds"]["items"]
-    assert len(builds) >= 2
-    # A bundled x64 build id re-declared with wow64 numbering cannot be merged: every one is skipped.
-    clashing = {item["build_id"]: {"arch": "wow64", "ssns": {"1": "NtClash"}} for item in builds}
-    database = {"format": "syscall-resolver.ssn-db", "version": 1,
-                "builds": {**clashing, "extra-x64": {"arch": "x64", "ssns": {"1": "NtExtra"}}}}
-    table = write(tmp_path, "clash.json", json.dumps(database).encode())
-    monkeypatch.setattr(adapter, "MAX_SKIP_WARNINGS", 1)
-    result = registry.dispatch(SCAN, {"path": blob, "arch": "x64", "ssn_table_path": table})
-    data = ok(result)
-    assert data["database"]["builds"] == data["database"]["sources"][0]["builds"] + 1
-    assert len([item for item in result["warnings"] if item.startswith("skipped build ")]) == 1
-    assert f"skipped {len(builds) - 1} more builds from clash.json" in result["warnings"]
 
 
 def test_scan_rejects_an_image_base_past_the_address_space(registry_for, tmp_path):
@@ -585,18 +625,6 @@ def test_scan_reports_core_caps_as_truncation(registry_for, tmp_path, monkeypatc
     result = registry.dispatch(SCAN, {"path": write(tmp_path, "blob.bin", x64_stub(0xF)), "arch": "x64"})
     assert ok(result)["findings"]["total"] == 0 and result["meta"]["truncated"] is True
     assert any("skipped 32 bytes at 0x0 (file)" in item for item in result["warnings"])
-
-
-def test_broken_bundled_database_is_plugin_unavailable(registry_for, monkeypatch):
-    registry = registry_for()
-    ssn_table = plugins.import_core(adapter.PLUGIN_ID, adapter.PACKAGE, "ssn_table")
-
-    def broken():
-        raise OSError("ssn_default.json.gz is missing")
-
-    monkeypatch.setattr(ssn_table, "load_default_database", broken)
-    result = registry.dispatch(LIST_BUILDS, {})
-    assert code_of(result) == "plugin_unavailable" and "bundled SSN database" in result["error"]["message"]
 
 
 def test_scan_timeout(registry_for, tmp_path):
@@ -629,12 +657,13 @@ def test_dedupe_prefers_known_ssns_and_confidence():
 # syscall-resolver.scan_regions
 # ---------------------------------------------------------------------------
 
-def test_scan_regions(registry_for):
+def test_scan_regions(registry_for, tmp_path):
     analysis = {"arch": "x86_64", "regions": [
         {"address": "0x180001000", "data_hex": (x64_stub(0xF) + x64_stub(0x18)).hex()},
         {"address": 0x180005000, "data_hex": DYNAMIC_STUB.hex()},
     ]}
-    result = registry_for().dispatch(SCAN_REGIONS, {"analysis": analysis, "limit": 10})
+    result = registry_for().dispatch(SCAN_REGIONS, {"analysis": analysis, "limit": 10,
+                                                    "ssn_table_path": database_file(tmp_path)})
     data = ok(result)
     assert data["arch"] == "x64"
     assert data["regions"] == [{"name": "region[0]", "address": "0x180001000", "size": 64, "file_offset": None},
@@ -644,7 +673,8 @@ def test_scan_regions(registry_for):
         ("0x180001000", "NtClose", "region[0]"), ("0x180001020", "NtAllocateVirtualMemory", "region[0]"),
         ("0x180005000", None, "region[1]")]
     assert all(item["file_offset"] is None for item in items)
-    assert result["meta"]["analysis_source"] == "caller_supplied" and result["meta"]["bytes_read"] == 0
+    assert result["meta"]["analysis_source"] == "caller_supplied"
+    assert [item["name"] for item in result["meta"]["inputs"]] == ["ssn_db.json"]  # the table is the only file
 
 
 def test_scan_regions_rejects_bad_analysis(registry_for):
@@ -687,27 +717,31 @@ def test_parse_ssn_table_of_an_ntdll_like_dll(registry_for, tmp_path):
     assert data["numbering"] == "x64" and data["machine"] == "x64" and data["method"] == "stubs"
     assert data["decoded_stubs"] == 8 and data["stub_kinds"] == {"direct": 8}
     assert data["mismatches"] == {"total": 0, "items": []} and data["conflicts"] == {"total": 0, "items": []}
-    assert data["bundled_database"] == {"has_build": False, "differences": None}
+    assert "bundled_database" not in data  # the plugin bundles no SSN table to compare with
     assert data["ssns"]["items"] == [{"ssn": 0, "name": "NtAccessCheck"},
                                      {"ssn": 1, "name": "NtWorkerFactoryWorkerReady"},
                                      {"ssn": 2, "name": "NtAcceptConnectPort"}]
     assert data["ssns"]["total"] == 4 and result["meta"]["truncated"] is True and result["warnings"] == []
 
 
-def test_parse_ssn_table_fills_gaps_and_knows_bundled_builds(registry_for, tmp_path):
+def test_parse_ssn_table_fills_gaps_and_names_the_build(registry_for, tmp_path):
     registry = registry_for()
-    builds = ok(registry.dispatch(LIST_BUILDS, {"numbering": "x64"}))["builds"]["items"]
-    version = builds[0]["build_id"].rsplit("-", 1)[0]
+    version = "10.0.26100.1"
     major, minor, build, revision = (int(part) for part in version.split("."))
     syscalls = [("NtAccessCheck", 0), ("NtWorkerFactoryWorkerReady", 1), ("NtAcceptConnectPort", 2)]
     image = bytearray(ntdll_like(syscalls, extra=version_block(major << 16 | minor, build << 16 | revision)))
     # Replace the third stub with a jump (as x64 NtQuerySystemTime): its SSN comes from the sorted Zw order.
     image[0x400 + 64:0x400 + 96] = b"\xe9" + u32(0x100) + bytes(27)
-    data = ok(registry.dispatch(PARSE, {"path": write(tmp_path, "ntdll.dll", bytes(image))}))
-    assert data["file_version"] == version and data["build_id"] == builds[0]["build_id"]
+    dll = write(tmp_path, "ntdll.dll", bytes(image))
+    data = ok(registry.dispatch(PARSE, {"path": dll}))
+    assert data["file_version"] == version and data["build_id"] == version + "-x64"
     assert data["method"] == "stubs+sorted-zw" and data["filled_from_sorted"] == {
         "total": 1, "items": ["NtAcceptConnectPort"]}
-    assert data["bundled_database"] == {"has_build": True, "differences": 0}
+    # the same DLL is an SSN table for the other tools, under that build id
+    listed = ok(registry.dispatch(LIST_BUILDS, {"path": dll}))
+    assert [item["build_id"] for item in listed["builds"]["items"]] == [version + "-x64"]
+    resolved = ok(registry.dispatch(RESOLVE, {"path": dll, "ssns": [2], "build": "26100"}))
+    assert resolved["ssns"][0]["name"] == "NtAcceptConnectPort"
 
 
 def test_parse_ssn_table_reports_disagreements(registry_for, tmp_path):
@@ -743,7 +777,6 @@ def test_parse_ssn_table_of_a_non_syscall_pe(registry_for):
     result = registry_for().dispatch(PARSE, {"path": TINY_PE, "mapped": False})
     data = ok(result)
     assert data["syscall_table_found"] is False and data["method"] == "none" and data["ssns"]["total"] == 0
-    assert data["bundled_database"] == {"has_build": False, "differences": None}
     assert any("it is not a system-call DLL" in item for item in result["warnings"])
 
 
@@ -777,11 +810,13 @@ def test_oversized_pe_is_a_limit(registry_for, tmp_path, monkeypatch):
 # syscall-resolver.resolve_syscalls / list_builds
 # ---------------------------------------------------------------------------
 
-def test_resolve_syscalls(registry_for):
-    result = registry_for().dispatch(RESOLVE, {"ssns": [0xF, "0x18", "24", UNKNOWN_SSN],
+def test_resolve_syscalls(registry_for, tmp_path):
+    result = registry_for().dispatch(RESOLVE, {"path": database_file(tmp_path),
+                                               "ssns": [0xF, "0x18", "24", UNKNOWN_SSN],
                                                "names": ["ZwClose", "NtNotASyscall"]})
     data = ok(result)
-    assert data["numbering"] == "x64"
+    assert data["numbering"] == "x64" and data["file"] == {"name": "ssn_db.json", "format": "raw"}
+    assert data["database"]["selected_builds"] == 2 and data["database"]["sources"][0]["kind"] == "file"
     rows = data["ssns"]
     assert [row["name"] for row in rows] == ["NtClose", "NtAllocateVirtualMemory", "NtAllocateVirtualMemory", None]
     assert rows[0]["agreement"] == 1.0 and rows[0]["builds_considered"] == data["database"]["selected_builds"]
@@ -795,48 +830,59 @@ def test_resolve_syscalls(registry_for):
     assert any("1 names are not system calls" in item for item in result["warnings"])
 
 
-def test_resolve_syscalls_with_filters(registry_for):
+def test_resolve_syscalls_with_filters(registry_for, tmp_path):
     registry = registry_for()
-    build = ok(registry.dispatch(LIST_BUILDS, {"numbering": "wow64"}))["builds"]["items"][0]["build_id"]
-    data = ok(registry.dispatch(RESOLVE, {"names": ["NtClose"], "numbering": "wow64", "build": build}))
+    table = database_file(tmp_path)
+    build = ok(registry.dispatch(LIST_BUILDS, {"path": table, "numbering": "wow64"}))["builds"]["items"][0]["build_id"]
+    data = ok(registry.dispatch(RESOLVE, {"path": table, "names": ["NtClose"], "numbering": "wow64", "build": build}))
     assert data["database"]["selected_builds"] == 1 and data["names"][0]["ssns"][0]["builds"] == [build]
-    result = registry.dispatch(RESOLVE, {"ssns": [1], "build": "99999"})
+    result = registry.dispatch(RESOLVE, {"path": table, "ssns": [1], "build": "99999"})
     assert code_of(result) == "invalid_input" and "matches build '99999'" in result["error"]["message"]
 
 
-def test_resolve_syscalls_rejects_bad_queries(registry_for, monkeypatch):
+def test_resolve_syscalls_rejects_bad_queries(registry_for, tmp_path):
     registry = registry_for()
-    assert "at least one SSN" in registry.dispatch(RESOLVE, {})["error"]["message"]
-    result = registry.dispatch(RESOLVE, {"ssns": [0x10000]})
+    table = database_file(tmp_path)
+    assert "at least one SSN" in registry.dispatch(RESOLVE, {"path": table})["error"]["message"]
+    assert code_of(registry.dispatch(RESOLVE, {"ssns": [1]})) == "invalid_input"  # the table file is required
+    result = registry.dispatch(RESOLVE, {"path": table, "ssns": [0x10000]})
     assert code_of(result) == "invalid_input" and "16-bit" in result["error"]["message"]
-    assert code_of(registry.dispatch(RESOLVE, {"names": ["Nt Close"]})) == "invalid_input"
-    assert code_of(registry.dispatch(RESOLVE, {"ssns": [True]})) == "invalid_input"
-    ssn_table = plugins.import_core(adapter.PLUGIN_ID, adapter.PACKAGE, "ssn_table")
-    monkeypatch.setattr(ssn_table, "load_default_database", lambda: ssn_table.SsnDatabase())
-    result = registry.dispatch(RESOLVE, {"ssns": [1], "numbering": "x86"})
-    assert code_of(result) == "invalid_input" and "no x86 SSN table exists" in result["error"]["message"]
+    assert code_of(registry.dispatch(RESOLVE, {"path": table, "names": ["Nt Close"]})) == "invalid_input"
+    assert code_of(registry.dispatch(RESOLVE, {"path": table, "ssns": [True]})) == "invalid_input"
+    result = registry.dispatch(RESOLVE, {"path": table, "ssns": [1], "numbering": "x86"})
+    assert code_of(result) == "invalid_input" and "no x86 SSN table exists in ssn_db.json" in result["error"]["message"]
+    for name, content, code in (("not_syscalls.dll", build_pe(text=b"\xc3"), "invalid_input"),
+                                ("table.elf", build_elf_header() + bytes(16), "unsupported_binary"),
+                                ("broken.json", b"{broken", "analysis_failed")):
+        result = registry.dispatch(RESOLVE, {"path": write(tmp_path, name, content), "ssns": [1]})
+        assert code_of(result) == code, name
+        assert result["error"]["message"].startswith("path: "), name
 
 
-def test_resolve_syscalls_caps_the_ssns_of_a_name(registry_for, monkeypatch):
+def test_resolve_syscalls_caps_the_ssns_of_a_name(registry_for, tmp_path, monkeypatch):
     registry = registry_for()
-    ssn_table = plugins.import_core(adapter.PLUGIN_ID, adapter.PACKAGE, "ssn_table")
-    tables = {f"10.0.{20000 + index}.1-x64": {index + 1: "NtMoving"} for index in range(5)}
-    monkeypatch.setattr(ssn_table, "load_default_database", lambda: ssn_table.SsnDatabase(tables))
+    builds = {f"10.0.{20000 + index}.1-x64": {"arch": "x64", "ssns": {str(index + 1): "NtMoving"}} for index in range(5)}
+    table = database_file(tmp_path, {"format": "syscall-resolver.ssn-db", "version": 1, "builds": builds})
     monkeypatch.setattr(adapter, "MAX_NAMES", 2)
-    data = ok(registry.dispatch(RESOLVE, {"names": ["ZwMoving"]}))
+    data = ok(registry.dispatch(RESOLVE, {"path": table, "names": ["ZwMoving"]}))
     row = data["names"][0]
     assert row["ssns_total"] == 5 and [item["ssn"] for item in row["ssns"]] == [1, 2]
     assert row["ssns"][0] == {"ssn": 1, "build_count": 1, "builds": ["10.0.20000.1-x64"]}
 
 
-def test_list_builds(registry_for):
+def test_list_builds(registry_for, tmp_path):
     registry = registry_for()
-    data = ok(registry.dispatch(LIST_BUILDS, {}))
-    assert data["numbering"] is None and data["total_builds"] == data["builds"]["total"] >= 2
-    assert set(data["ambiguous_ssns"]) == {"x64", "wow64", "x86"}
+    table = database_file(tmp_path)
+    data = ok(registry.dispatch(LIST_BUILDS, {"path": table}))
+    assert data["numbering"] is None and data["total_builds"] == data["builds"]["total"] == 3
+    assert data["ambiguous_ssns"] == {"x64": 1, "wow64": 0, "x86": 0}
+    assert data["file"] == {"name": "ssn_db.json", "format": "raw"}
+    assert data["source"] == {"kind": "file", "name": "ssn_db.json", "builds": 3, "entries": 14,
+                              "detail": "SSN database with 3 builds"}
     first = data["builds"]["items"][0]
     assert set(first) == {"build_id", "numbering", "entries", "source"} and first["entries"] > 0
-    result = registry.dispatch(LIST_BUILDS, {"numbering": "x64", "limit": 1})
+    assert first["source"] == "synthetic"
+    result = registry.dispatch(LIST_BUILDS, {"path": table, "numbering": "x64", "limit": 1})
     data = ok(result)
     assert data["builds"]["returned"] == 1 and data["builds"]["items"][0]["numbering"] == "x64"
     assert list(data["ambiguous_ssns"]) == ["x64"] and result["meta"]["truncated"] is (data["builds"]["total"] > 1)
@@ -890,7 +936,7 @@ def test_real_cmd_has_no_syscall_stubs(registry_for):
 def test_real_ntdll(registry_for):
     registry = registry_for(SYSTEM32)
     ntdll = system_file("ntdll.dll")
-    data = ok(registry.dispatch(SCAN, {"path": ntdll, "limit": 5}))
+    data = ok(registry.dispatch(SCAN, {"path": ntdll, "limit": 5, "ssn_table_path": ntdll}))
     assert data["summary"]["findings"] > 300 and data["summary"]["by_kind"].get("direct", 0) > 300
     assert data["summary"]["resolved"] > 300
     table = ok(registry.dispatch(PARSE, {"path": ntdll, "limit": 1000}))

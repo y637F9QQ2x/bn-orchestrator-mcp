@@ -372,8 +372,9 @@ def test_abandoned_calls_record():
     assert record.snapshot()[0]["running_s"] >= 5.0
     record.remove(early)
     record.remove(early)  # forgetting twice is harmless
-    assert record.snapshot() == [{"tool": "hashforge.b", "running_s": record.snapshot()[0]["running_s"],
-                                  "reason": "timeout"}]
+    snap = record.snapshot()  # one snapshot: two calls could round the elapsed time differently
+    assert snap == [{"tool": "hashforge.b", "running_s": snap[0]["running_s"], "reason": "timeout"}]
+    assert snap[0]["running_s"] >= 1.0
     record.add("hashforge.c", now, "cancelled")
     assert [item["reason"] for item in record.snapshot()] == ["timeout", "cancelled"]
     with pytest.raises(ValueError, match="reason"):

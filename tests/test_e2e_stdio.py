@@ -183,7 +183,7 @@ def test_server_module_lists_every_tool_when_plugins_are_missing(tmp_path):
         analysis = client.call("orchestrator.analyze", {"path": TINY_PE, "now": 0})
         report = analysis["structuredContent"]["data"]
         assert analysis["isError"] is False and report["file"]["format"] == "pe"
-        assert report["battery"]["ok"] == 0 and report["battery"]["failed"] == report["battery"]["ran"] == 19
+        assert report["battery"]["ok"] == 0 and report["battery"]["failed"] == report["battery"]["ran"] == 18
         assert {error["code"] for error in report["errors"]} == {"plugin_unavailable"}
         assert report["synthesis"]["summary"][0].startswith("tiny_pe.bin: pe data (x86_64, 64-bit)")
 

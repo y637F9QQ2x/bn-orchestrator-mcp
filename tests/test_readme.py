@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+import json
 import os
 import re
 
@@ -98,8 +99,38 @@ def test_the_adapter_contract_counts_every_plugin_tool():
     assert "| **all 40** | | **%d** | **%d** | **%d** | **%d** |" % total in section
 
 
-def test_the_clone_loop_names_every_plugin():
+def test_the_clone_loop_names_every_plugin_at_its_pinned_tag():
     from bn_orchestrator.plugins import KNOWN_PLUGINS
 
-    loop = readme().split("for id in ", 1)[1].split("; do", 1)[0]
-    assert sorted(loop.replace("\\", " ").split()) == sorted(KNOWN_PLUGINS)
+    text = readme()
+    loop = text.split("for spec in ", 1)[1].split("; do", 1)[0]
+    specs = [token.split("@") for token in loop.replace("\\", " ").split()]
+    assert all(len(spec) == 2 for spec in specs), specs
+    assert sorted(plugin for plugin, _ in specs) == sorted(KNOWN_PLUGINS)
+    for plugin, ref in specs:
+        with open(os.path.join(REPO_ROOT, "bn_orchestrator", "manifest", f"{plugin}.json"), encoding="utf-8") as handle:
+            assert ref == json.load(handle)["source"]["ref"], plugin
+    assert '--branch "$ref"' in text and "--branch $ref " in text  # the sh and the PowerShell loop
+    assert not re.search(r"--branch \d", text), "a clone command names a fixed tag instead of the pinned one"
+
+
+def test_claude_is_named_only_as_the_claude_code_client():
+    assert re.findall(r"Claude(?! Code\b)", readme()) == []
+
+
+def test_the_readme_states_the_gzip_member_cap():
+    from bn_orchestrator.adapters.base import MAX_GZIP_MEMBERS
+
+    assert f"holds at most {MAX_GZIP_MEMBERS} gzip members" in " ".join(readme().split())
+
+
+def test_the_adapter_contract_names_test_files_that_exist():
+    with open(os.path.join(REPO_ROOT, "docs", "adapter-contract.md"), encoding="utf-8") as handle:
+        text = handle.read()
+    named = sorted(set(re.findall(r"tests/[A-Za-z0-9_/<>.-]+\.py", text)))
+    assert "tests/adapters/test_<plugin_module>.py" in named
+    for path in named:
+        if "<" in path:  # a placeholder: it must follow the layout of the real adapter tests
+            assert path == "tests/adapters/test_<plugin_module>.py", path
+        else:
+            assert os.path.isfile(os.path.join(REPO_ROOT, *path.split("/"))), path

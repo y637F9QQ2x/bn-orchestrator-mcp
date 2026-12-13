@@ -7,6 +7,7 @@ gated behind BN_ORCH_REAL_BINARIES.
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import sqlite3
@@ -139,7 +140,7 @@ def test_manifest_fragment_matches_the_adapter():
     fragment = next(item for item in load_fragments() if item["plugin_id"] == "autosave")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in autosave.TOOLS}
-    assert fragment["source"] == {"repo": "y637F9QQ2x/autosave", "ref": "1.0.0"}
+    assert fragment["source"] == {"repo": "y637F9QQ2x/autosave", "ref": "1.0.1"}
     path = os.path.join(os.path.dirname(autosave.__file__), "..", "manifest", "autosave.json")
     with open(path, "rb") as handle:
         raw = handle.read()
@@ -332,7 +333,7 @@ def test_retention_with_the_plugin_tiers(autosave_registry):
     assert newest["protected"] is True and newest["timestamp"] == 1795446000
     assert newest["timestamp_ms"] == 1795446000000 and newest["time"] == "20261123T150000.000Z"
     assert data["policy"] == {"max_backups": 3, "keep_hourly": 2, "keep_daily": 2,
-                              "max_total_bytes": 2048 * 1024 * 1024, "day_offset": 0}
+                              "max_total_bytes": 2048 * 1024 * 1024, "day_offset": 0, "now": None}
     assert data["history"].startswith("the newest 3 backups, one per hour for 2 hours")
     assert data["naming"] == "{stem}.{timestamp}{ext}"
     assert result["warnings"] == [] and result["meta"]["truncated"] is False
@@ -341,7 +342,7 @@ def test_retention_with_the_plugin_tiers(autosave_registry):
 def test_retention_defaults_are_the_plugins(autosave_registry):
     data = retention(autosave_registry(), backups=hourly_backups())["data"]
     assert data["policy"] == {"max_backups": 10, "keep_hourly": 24, "keep_daily": 7,
-                              "max_total_bytes": 2048 * 1024 * 1024, "day_offset": 0}
+                              "max_total_bytes": 2048 * 1024 * 1024, "day_offset": 0, "now": None}
     # The 10 newest (2026-11-23 10:00-15:00 and 2026-11-22 12:00-15:00), the hourly tier adds nothing older
     # than 24 hours, and the daily tier adds the newest backup of 2026-11-21.
     assert data["matched"]["kept"] == 11
@@ -463,9 +464,11 @@ def test_retention_largest_input_stays_within_the_response_limit(autosave_regist
 
 
 def test_retention_matches_the_plugins_prune_path(autosave_registry, tmp_path):
-    """The plan equals rotation.list_backups + RetentionPolicy.plan over a real folder, as prune_backups runs it."""
+    """The plan equals storage.rotation.list_backups + RetentionPolicy.plan over a real folder, as prune_backups
+    runs it (the storage package is outside the core: the test imports it next to the core the server loaded)."""
     registry = autosave_registry()
-    rotation = plugins.import_core("autosave", "autosave", "rotation")
+    core = plugins.import_core("autosave", "autosave")
+    rotation = importlib.import_module(core.__name__.rsplit(".", 1)[0] + ".storage.rotation")
     config_module = plugins.import_core("autosave", "autosave", "config")
     folder = tmp_path / "backups"
     folder.mkdir()
@@ -483,12 +486,18 @@ def test_retention_matches_the_plugins_prune_path(autosave_registry, tmp_path):
     for day_offset in (0, 3600, -18000):
         found = rotation.list_backups(str(folder), "sample.exe.bndb", config.naming)
         protect = (found[-1].path, found[3].path)  # the new backup and the baseline, as the plugin passes them
-        plan = config.retention_policy(day_offset).plan(found, protect)
-        data = retention(registry, backups=supplied, day_offset=day_offset, protect=[os.path.basename(found[3].path)],
-                         max_backups=4, keep_hourly=9, keep_daily=3, max_backup_mib=40)["data"]
-        assert names(data["keep"]) == [os.path.basename(item.path) for item in plan.keep]
-        assert names(data["delete"]) == [os.path.basename(item.path) for item in plan.delete]
-        assert data["ignored"] == ["notes.txt", "other.exe.20261123T000000.000Z.bndb"]
+        for now in (None, found[-1].timestamp, found[-1].timestamp - 5 * 86_400):  # the last: the clock went back
+            plan = config.retention_policy(day_offset).plan(found, protect, now=now)
+            extra = {} if now is None else {"now": int(now)}
+            data = retention(registry, backups=supplied, day_offset=day_offset,
+                             protect=[os.path.basename(found[3].path)], max_backups=4, keep_hourly=9, keep_daily=3,
+                             max_backup_mib=40, **extra)["data"]
+            assert names(data["keep"]) == [os.path.basename(item.path) for item in plan.keep]
+            assert names(data["delete"]) == [os.path.basename(item.path) for item in plan.delete]
+            assert data["ignored"] == ["notes.txt", "other.exe.20261123T000000.000Z.bndb"]
+            assert data["policy"]["now"] == (None if now is None else int(now))
+        skewed = config.retention_policy(day_offset).plan(found, protect, now=found[-1].timestamp - 5 * 86_400)
+        assert skewed.keep != config.retention_policy(day_offset).plan(found, protect).keep  # now matters here
 
 
 def test_database_names_with_a_colon_split_the_same_on_every_platform(autosave_registry):

@@ -86,13 +86,6 @@ def canned():
             ],
             "pe": {"machine": "x64", "dll": False, "subsystem": "Windows console", "dotnet": True},
         }, {"now": True}),
-        "pe-triage.identify_packer": ({
-            "packed": True,
-            "detections": [{"name": "UPX", "category": "packer", "confidence": 0.95, "evidence": ["UPX stub"]}],
-            "formats": {"upx": {"detected": True, "version": "3.96"}, "mpress": {"detected": False, "version": None},
-                        "pecompact": {"detected": True, "version": None},
-                        "go": {"detected": True, "version": "go1.21.5"}, "dotnet": {"detected": True}},
-        }, {"paged": False}),
         "pe-triage.list_imports": ({"dll_count": 3, "function_count": 42, "delay_dll_count": 0, "imphash": "f" * 32},
                                    {}),
         "pe-triage.parse_rich_header": ({"found": True, "checksum_valid": False, "richhash": "a" * 32},
@@ -100,7 +93,7 @@ def canned():
         "driver-triage.scan": (driver_scan, {}),
         "exception-flow.scan": ({"summary": {"regions": 3, "by_kind": {"except": 2, "catch": 1}},
                                  "handler_routines": [{"address": "0x1"}, {"address": "0x2"}]}, {}),
-        "upx-unpacker.identify_packer": ({"packed": True, "confidence": 90, "summary": "UPX 3.96 (NRV2E), unpackable"},
+        "upx-unpacker.identify_packer": ({"packed": True, "confidence": 95, "summary": "UPX 3.96 (NRV2E), unpackable"},
                                          {"paged": False}),
         "go-recover.identify": ({"is_go": True, "go_version": "go1.21.5"}, {"paged": False}),
         "lib-fingerprint.scan": ({"matches": page([
@@ -213,6 +206,46 @@ def wait_for_stop(args, ctx):
     ctx.check()
 
 
+class _ShiftedTime:
+    """The ``time`` module with a monotonic clock that can jump ahead (``offset`` seconds)."""
+
+    def __init__(self):
+        self.offset = 0.0
+
+    def monotonic(self):
+        return _REAL_TIME.monotonic() + self.offset
+
+    def __getattr__(self, name):
+        return getattr(_REAL_TIME, name)
+
+
+_REAL_TIME = time
+
+
+@pytest.fixture
+def shifted_clock(monkeypatch):
+    """Make the server's clock jump past a call's overall deadline on demand, so a budget test does not depend
+    on how long setup takes on a loaded machine: the call gets a generous deadline, and the first step moves
+    the clock past it while it runs."""
+    from bn_orchestrator import registry as registry_module
+    from bn_orchestrator.adapters import base as base_module
+
+    clock = _ShiftedTime()
+    for module in (base_module, meta, registry_module):
+        monkeypatch.setattr(module, "time", clock)
+    return clock
+
+
+def expire_then_wait(clock):
+    """A step that moves the clock past every deadline when it starts, then waits for its own stop."""
+
+    def step(args, ctx):
+        clock.offset = 3600.0
+        return wait_for_stop(args, ctx)
+
+    return step
+
+
 # ---------------------------------------------------------------------------
 # registration
 # ---------------------------------------------------------------------------
@@ -221,7 +254,7 @@ def test_meta_tools_and_battery():
     assert [spec.name for spec in meta.TOOLS] == list(meta.META_TOOL_NAMES)
     assert {spec.requirement for spec in meta.TOOLS} == {NONE, RAW_BYTES}
     assert meta.ANALYZE_TOOL.requirement == RAW_BYTES and meta.RUN_PIPELINE_TOOL.requirement == NONE
-    assert meta.battery_tools() == [probe.tool for probe in meta.BATTERY] and len(meta.BATTERY) == 19
+    assert meta.battery_tools() == [probe.tool for probe in meta.BATTERY] and len(meta.BATTERY) == 18
     assert all(probe.tool.split(".")[0] in plugins.KNOWN_PLUGINS for probe in meta.BATTERY)
     with pytest.raises(InternalError, match="distinct tools"):
         meta._check_battery(meta.BATTERY + meta.BATTERY[:1])
@@ -368,11 +401,11 @@ def test_analyze_aggregates_one_shared_read(stand_ins, tiny_pe):
     assert result["ok"] is True, result["error"]
     report = result["data"]
     assert report["file"]["sha256"] == TINY_PE_SHA256 and report["file"]["format"] == "pe"
-    assert report["battery"] == {"planned": 19, "ran": 19, "ok": 19, "failed": 0, "not_applicable": 0, "skipped": 0}
+    assert report["battery"] == {"planned": 18, "ran": 18, "ok": 18, "failed": 0, "not_applicable": 0, "skipped": 0}
     assert [record["tool"] for record in report["steps"]] == meta.battery_tools()
     assert all(record["status"] == "ok" and record["error"] is None for record in report["steps"])
     # one read of the file, shared by every tool
-    assert len(seen) == 19 and len({id(binary) for _, _, binary in seen}) == 1
+    assert len(seen) == 18 and len({id(binary) for _, _, binary in seen}) == 1
     assert result["meta"]["bytes_read"] == 1024 and len(result["meta"]["inputs"]) == 1
     assert all(record["envelope"]["meta"]["inputs"][0]["sha256"] == TINY_PE_SHA256 for record in report["steps"])
     arguments = {name: args for name, args, _ in seen}
@@ -389,14 +422,14 @@ def test_analyze_deduplicates_findings(stand_ins, tiny_pe):
     registry, _ = stand_ins
     report = registry.dispatch("orchestrator.analyze", {"path": tiny_pe})["data"]
     upx = finding(report, "packer", "UPX")
-    assert upx["sources"] == ["pe-triage.scan", "pe-triage.identify_packer", "upx-unpacker.identify_packer"]
+    assert upx["sources"] == ["pe-triage.scan", "upx-unpacker.identify_packer"]
     assert upx["confidence"] == 0.95 and upx["detail"] == "UPX x64 stub"
     go = finding(report, "toolchain", "Go")
-    assert go["sources"] == ["entry-finder.identify_runtimes", "pe-triage.identify_packer", "go-recover.identify"]
+    assert go["sources"] == ["entry-finder.identify_runtimes", "go-recover.identify"]
     assert go["detail"] == "go1.21.5"
     dotnet = finding(report, "toolchain", ".NET")
-    assert dotnet["sources"] == ["entry-finder.parse_header", "pe-triage.scan", "pe-triage.identify_packer"]
-    assert finding(report, "packer", "PECompact")["detail"] is None
+    assert dotnet["sources"] == ["entry-finder.parse_header", "pe-triage.scan"]
+    assert [item["name"] for item in report["findings"]["items"] if item["kind"] == "packer"] == ["UPX"]
     assert finding(report, "toolchain", "zig")["sources"] == ["entry-finder.identify_runtimes"]
     assert finding(report, "installer", "NSIS")["detail"] == "NSIS installer data"
     assert finding(report, "detection", "Odd Tool")["detail"] is None
@@ -432,8 +465,7 @@ def test_analyze_synthesis(stand_ins, tiny_pe):
                           f"{TINY_PE_SHA256}.")
     expected = [
         "Toolchain: Clang/LLVM (compiler), .NET (managed (CLR) image), Go (go1.21.5), Rust, zig.",
-        "Packed or protected: UPX (UPX x64 stub), PECompact (reported by pe-triage.identify_packer, pe-triage.scan, "
-        "upx-unpacker.identify_packer).",
+        "Packed or protected: UPX (UPX x64 stub) (reported by pe-triage.scan, upx-unpacker.identify_packer).",
         "Installer: NSIS (NSIS installer data).",
         "Container format: zip.",
         "Kernel-mode driver (wdm); import risk high.",
@@ -448,7 +480,7 @@ def test_analyze_synthesis(stand_ins, tiny_pe):
     ]
     assert summary[1:] == expected
     facts = synthesis["facts"]
-    assert facts["packed"] == {"pe-triage.identify_packer": True, "upx-unpacker.identify_packer": True}
+    assert facts["packed"] == {"upx-unpacker.identify_packer": True}
     assert facts["imports"] == {"dlls": 3, "functions": 42, "delay_dlls": 0, "imphash": "f" * 32}
     assert facts["debug_identity"]["symbol_server_key"] == "3A948121747CB385E78FA83B9DAE2A691"
     assert facts["structured_strings"] == {"total": 2, "by_kind": {"delphi": 2}}
@@ -468,12 +500,12 @@ def test_analyze_skips_tools_that_do_not_apply(stand_ins, tmp_path):
     report = result["data"]
     statuses = {record["tool"]: record["status"] for record in report["steps"]}
     not_applicable = sorted(name for name, status in statuses.items() if status == "not_applicable")
-    assert not_applicable == sorted(["pe-triage.scan", "pe-triage.identify_packer", "pe-triage.list_imports",
-                                     "pe-triage.parse_rich_header", "driver-triage.scan", "syscall-resolver.scan"])
+    assert not_applicable == sorted(["pe-triage.scan", "pe-triage.list_imports", "pe-triage.parse_rich_header",
+                                     "driver-triage.scan", "syscall-resolver.scan"])
     assert by_tool(report)["pe-triage.scan"]["reason"] == "it does not apply to elf data"
     assert by_tool(report)["pe-triage.scan"]["envelope"] is None
     assert report["battery"]["ran"] == 13 and len(seen) == 13
-    assert report["synthesis"]["summary"][-1] == "6 tools did not apply to elf data."
+    assert report["synthesis"]["summary"][-1] == "5 tools did not apply to elf data."
 
 
 def test_analyze_an_empty_file(stand_ins, tmp_path):
@@ -482,7 +514,7 @@ def test_analyze_an_empty_file(stand_ins, tmp_path):
     empty.write_bytes(b"")
     report = registry.dispatch("orchestrator.analyze", {"path": str(empty)})["data"]
     assert sorted(name for name, _, _ in seen) == ["container-pack.identify", "ioc-harvester.scan"]
-    assert report["battery"]["not_applicable"] == 17
+    assert report["battery"]["not_applicable"] == 16
     assert report["synthesis"]["summary"] == ["empty.bin is empty (0 bytes); there is nothing to analyse."]
 
 
@@ -517,14 +549,14 @@ def test_analyze_isolates_failures(config, tiny_pe):
     assert steps["entry-finder.parse_header"]["reason"] == "tiny_pe.bin is not a Mach-O file"
     assert steps["go-recover.identify"]["status"] == "skipped"
     assert steps["go-recover.identify"]["reason"] == "the tool is not registered in this server"
-    assert report["battery"] == {"planned": 19, "ran": 18, "ok": 16, "failed": 1, "not_applicable": 1, "skipped": 1}
+    assert report["battery"] == {"planned": 18, "ran": 17, "ok": 15, "failed": 1, "not_applicable": 1, "skipped": 1}
     assert report["errors"] == [{"tool": "pe-triage.scan", "code": "internal_error",
                                  "message": steps["pe-triage.scan"]["error"]["message"]}]
     assert "1 tool failed (internal_error: pe-triage.scan)." in report["synthesis"]["summary"]
     assert any("1 tool of the battery failed" in item for item in result["warnings"])
     # the description comes from the loader's own header facts when entry-finder could not describe the file
     assert report["synthesis"]["summary"][0].startswith("tiny_pe.bin: pe data (x86_64, 64-bit); 1024 bytes")
-    assert finding(report, "packer", "UPX")["sources"] == ["pe-triage.identify_packer", "upx-unpacker.identify_packer"]
+    assert finding(report, "packer", "UPX")["sources"] == ["upx-unpacker.identify_packer"]
 
 
 def test_analyze_groups_many_failures(config, tiny_pe):
@@ -552,8 +584,7 @@ def test_analyze_keeps_an_envelope_it_cannot_summarise(stand_ins, tiny_pe, monke
     assert result["ok"] is True
     assert by_tool(result["data"])["go-recover.identify"]["envelope"]["data"]["is_go"] is True
     assert any("go-recover.identify could not be summarised (KeyError)" in item for item in result["warnings"])
-    assert finding(result["data"], "toolchain", "Go")["sources"] == ["entry-finder.identify_runtimes",
-                                                                     "pe-triage.identify_packer"]
+    assert finding(result["data"], "toolchain", "Go")["sources"] == ["entry-finder.identify_runtimes"]
 
 
 def test_analyze_survives_a_synthesis_defect(stand_ins, tiny_pe, monkeypatch):
@@ -566,7 +597,7 @@ def test_analyze_survives_a_synthesis_defect(stand_ins, tiny_pe, monkeypatch):
     result = registry.dispatch("orchestrator.analyze", {"path": tiny_pe})
     assert result["ok"] is True
     assert result["data"]["synthesis"] == {"summary": [], "facts": {}, "suggested_next": []}
-    assert result["data"]["findings"]["total"] > 0 and result["data"]["battery"]["ok"] == 19
+    assert result["data"]["findings"]["total"] > 0 and result["data"]["battery"]["ok"] == 18
     assert any("synthesis could not be built (RuntimeError)" in item for item in result["warnings"])
 
 
@@ -593,21 +624,21 @@ def test_analyze_step_time_limit(config, tiny_pe):
     steps = by_tool(result["data"])
     assert steps["container-pack.identify"]["error"] == {
         "code": "timeout", "message": "container-pack.identify did not finish within its time limit of 0.2 s"}
-    assert result["data"]["battery"]["ok"] == 18  # the other tools still ran
+    assert result["data"]["battery"]["ok"] == 17  # the other tools still ran
     assert result["meta"]["truncated"] is False
 
 
-def test_analyze_overall_time_budget(config, tiny_pe):
-    registry, seen = stand_in_registry(config, overrides={"container-pack.identify": wait_for_stop})
-    result = registry.dispatch("orchestrator.analyze", {"path": tiny_pe}, deadline=time.monotonic() + 0.3)
+def test_analyze_overall_time_budget(config, tiny_pe, shifted_clock):
+    registry, seen = stand_in_registry(config, overrides={"container-pack.identify": expire_then_wait(shifted_clock)})
+    result = registry.dispatch("orchestrator.analyze", {"path": tiny_pe}, deadline=time.monotonic() + 30)
     assert result["ok"] is True
     report = result["data"]
     assert by_tool(report)["container-pack.identify"]["error"]["code"] == "timeout"
-    assert report["battery"]["skipped"] == 18 and len(seen) == 1
+    assert report["battery"]["skipped"] == 17 and len(seen) == 1
     assert all(record["reason"] == "the time budget of the call ran out"
                for record in report["steps"] if record["status"] == "skipped")
     assert result["meta"]["truncated"] is True
-    assert any("the time budget ran out; 18 tools were not run" in item for item in result["warnings"])
+    assert any("the time budget ran out; 17 tools were not run" in item for item in result["warnings"])
 
 
 def test_analyze_cancellation_stops_the_battery(config, tiny_pe):
@@ -662,7 +693,7 @@ def test_analyze_contains_a_step_above_the_response_limit(tiny_pe):
     assert result["ok"] is True, result["error"]
     record = by_tool(result["data"])["ioc-harvester.scan"]
     assert record["status"] == "failed" and record["error"]["code"] == "limit_exceeded"
-    assert result["data"]["battery"]["ok"] == 18
+    assert result["data"]["battery"]["ok"] == 17
     assert "1 tool failed (limit_exceeded: ioc-harvester.scan)." in result["data"]["synthesis"]["summary"]
 
 
@@ -672,7 +703,7 @@ def test_analyze_without_bn_analysis_tools_suggests_no_binary_ninja_follow_up(co
     registry = Registry(builtin_tools() + list(meta.TOOLS) + [fake_tool("go-recover.identify", result, seen, **options)],
                         config)
     report = registry.dispatch("orchestrator.analyze", {"path": tiny_pe})["data"]
-    assert report["battery"]["ok"] == 1 and report["battery"]["skipped"] == 18
+    assert report["battery"]["ok"] == 1 and report["battery"]["skipped"] == 17
     assert report["synthesis"]["suggested_next"] == []  # go-recover.scan is not registered either
     assert report["synthesis"]["summary"][1] == "Toolchain: Go (go1.21.5)."
 
@@ -778,8 +809,9 @@ def test_format_label_and_packer_wording(tmp_path):
     agg = meta._Aggregate()
     agg.facts["packed"] = {"upx-unpacker.identify_packer": False}
     assert meta._summary_lines(raw, agg, [])[1] == (
-        "No UPX packing was detected (the other packer checks apply to PE files only).")
-    agg.facts["packed"] = {"pe-triage.identify_packer": True}
+        "No UPX packing was detected; other packers are not identified by signature (see the anomalies for signs "
+        "of packing).")
+    agg.facts["packed"] = {"upx-unpacker.identify_packer": True}
     assert meta._summary_lines(raw, agg, [])[1] == "The file looks packed, but no known packer was identified."
     agg = meta._Aggregate()
     agg.facts["pe_triage"] = {"score": 0, "anomalies": None}
@@ -898,11 +930,13 @@ def test_pipeline_step_time_limit(pipeline_registry, tiny_pe):
     assert records[0]["error"]["code"] == "timeout" and records[1]["status"] == "ok"
 
 
-def test_pipeline_overall_time_budget(pipeline_registry, tiny_pe):
-    registry, _ = pipeline_registry
+def test_pipeline_overall_time_budget(config, tiny_pe, shifted_clock):
+    seen = []
+    tools = [none_tool(), fake_tool("go-recover.identify", expire_then_wait(shifted_clock), seen, paged=False)]
+    registry = Registry(builtin_tools() + list(meta.TOOLS) + tools, config)
     steps = [{"tool": "go-recover.identify"}, {"tool": "hashforge.compute_hash"}, {"tool": "orchestrator.status"}]
     result = registry.dispatch("orchestrator.run_pipeline", {"binary_path": tiny_pe, "steps": steps},
-                               deadline=time.monotonic() + 0.3)
+                               deadline=time.monotonic() + 30)
     records = result["data"]["steps"]
     assert [record["status"] for record in records] == ["failed", "skipped", "skipped"]
     assert records[1]["reason"] == "the time budget of the call ran out"
@@ -974,15 +1008,15 @@ def test_real_battery_on_the_bundled_pe(plugin_registry, tiny_pe):
     assert result["ok"] is True, result["error"]
     report = result["data"]
     failures = {record["tool"]: record["error"] for record in report["steps"] if record["status"] != "ok"}
-    assert failures == {} and report["battery"]["ok"] == 19
+    assert failures == {} and report["battery"]["ok"] == 18
     assert all(record["envelope"]["meta"]["inputs"][0]["sha256"] == TINY_PE_SHA256 for record in report["steps"])
     assert result["meta"]["bytes_read"] == 1024
     clang = finding(report, "toolchain", "Clang/LLVM")
-    assert clang["sources"] == ["pe-triage.scan", "pe-triage.identify_packer"]
+    assert clang["sources"] == ["pe-triage.scan"]
     assert finding(report, "anomaly", "no_imports")["sources"] == ["pe-triage.scan"]
     summary = report["synthesis"]["summary"]
     assert summary[0].startswith("tiny_pe.bin: PE 64-bit x86_64 exe")
-    assert "No packer or protector was detected." in summary
+    assert "No UPX packing was detected; other packers are not identified by signature (see the anomalies for signs of packing)." in summary
     assert any(line.startswith("PE anomaly score ") for line in summary)
     again = registry.dispatch("orchestrator.analyze", {"path": tiny_pe, "now": 0})
     assert again == result  # deterministic with timing off and the time pinned

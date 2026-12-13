@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "log-timeline",
   "package": "log_timeline",
-  "source": {"repo": "y637F9QQ2x/log-timeline", "ref": "1.0.0"},
+  "source": {"repo": "y637F9QQ2x/log-timeline", "ref": "1.0.1"},
   "tools": [
     {"name": "log-timeline.parse_timeline", "requirement": "raw_bytes", "bn_sources": []},
     {"name": "log-timeline.find_entries", "requirement": "raw_bytes", "bn_sources": []}

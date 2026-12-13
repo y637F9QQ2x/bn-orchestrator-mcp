@@ -592,14 +592,26 @@ def test_parse_signatures_size_limit(qr, tmp_path):
 
 
 def test_a_file_beyond_the_core_caps_is_a_file_problem_not_a_defect(qr, tmp_path):
-    """The core is lenient about bad prototypes but raises its ParseError beyond its token cap."""
+    """Beyond its token cap the core keeps the prototypes completed before it and reports the rest; a file it
+    read no prototype from is the file's problem, not a defect."""
     path = write(tmp_path, "tokens.h", b"a;" * 2_100_000)  # more than 2,000,000 tokens, within the byte limit
     result = qr.dispatch(PARSE, {"path": path})
     assert result["error"]["code"] == "analysis_failed", result["error"]
-    assert "cannot be read" in result["error"]["message"] and "tokens" in result["error"]["message"]
+    assert "no prototype could be read" in result["error"]["message"]
+    assert "more than 2000000 tokens" in result["error"]["message"]
     function = {"name": "f", "vars": [{"name": "rax"}], "stmts": [var("rax")]}
     proposed = propose(qr, analysis={"functions": [function]}, signature_path=path)
     assert proposed["error"]["code"] == "analysis_failed", proposed["error"]
+    assert "no prototype could be read" in proposed["error"]["message"]
+    head = write(tmp_path, "head.h", b"int DeviceOpen(HANDLE hWidget, int flags);\n" + b"a;" * 2_100_000)
+    parsed = qr.dispatch(PARSE, {"path": head})
+    assert parsed["ok"] is True, parsed["error"]
+    assert [row["signature"]["name"] for row in parsed["data"]["signatures"]["items"]] == ["DeviceOpen"]
+    function = {"name": "worker", "vars": [{"name": "rax"}], "stmts": [call("DeviceOpen", var("rax"))]}
+    proposed = propose(qr, analysis={"functions": [function]}, signature_path=head)
+    assert proposed["ok"] is True, proposed["error"]
+    assert renames(proposed) == {"rax": "hWidget"}
+    assert any("more than 2000000 tokens" in item for item in proposed["warnings"])
 
 
 # ---------------------------------------------------------------------------

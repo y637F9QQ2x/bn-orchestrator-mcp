@@ -14,7 +14,9 @@ is no IL, cross-reference or decompiler input to the core at all.
   plus the heading/image/link structure ``core.markdown`` finds.
 * ``plugin-devkit.lint_requirements`` (``none``): ``requirements.txt`` parsing and findings
   (``core.requirements``), optionally compared with ``dependencies.pip``.
-* ``plugin-devkit.identify_license`` (``none``): what a ``license.name`` names (``core.licenses``).
+* ``plugin-devkit.identify_license`` (``none``): what a ``license.name`` names and whether it is written in
+  the form of an SPDX license expression (``core.licenses``).  The SPDX check is syntax only: the plugin
+  bundles no SPDX License List, so an unknown or deprecated identifier of valid form is not detected.
 * ``plugin-devkit.verify_version`` (``none``): a ``version`` value as the manifest linter and the release
   pipeline judge it (``core.versions``).
 * ``plugin-devkit.list_rules`` (``none``): the rule catalogue every finding code comes from (``core.rules``).
@@ -233,19 +235,19 @@ REQUIREMENTS_DATA_SCHEMA: Dict[str, Any] = {
 
 LICENSE_DATA_SCHEMA: Dict[str, Any] = {
     "type": "object",
-    "required": [
-        "license_name", "spdx_expression", "family", "family_label", "version", "text_compared", "issues",
-        "spdx_list_version",
-    ],
+    "required": ["license_name", "spdx_syntax_valid", "family", "family_label", "version", "text_compared", "issues"],
     "properties": {
         "license_name": {"type": "string"},
-        "spdx_expression": {"type": "boolean"},
+        "spdx_syntax_valid": {
+            "type": "boolean",
+            "description": "Whether license.name has the form of an SPDX license expression (core.spdx). Syntax only: "
+            "no SPDX License List is consulted, so an unknown or deprecated identifier of valid form is true.",
+        },
         "family": _STR_OR_NULL,
         "family_label": _STR_OR_NULL,
         "version": _STR_OR_NULL,
         "text_compared": {"type": "boolean"},
         "issues": {"type": "array", "maxItems": 8, "items": ISSUE_SCHEMA},
-        "spdx_list_version": {"type": "string"},
     },
 }
 
@@ -707,8 +709,13 @@ def _listed_requirements(ctx: CallContext, listed: Sequence[Any]) -> List[Dict[s
 
 
 def _identify_license(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
+    """The plugin's license.name checks: family and version, SPDX expression form, LICENSE text agreement.
+
+    ``spdx_syntax_valid`` is the core's form check on the stripped name, the same test ``license_name_issues``
+    applies before it reports ``license-name-not-spdx``; it says nothing about whether an identifier is on the
+    SPDX License List, which the plugin does not bundle.
+    """
     licenses = ctx.import_core(PLUGIN_ID, PACKAGE, "licenses")
-    spdx = ctx.import_core(PLUGIN_ID, PACKAGE, "spdx")
     name = args["license_name"]
     if not name.strip():
         raise InputError("license_name is blank; pass the license.name value of plugin.json, for example MIT")
@@ -717,13 +724,12 @@ def _identify_license(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     found = licenses.license_name_issues(name, license_text)
     return {
         "license_name": _clean(name),
-        "spdx_expression": licenses.is_spdx_expression(name.strip()),
+        "spdx_syntax_valid": licenses.is_spdx_expression(name.strip()),
         "family": parsed.family if parsed is not None else None,
         "family_label": parsed.label if parsed is not None else None,
         "version": (parsed.version or None) if parsed is not None else None,
         "text_compared": license_text is not None and parsed is not None,
         "issues": [_issue_dict(issue) for issue in found],
-        "spdx_list_version": spdx.SPDX_LIST_VERSION,
     }
 
 
@@ -923,9 +929,12 @@ TOOLS = [
         name="plugin-devkit.identify_license",
         title="Identify the license a license name refers to",
         description=(
-            "Identify the license family and version a plugin.json license.name names, say whether it is a valid "
-            "SPDX identifier or expression, and, when the LICENSE text is given, whether that text is the license "
-            "the name claims. Returns the family, version, SPDX status and the findings with suggested SPDX ids."
+            "Identify the license family and version a plugin.json license.name names, check whether it is written "
+            "in the form of an SPDX license expression (such as MIT or MIT OR Apache-2.0; syntax only: no SPDX "
+            "License List is consulted, so an unknown or deprecated identifier of valid form is not detected), and, "
+            "when the LICENSE text is given, whether that text is the license the name claims. Returns the family, "
+            "version, whether the SPDX syntax is valid and the findings, which suggest the SPDX id of a recognized "
+            "family and version."
         ),
         requirement=NONE,
         input_schema=object_schema(

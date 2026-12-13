@@ -1181,7 +1181,7 @@ def test_x86_eh4_common_without_callers_finds_nothing(ef):
     lonely = pe_file(image, sections, machine=0x14C, base=X86_BASE, pe32_plus=False, directories=directories)
     result = ef.ok("scan", path=ef.file("lonely.exe", lonely))
     assert result["data"]["stats"]["x86_handler_routines"] == 0
-    assert adapter._eh4_common_stubs(None, None, [], []) == []
+    assert adapter._eh4_common_stubs(None, None, [], [], None) == []
 
 
 def test_arm_ehabi_lsdas_of_an_incompatible_personality_are_skipped(ef, monkeypatch):
@@ -1270,3 +1270,99 @@ def test_elf_image_reads_outside_its_segments_are_empty(ef):
     assert image.read(0x10, 4) == b"" and image.read(ELF_BASE, 0) == b""
     assert image.read(ELF_BASE, 4) == b"\x7fELF"
     assert image.window(0x10) == (0x10, b"")
+
+
+# ---------------------------------------------------------------------------
+# resource bounds: overlapping sections, cached windows, windowed scans
+# ---------------------------------------------------------------------------
+
+
+def test_overlapping_executable_sections_merge_into_disjoint_code_ranges(ef):
+    core, ctx = images(ef)
+    image = bytearray(0x20000)
+    image[0x1000:0x1010] = b"\x55\x8b\xec" + b"\x90" * 12 + b"\xc3"
+    sections = [(f".t{index}", 0x1000, 0x8000, 0x60000020) for index in range(8)]  # 8 copies of one range
+    sections += [(".u", 0x2000, 0x8000, 0x60000020),  # strictly overlapping: merged into the same range
+                 (".v", 0xA000, 0x1000, 0x60000020),  # adjacent to the merged range: stays a range of its own
+                 (".d", 0xC000, 0x1000, 0x40000040)]  # not executable
+    pe = adapter._PeImage(core, pe_file(image, sections), "overlap.exe", ctx)
+    assert pe._code == [(0x1000, 0xA000), (0xA000, 0xB000)]
+    ranges = pe.code_ranges()
+    assert sum(len(code) for _, code in ranges) <= len(pe.image)
+    assert pe.is_code(B + 0x1000) and pe.is_code(B + 0x9FFF) and not pe.is_code(B + 0xC000)
+    assert ranges[0][1][:3] == b"\x55\x8b\xec"
+
+
+def test_adjacent_executable_sections_stay_apart(ef):
+    core, ctx = images(ef)
+    image = bytearray(0x10000)
+    sections = [(".a", 0x1000, 0x1000, 0x60000020), (".b", 0x2000, 0x1000, 0x60000020)]
+    pe = adapter._PeImage(core, pe_file(image, sections), "adjacent.exe", ctx)
+    assert pe._code == [(0x1000, 0x2000), (0x2000, 0x3000)]
+
+
+def test_windows_are_views_of_the_image_not_copies(ef):
+    core, ctx = images(ef)
+    pe = adapter._PeImage(core, fh4_pe(), "fh4.exe", ctx)
+    section = next(item for item in pe.sections if item.extent)
+    start, data = pe.window(B + section.va)
+    assert isinstance(data, memoryview) and data.obj is pe.image and start == B + section.va
+    assert bytes(data) == pe.read(B + section.va, section.extent)
+    assert pe.window(B + section.va)[1] is data  # cached per section
+    elf = adapter._ElfImage(core, elf_x64(ef), "cxx.elf")
+    start, data = elf.window(ELF_BASE)
+    assert isinstance(data, memoryview) and data.obj is elf.data
+    segment = elf.load_at(ELF_BASE)
+    assert bytes(data) == elf.read(segment.vaddr, min(segment.filesz, adapter.MAX_IMAGE_BYTES))
+
+
+class _Clock:
+    """A stand-in context whose deadline can be passed on demand."""
+
+    def __init__(self):
+        self.expired = False
+        self.checks = 0
+
+    def check(self):
+        from bn_orchestrator.errors import DeadlineExceededError
+
+        self.checks += 1
+        if self.expired:
+            raise DeadlineExceededError("exception-flow.scan timed out")
+
+
+def test_windowed_scans_find_exactly_what_whole_buffer_scans_find(monkeypatch):
+    import random
+
+    monkeypatch.setattr(adapter, "SCAN_WINDOW", 64)
+    rng = random.Random(7)
+    buffer = bytearray(rng.randrange(256) for _ in range(4096))
+    for window in range(64, 4096, 512):  # plant matches across window edges
+        for back in range(1, 11):
+            at = window - back
+            buffer[at:at + 10] = b"\x68" + bytes(4) + b"\xe8" + bytes(4)
+        buffer[window - 3:window + 3] = b"\xff\x15\x01\x02\x03\x04"
+    code = bytes(buffer)
+    clock = _Clock()
+    for pattern, reach in ((adapter._PUSH_CALL, adapter._PUSH_CALL_REACH), (adapter._CALL_REL32, adapter._CALL_REL32_REACH)):
+        windowed = [(match.start(), match.group(1)) for match in adapter._lookahead_matches(pattern, code, reach, clock)]
+        assert windowed == [(match.start(), match.group(1)) for match in pattern.finditer(code)]
+    for needle in (b"\xff\x15\x01\x02\x03\x04", b"\xe8", b"\x00\x00"):
+        naive, position = [], code.find(needle)
+        while position >= 0:
+            naive.append(position)
+            position = code.find(needle, position + 1)
+        assert list(adapter._find_all(code, needle, clock)) == naive
+    assert clock.checks >= 4096 // 64
+    assert list(adapter._find_all(b"", b"\xe8", clock)) == []
+
+
+def test_windowed_scans_stop_at_the_deadline():
+    from bn_orchestrator.errors import DeadlineExceededError
+
+    clock = _Clock()
+    clock.expired = True
+    with pytest.raises(DeadlineExceededError):
+        next(adapter._lookahead_matches(adapter._CALL_REL32, b"\xe8" * 64, adapter._CALL_REL32_REACH, clock))
+    with pytest.raises(DeadlineExceededError):
+        next(adapter._find_all(b"\xe8" * 64, b"\xe8", clock))

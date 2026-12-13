@@ -76,6 +76,7 @@ __all__ = [
     "MAX_ARGUMENT_DEPTH",
     "MAX_ARGUMENT_NODES",
     "MAX_FILES_PER_CALL",
+    "MAX_GZIP_MEMBERS",
     "MAX_HEX_BYTES",
     "MAX_TOOL_NAME_CHARS",
     "NONE",
@@ -137,6 +138,11 @@ ADDRESS_PATTERN = r"^(0[xX][0-9a-fA-F]{1,16}|[0-9]{1,20})$"
 MAX_FILES_PER_CALL = 4
 #: Largest byte string a ``hex_bytes_schema`` argument may declare.
 MAX_HEX_BYTES = 16 * 1024 * 1024
+#: Most gzip members :func:`gunzip_capped` reads (the files it serves are written as one member; the same cap as
+#: com-guid-resolver's ``jsonio.MAX_GZIP_MEMBERS``).
+MAX_GZIP_MEMBERS = 64
+#: Compressed bytes handed to the inflater at a time by :func:`gunzip_capped`.
+_GZIP_CHUNK = 1 << 16
 #: Hex digits only; :func:`parse_hex_bytes` checks that they come in pairs.  (``^(?:[0-9a-fA-F]{2})*$`` says both,
 #: but Python's regex engine needs about 4 s for 32 million digits and holds the GIL all that time; a run of one
 #: character set takes a fraction of a second.)
@@ -407,25 +413,37 @@ def gunzip_capped(data: bytes, limit: int) -> bytes:
     """The content of gzip data, as ``gzip.GzipFile(...).read(limit + 1)`` gives it: every member in turn
     (each one's CRC and length checked), zero padding after the last ignored, at most ``limit + 1`` bytes
     produced -- so a result longer than ``limit`` means the content is.  Raises ``ValueError`` for data that is
-    not gzip, is damaged or ends early.
+    not gzip, is damaged, ends early or holds more than :data:`MAX_GZIP_MEMBERS` members.
+
+    The input is fed to the inflater in :data:`_GZIP_CHUNK` pieces from a moving offset, so the work is linear
+    in the input: the tail after a member is never copied (many small members would otherwise cost quadratic
+    time).
     """
+    view = memoryview(data)
     out = bytearray()
-    rest = data
+    pos = 0
+    members = 0
     while len(out) <= limit:
+        members += 1
+        if members > MAX_GZIP_MEMBERS:
+            raise ValueError(f"more than {MAX_GZIP_MEMBERS} gzip members")
         inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
-        try:
-            out += inflater.decompress(rest, limit + 1 - len(out))
-        except zlib.error as exc:
-            raise ValueError(f"damaged gzip data: {exc}") from None
-        if len(out) > limit:
-            break
-        if not inflater.eof:
-            raise ValueError("the gzip data ends early")
-        rest = inflater.unused_data
-        if not rest.strip(b"\x00"):
-            break
-        if rest[:2] != b"\x1f\x8b":
+        while not inflater.eof:
+            if pos >= len(view):
+                raise ValueError("the gzip data ends early")
+            chunk = view[pos:pos + _GZIP_CHUNK]
+            try:
+                out += inflater.decompress(chunk, limit + 1 - len(out))
+            except zlib.error as exc:
+                raise ValueError(f"damaged gzip data: {exc}") from None
+            if len(out) > limit:
+                return bytes(out)
+            pos += len(chunk) - len(inflater.unused_data)
+        if view[pos:pos + 2] == b"\x1f\x8b":
+            continue
+        if view[pos:].tobytes().strip(b"\x00"):
             raise ValueError("unexpected bytes after the gzip data")
+        break
     return bytes(out)
 
 
@@ -809,8 +827,20 @@ class CallContext:
         self._binary = value
 
     def import_core(self, plugin_id: str, pkg: str, module: str = "") -> ModuleType:
-        """Import a plugin core module (see :func:`bn_orchestrator.plugins.import_core`)."""
-        return plugins.import_core(plugin_id, pkg, module)
+        """Import a plugin core module (see :func:`bn_orchestrator.plugins.import_core`).
+
+        Waiting for another call that is still importing the same plugin counts against this call's time: a
+        core import that hangs makes later calls time out instead of blocking their workers for ever.
+        """
+        try:
+            with plugins.lock_wait_limit(self.remaining_s()):
+                return plugins.import_core(plugin_id, pkg, module)
+        except plugins.PluginBusyError:
+            self.check()
+            raise DeadlineExceededError(
+                f"{self.tool} timed out waiting for the plugin core to finish importing",
+                details={"timeout_s": self.timeout_s},
+            ) from None
 
     def within_file_limit(self, requested: int, argument: str) -> int:
         """``requested`` bytes of memory a tool may fill (decompressed or unpacked data), never more than the

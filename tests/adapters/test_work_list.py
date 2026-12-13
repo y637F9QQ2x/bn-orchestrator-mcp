@@ -106,7 +106,7 @@ def test_tool_specs_are_valid():
 
 def test_manifest_lists_exactly_the_tools():
     fragment = {item["plugin_id"]: item for item in load_fragments()}["work-list"]
-    assert fragment["package"] == adapter.PACKAGE and fragment["source"]["ref"] == "1.0.0"
+    assert fragment["package"] == adapter.PACKAGE and fragment["source"]["ref"] == "1.0.1"
     listed = [(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]]
     assert listed == [(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS]
 

@@ -129,7 +129,7 @@ def test_tool_specs_are_valid_and_match_the_manifest():
     fragment = validate_fragment(json.loads(raw.decode("utf-8")), "string-decoder.json")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS}
-    assert fragment["source"] == {"repo": "y637F9QQ2x/string-decoder", "ref": "1.0.0"}
+    assert fragment["source"] == {"repo": "y637F9QQ2x/string-decoder", "ref": "1.0.1"}
 
 
 def test_mirrored_constants_agree_with_the_core(registry_for):
@@ -540,18 +540,48 @@ def stand_in(monkeypatch, module: str, **replacements):
     monkeypatch.setattr(plugins, "import_core", fake)
 
 
-def test_find_keys_time_limit_returns_partial_candidates(registry_for, monkeypatch):
+class _ShiftedTime:
+    """The ``time`` module with a monotonic clock that can jump ahead (``offset`` seconds)."""
+
+    def __init__(self):
+        self.offset = 0.0
+
+    def monotonic(self):
+        return _REAL_TIME.monotonic() + self.offset
+
+    def __getattr__(self, name):
+        return getattr(_REAL_TIME, name)
+
+
+_REAL_TIME = time
+
+
+@pytest.fixture
+def shifted_clock(monkeypatch):
+    """Let a stand-in move the server's clock past the call's deadline while it runs, so a time-limit test does
+    not depend on how long argument checks and core imports take on a loaded machine."""
+    from bn_orchestrator import registry as registry_module
+    from bn_orchestrator.adapters import base as base_module
+
+    clock = _ShiftedTime()
+    for module in (base_module, registry_module):
+        monkeypatch.setattr(module, "time", clock)
+    return clock
+
+
+def test_find_keys_time_limit_returns_partial_candidates(registry_for, monkeypatch, shifted_clock):
     registry = registry_for()
     calls = []
 
     def brute_force(data, families, *, should_cancel, **kwargs):
+        shifted_clock.offset = 3600.0  # the time runs out while the search runs
         while not should_cancel():
-            time.sleep(0.01)
+            time.sleep(0.01)  # pragma: no cover - the deadline has already passed
         calls.append(data)
         return []
 
     stand_in(monkeypatch, "bruteforce", brute_force=brute_force)
-    result = registry.dispatch(FIND_KEYS, {"samples_hex": ["4142"]}, deadline=time.monotonic() + 0.3)
+    result = registry.dispatch(FIND_KEYS, {"samples_hex": ["4142"]}, deadline=time.monotonic() + 30)
     data = ok(result)
     assert calls == [b"AB"] and data["exhaustive"] is False and result["meta"]["truncated"] is True
     assert any("time limit" in item for item in result["warnings"])
@@ -842,15 +872,15 @@ def test_find_keys_candidates_are_cut_to_the_response_limit(registry_for):
     assert any("candidates fit the response size limit" in item for item in result["warnings"])
 
 
-def test_find_keys_finishing_late_is_still_exhaustive(registry_for, monkeypatch):
+def test_find_keys_finishing_late_is_still_exhaustive(registry_for, monkeypatch, shifted_clock):
     registry = registry_for()
 
     def brute_force(data, families, *, should_cancel, **kwargs):  # never polls: it searched every key
-        time.sleep(0.4)
+        shifted_clock.offset = 3600.0  # ... and finished after the deadline
         return []
 
     stand_in(monkeypatch, "bruteforce", brute_force=brute_force)
-    result = registry.dispatch(FIND_KEYS, {"samples_hex": ["4142"]}, deadline=time.monotonic() + 0.2)
+    result = registry.dispatch(FIND_KEYS, {"samples_hex": ["4142"]}, deadline=time.monotonic() + 30)
     assert ok(result)["exhaustive"] is True and result["meta"]["truncated"] is False
 
 

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "patch-ledger",
   "package": "patch_ledger",
-  "source": {"repo": "y637F9QQ2x/patch-ledger", "ref": "1.0.0"},
+  "source": {"repo": "y637F9QQ2x/patch-ledger", "ref": "1.0.1"},
   "tools": [
     {"name": "patch-ledger.diff", "requirement": "raw_bytes", "bn_sources": []},
     {"name": "patch-ledger.parse_patch_file", "requirement": "raw_bytes", "bn_sources": []},

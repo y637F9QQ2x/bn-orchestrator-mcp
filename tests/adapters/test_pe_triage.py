@@ -30,7 +30,6 @@ from realbin import requires_real_binaries
 NOW = 1_700_000_000
 TOOL_NAMES = [
     "pe-triage.scan",
-    "pe-triage.identify_packer",
     "pe-triage.list_imports",
     "pe-triage.list_exports",
     "pe-triage.list_resources",
@@ -63,7 +62,7 @@ def rich_checksum(prefix: bytes, entries) -> int:
     return checksum & 0xFFFFFFFF
 
 
-RICH_ENTRIES = [(0x0104, 33145, 11), (0x0102, 33145, 1), (0x0001, 0, 42)]  # Utc1900_C, Linker1400, Import0
+RICH_ENTRIES = [(0x0104, 33145, 11), (0x0102, 33145, 1), (0x0001, 0, 42)]  # (product id, build, object count)
 
 
 def build_pe(sections, *, directories=None, entry_rva=0x1000, rich=None, rich_key_delta=0, header_patches=(),
@@ -229,7 +228,12 @@ def build_rich_pe(rich_key_delta: int = 0) -> bytes:
 
 
 def build_packed_pe() -> bytes:
-    """UPX0/UPX1 sections with a valid UPX! pack header, MPRESS's DOS text, PECompact's PEC2 marker, Go build info."""
+    """UPX0/UPX1 sections, a UPX! magic and Go build info, plus markers the plugin no longer decodes or names.
+
+    The UPX! magic is followed by a well-formed UPX pack header, the DOS stub carries MPRESS's text and version and
+    a section header carries PECompact's PEC2 marker and build: pe-triage 1.1.1 dropped their decoders and
+    signatures for licence reasons, so only the UPX section names and magic and the Go build info are reported.
+    """
     record = bytearray(b"UPX!" + bytes([13, 36, 8]) + bytes(24))
     record.append(sum(record[4:31]) % 251)
     go_info = b"\xff Go buildinf:" + bytes([8, 2]) + bytes(16) + bytes([8]) + b"go1.21.5"
@@ -435,7 +439,7 @@ def test_scan_rejects_a_bad_signature_file(pe_registry, tiny_pe, write):
     assert bad["error"]["code"] == "invalid_input"
     assert "is not a PEiD or JSON signature database" in bad["error"]["message"]
     big = write("big.txt", b"[x]\nsignature = 90\n" + b" " * (8 * 1024 * 1024))
-    result = registry.dispatch("pe-triage.identify_packer", {"path": tiny_pe, "signature_path": big})
+    result = registry.dispatch("pe-triage.scan", {"path": tiny_pe, "signature_path": big})
     assert result["error"]["code"] == "invalid_input" and "at most 8388608 bytes" in result["error"]["message"]
     missing = registry.dispatch("pe-triage.scan", {"path": tiny_pe, "signature_path": tiny_pe + ".missing"})
     assert missing["error"]["code"] == "file_not_found"
@@ -501,10 +505,9 @@ def test_truncated_image_is_handled(pe_registry, write, tool):
         assert payload["present"] is True and payload["exports"]["total"] == 0 and payload["problems"]
     elif tool == "pe-triage.list_resources":
         assert payload["count"] == 0 and payload["problems"]
-    elif tool == "pe-triage.parse_rich_header":
-        assert payload["found"] is True  # the Rich header sits in the headers, which survived
     else:
-        assert payload["packed"] is False
+        assert tool == "pe-triage.parse_rich_header"
+        assert payload["found"] is True  # the Rich header sits in the headers, which survived
 
 
 @pytest.mark.parametrize("cut, warning, anomaly", [
@@ -531,50 +534,46 @@ def test_truncated_bundled_pe(pe_registry, tiny_pe, write, cut, warning, anomaly
 
 
 # ---------------------------------------------------------------------------
-# pe-triage.identify_packer
+# packer evidence: there is no pe-triage.identify_packer tool
 # ---------------------------------------------------------------------------
 
-def test_identify_a_clean_image_reports_no_packer(pe_registry, tiny_pe):
-    data = ok(pe_registry().dispatch("pe-triage.identify_packer", {"path": tiny_pe}))
-    assert data["packed"] is False and data["user_signatures"] is None
-    formats = data["formats"]
-    assert formats["upx"] == {"detected": False, "stub": False, "sections": False, "pack_header": False,
-                              "pack_header_valid": False, "version": None, "method": None, "format": None,
-                              "modified": None}
-    assert formats["go"] == {"detected": False, "version": None}
-    assert formats["mpress"] == {"detected": False, "version": None}
-    assert formats["pecompact"] == {"detected": False, "build": None, "version": None}
-    assert formats["dotnet"] == {"detected": False}
-    assert data["file"]["size"] == 1024
+def test_there_is_no_packer_identification_tool(pe_registry, tiny_pe):
+    """pe-triage dropped its packer/protector signatures and UPX/MPRESS/PECompact decoders: no tool claims them."""
+    registry = pe_registry()
+    assert registry.get("pe-triage.identify_packer") is None
+    assert all("packer" not in spec.title.lower() for spec in pe_triage.TOOLS)
+    result = registry.dispatch("pe-triage.identify_packer", {"path": tiny_pe})
+    assert result["ok"] is False and result["error"]["code"] == "unknown_tool"
 
 
-def test_identify_a_packed_image(pe_registry, write):
-    data = ok(pe_registry().dispatch("pe-triage.identify_packer", {"path": write("packed.exe", build_packed_pe())}))
-    assert data["packed"] is True
-    names = {item["name"] for item in data["detections"]}
-    assert {"UPX", "MPRESS", "PECompact", "Go"} <= names
-    upx = data["formats"]["upx"]
-    assert upx["detected"] is True and upx["sections"] is True and upx["pack_header_valid"] is True
-    assert (upx["version"], upx["method"], upx["format"], upx["modified"]) == ("3.96", "NRV2E", "win64/pe", None)
-    assert data["formats"]["go"] == {"detected": True, "version": "go1.21.5"}
-    assert data["formats"]["mpress"] == {"detected": True, "version": "2.19"}
-    assert data["formats"]["pecompact"] == {"detected": True, "build": 20206, "version": "2.70"}
+def test_scan_names_upx_only_by_its_sections_and_magic(pe_registry, write):
+    """What remains of packer evidence: UPX's section names and UPX! magic; the other markers are not decoded."""
+    data = ok(pe_registry().dispatch("pe-triage.scan", {"path": write("packed.exe", build_packed_pe()), "now": 0}))
+    by_name = {item["name"]: item for item in data["detections"]}
+    assert by_name["UPX"]["category"] == "packer"
+    assert by_name["UPX"]["evidence"] == ["section named UPX0", "section named UPX1", "UPX! magic in the PE headers"]
+    assert not any("3.96" in evidence or "NRV" in evidence for evidence in by_name["UPX"]["evidence"])
+    assert "Go version go1.21.5 (from the build information)" in by_name["Go"]["evidence"]
+    assert not {"MPRESS", "PECompact", "UPX (modified)"} & set(by_name)
+    assert "entry_in_writable_section" in {item["name"] for item in data["anomalies"]["items"]}
 
 
-@pytest.mark.parametrize("section, name, key", [(b".MPRESS1", "MPRESS", "mpress"), (b"PEC2TO", "PECompact", "pecompact")])
-def test_identify_verdict_follows_section_evidence(pe_registry, write, section, name, key):
-    """A packer recognised only by its section names (no version marker) still gets a positive verdict."""
+@pytest.mark.parametrize("section", [b".MPRESS1", b"PEC2TO", b".aspack"])
+def test_other_packers_show_only_as_anomalies(pe_registry, write, section):
+    """Without built-in signatures a packer's section name names nothing; the packing still shows as anomalies."""
     image = build_pe([(section, 0x1000, b"\x31\xc0\xc3", 0xE0000020)])
-    data = ok(pe_registry().dispatch("pe-triage.identify_packer", {"path": write("sections.exe", image)}))
-    assert name in {item["name"] for item in data["detections"]} and data["packed"] is True
-    verdict = data["formats"][key]
-    assert verdict["detected"] is True and verdict["version"] is None
+    data = ok(pe_registry().dispatch("pe-triage.scan", {"path": write("sections.exe", image), "now": 0}))
+    assert not [item for item in data["detections"] if item["category"] in ("packer", "protector")]
+    assert "wx_section" in {item["name"] for item in data["anomalies"]["items"]}
 
 
-def test_identify_with_user_signatures(pe_registry, tiny_pe, write):
+def test_scan_with_peid_user_signatures(pe_registry, tiny_pe, write):
+    """A user's own PEiD signature file is the way to name other packers (the plugin's signature setting)."""
     signature_path = write("userdb.txt", b"[Kazuma PEiD Packer]\nsignature = 31 C0 C3\nep_only = true\n")
-    data = ok(pe_registry().dispatch("pe-triage.identify_packer", {"path": tiny_pe, "signature_path": signature_path}))
-    assert "Kazuma PEiD Packer" in {item["name"] for item in data["detections"]}
+    data = ok(pe_registry().dispatch("pe-triage.scan", {"path": tiny_pe, "now": 0, "signature_path": signature_path}))
+    detection = next(item for item in data["detections"] if item["name"] == "Kazuma PEiD Packer")
+    assert detection["category"] == "user"
+    assert detection["evidence"] == ["entry point matches a user signature from userdb.txt"]
     assert data["user_signatures"] == "1 user signature(s) from userdb.txt"
 
 
@@ -741,11 +740,11 @@ def test_parse_rich_header(pe_registry, write, tiny_pe):
     data = ok(result)
     assert data["found"] is True and data["checksum_valid"] is True and data["padding_valid"] is True
     assert data["file_offset"] == 0x80 and data["key"] == data["computed_checksum"]
-    assert [(item["tool_id"], item["build"], item["count"]) for item in data["entries"]] == RICH_ENTRIES
-    first = data["entries"][0]
-    assert first["product"] == "Utc1900_C" and first["kind"] == "C compiler"
-    assert first["comp_id"] == hex((0x0104 << 16) | 33145) and "Visual Studio 2022" in first["visual_studio"]
-    assert data["entries"][2]["visual_studio"] is None
+    # numbers only: the plugin bundles no table of product names, tool kinds or Visual Studio releases
+    assert data["entries"] == [
+        {"tool_id": tool_id, "build": build, "count": count, "comp_id": hex((tool_id << 16) | build)}
+        for tool_id, build, count in RICH_ENTRIES
+    ]
     assert len(data["richhash"]) == 32 and result["warnings"] == []
     tampered = registry.dispatch("pe-triage.parse_rich_header", {"path": write("t.dll", build_rich_pe(1))})
     assert tampered["data"]["checksum_valid"] is False
@@ -855,17 +854,16 @@ def test_real_notepad(pe_registry):
     assert scan["imports"]["functions"] > 50 and scan["file"]["imphash"] is not None
     assert scan["rich"] is not None and scan["rich"]["checksum_valid"] is True
     assert "Microsoft Visual C++" in {item["name"] for item in scan["detections"]}
+    assert not [item for item in scan["detections"] if item["category"] in ("packer", "protector")]
     assert scan["score"] < 30
-    identify = ok(registry.dispatch("pe-triage.identify_packer", {"path": path}))
-    assert identify["packed"] is False
-    assert not any(verdict["detected"] for verdict in identify["formats"].values())  # not UPX, Go, MPRESS, ...
     imports = ok(registry.dispatch("pe-triage.list_imports", {"path": path, "dll": "kernel32.dll"}))
     assert imports["imphash"] == scan["file"]["imphash"]
     assert ok(registry.dispatch("pe-triage.list_exports", {"path": path}))["present"] is False
     resources = ok(registry.dispatch("pe-triage.list_resources", {"path": path}))
     assert resources["version"]["strings"] and resources["manifest"]["execution_level"] == "asInvoker"
     rich = ok(registry.dispatch("pe-triage.parse_rich_header", {"path": path}))
-    assert rich["found"] is True and any(item["product"].startswith("Linker") for item in rich["entries"])
+    assert rich["found"] is True and rich["checksum_valid"] is True and rich["entries"]
+    assert all(item["comp_id"] == hex((item["tool_id"] << 16) | item["build"]) for item in rich["entries"])
 
 
 @requires_real_binaries
@@ -884,7 +882,7 @@ def test_real_cmd(pe_registry):
     registry = pe_registry(allowed_roots=(SYSTEM32,))
     scan = ok(registry.dispatch("pe-triage.scan", {"path": path, "now": NOW}))
     assert scan["pe"]["subsystem"] == "Windows console" and scan["pe"]["machine"] == "x64"
-    assert ok(registry.dispatch("pe-triage.identify_packer", {"path": path}))["packed"] is False
+    assert not [item for item in scan["detections"] if item["category"] in ("packer", "protector")]
 
 
 @requires_real_binaries
@@ -915,7 +913,7 @@ def test_real_binaries_match_the_plugin_report(pe_registry, name):
     by_place = {(item["type"], item["name"], item["language"]): item["entropy"] for item in resources["resources"]["items"]}
     for item in report.resources:  # the core's entropy of the largest resources (under its 64 MiB budget)
         assert by_place[(item.type, item.name, item.language)] == item.entropy
-    identify = ok(registry.dispatch("pe-triage.identify_packer", {"path": path}))
-    assert [item["name"] for item in identify["detections"]] == [item.name for item in report.detections]
     rich = ok(registry.dispatch("pe-triage.parse_rich_header", {"path": path}))
-    assert rich["richhash"] == report.rich.richhash and len(rich["entries"]) == len(report.rich.entries)
+    assert rich["richhash"] == report.rich.richhash
+    assert [(item["tool_id"], item["build"], item["count"]) for item in rich["entries"]] == [
+        (entry.tool_id, entry.version, entry.count) for entry in report.rich.entries]

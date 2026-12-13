@@ -180,7 +180,7 @@ def test_manifest_lists_exactly_the_tools():
     fragment = validate_fragment(json.loads(raw.decode("utf-8")), "ioc-harvester.json")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS}
-    assert fragment["source"] == {"repo": "y637F9QQ2x/ioc-harvester", "ref": "1.0.0"}
+    assert fragment["source"] == {"repo": "y637F9QQ2x/ioc-harvester", "ref": "1.0.1"}
 
 
 def test_adapter_constants_agree_with_the_core(ioc_registry):

@@ -50,6 +50,9 @@ def ror_n(name: str, n: int) -> int:
 
 KERNEL32 = ["LoadLibraryA", "GetProcAddress", "VirtualAlloc", "CreateFileW", "ExitProcess"]
 SYNTH = [f"SynthFunc{index:03d}" for index in range(70)]
+#: The corpus the resolving tools are given: HashForge bundles no export names since 1.0.1, so every call passes
+#: the names it resolves against (here a few well-known names under two module names, as two DLLs export them).
+EXPORTS = [{"module": "kernel32.dll", "names": KERNEL32}, {"module": "kernelbase.dll", "names": KERNEL32[:3]}]
 
 
 def table_blob() -> bytes:
@@ -136,10 +139,10 @@ def test_missing_plugin_still_lists_the_tools(registry, tiny_pe):
     arguments = {
         "hashforge.compute_hash": {"name": "LoadLibraryA"},
         "hashforge.identify": {"samples": [{"name": "A", "hash": 1}]},
-        "hashforge.resolve_hashes": {"values": [1]},
-        "hashforge.find_tables": {"path": tiny_pe},
+        "hashforge.resolve_hashes": {"values": [1], "exports": EXPORTS},
+        "hashforge.find_tables": {"path": tiny_pe, "exports": EXPORTS},
         "hashforge.list_exports": {"path": tiny_pe},
-        "hashforge.resolve_constants": {"analysis": {"constants": [{"address": 1, "value": 1}]}},
+        "hashforge.resolve_constants": {"analysis": {"constants": [{"address": 1, "value": 1}]}, "exports": EXPORTS},
     }
     for name, args in arguments.items():
         assert registry.get(name) is not None
@@ -252,11 +255,12 @@ def test_identify_rejects_bad_samples(plugin_registry, sample, fragment):
 
 def test_resolve_hashes_statuses(plugin_registry):
     values = ["0x0726774c", ror13("VirtualAlloc"), 5, -1, "0x12345678", "0x100000000", "0xFFFFFFFF8726774c"]
-    result = call(plugin_registry, "resolve_hashes", values=values, algorithms=FAST)
+    result = call(plugin_registry, "resolve_hashes", values=values, algorithms=FAST, exports=EXPORTS)
     assert result["ok"] is True, result["error"]
     data = result["data"]
-    assert data["corpus"]["bundled"] is True and data["corpus"]["algorithms"] == FAST
-    assert data["corpus"]["names"] > 10000 and data["corpus"]["min_value"] == "0x00010000"
+    assert data["corpus"]["algorithms"] == FAST and "bundled" not in data["corpus"]
+    assert data["corpus"]["modules"] == 2 and data["corpus"]["names"] == 8
+    assert data["corpus"]["min_value"] == "0x00010000"
     items = data["results"]["items"]
     assert [item["status"] for item in items] == ["resolved", "resolved", "below_min_value", "ignored_value",
                                                   "unknown", "not_32bit", "unknown"]
@@ -274,7 +278,7 @@ def test_resolve_hashes_statuses(plugin_registry):
 def test_resolve_hashes_with_every_algorithm_and_xor_key(plugin_registry):
     key = 0x5A5A5A5A
     result = call(plugin_registry, "resolve_hashes", values=[ror13("GetProcAddress") ^ key], xor_key=f"0x{key:x}",
-                  limit=1)
+                  limit=1, exports=EXPORTS)
     data = result["data"]
     assert len(data["corpus"]["algorithms"]) == 22 and data["corpus"]["xor_key"] == "0x5a5a5a5a"
     item = data["results"]["items"][0]
@@ -283,11 +287,11 @@ def test_resolve_hashes_with_every_algorithm_and_xor_key(plugin_registry):
 
 
 def test_resolve_hashes_with_supplied_exports_and_paging(plugin_registry):
-    result = call(plugin_registry, "resolve_hashes", values=[ror13(name) for name in SYNTH[:5]], use_bundled=False,
+    result = call(plugin_registry, "resolve_hashes", values=[ror13(name) for name in SYNTH[:5]],
                   algorithms=["ror13"], exports=[{"module": "Synth.DLL", "names": SYNTH}], min_value=0, limit=2,
                   offset=1)
     data = result["data"]
-    assert data["corpus"] == {"bundled": False, "modules": 1, "names": 70, "algorithms": ["ror13"], "entries": 70,
+    assert data["corpus"] == {"modules": 1, "names": 70, "algorithms": ["ror13"], "entries": 70,
                               "xor_key": "0x00000000", "min_value": "0x00000000"}
     page = data["results"]
     assert page["total"] == 5 and page["returned"] == 2 and page["next_offset"] == 3
@@ -298,7 +302,7 @@ def test_resolve_hashes_with_supplied_exports_and_paging(plugin_registry):
 def test_resolve_hashes_custom_program_corpus_and_hash_errors(plugin_registry):
     long_name = "L" * 1000
     program = "slow: h = ((h * 33 + c) ^ (h + c)) * (h + c) + c;"
-    result = call(plugin_registry, "resolve_hashes", values=[ror13("Short")], use_bundled=False, algorithms=["ror13"],
+    result = call(plugin_registry, "resolve_hashes", values=[ror13("Short")], algorithms=["ror13"],
                   custom_algorithms=[program], exports=[{"module": "m.dll", "names": ["Short", long_name]}])
     assert result["data"]["corpus"]["algorithms"] == ["ror13", "slow"]
     assert any("slow: 1 export name(s) could not be hashed" in warning for warning in result["warnings"])
@@ -307,7 +311,9 @@ def test_resolve_hashes_custom_program_corpus_and_hash_errors(plugin_registry):
 @pytest.mark.parametrize(
     "arguments, code, fragment",
     [
-        ({"use_bundled": False}, "invalid_input", "corpus is empty"),
+        ({"exports": [{"module": "a.dll", "names": []}]}, "invalid_input", "corpus is empty"),
+        ({"exports": None}, "invalid_input", "invalid arguments"),  # exports are required: no corpus is bundled
+        ({"use_bundled": True}, "invalid_input", "invalid arguments"),  # the option went with the bundled corpus
         ({"exports": [{"module": "a/b.dll", "names": ["X"]}]}, "invalid_input", "$.exports[0].module"),
         ({"exports": [{"module": "a.dll", "names": ["ok", "bad\x00"]}]}, "invalid_input", "$.exports[0].names[1]"),
         ({"values": ["-0x80000001"]}, "invalid_input", "$.values[0]"),
@@ -317,6 +323,9 @@ def test_resolve_hashes_custom_program_corpus_and_hash_errors(plugin_registry):
 )
 def test_resolve_hashes_rejects_bad_input(plugin_registry, arguments, code, fragment):
     arguments.setdefault("values", [1])
+    arguments.setdefault("exports", EXPORTS)
+    if arguments["exports"] is None:
+        del arguments["exports"]
     result = call(plugin_registry, "resolve_hashes", algorithms=["ror13"], **arguments)
     assert error_code(result) == code and fragment in result["error"]["message"]
 
@@ -351,15 +360,28 @@ def patch_module(monkeypatch, module_name, **attributes):
     monkeypatch.setattr(plugins, "import_core", import_core)
 
 
-def test_unreadable_bundled_corpus_is_plugin_unavailable(plugin_registry, monkeypatch):
+def test_the_corpus_is_only_what_the_caller_supplies(plugin_registry, monkeypatch):
+    """HashForge 1.0.1 bundles no export names: the adapter never looks for them, and says so when none are given."""
     registry = plugin_registry(PLUGIN)
+    imported = []
+    real_import = plugins.import_core
 
-    def broken():
-        raise OSError("data/exports.json.gz is missing")
+    def recording(plugin_id, pkg, module=""):
+        imported.append(module)
+        return real_import(plugin_id, pkg, module)
 
-    patch_module(monkeypatch, "bundled", load_bundled_exports=broken)
-    result = registry.dispatch("hashforge.resolve_hashes", {"values": [1], "algorithms": ["ror13"]})
-    assert error_code(result) == "plugin_unavailable" and "bundled export corpus" in result["error"]["message"]
+    monkeypatch.setattr(plugins, "import_core", recording)
+    result = registry.dispatch("hashforge.resolve_hashes", {"values": [ror13("VirtualAlloc")], "algorithms": ["ror13"],
+                                                            "exports": EXPORTS})
+    assert result["ok"] is True and "bundled" not in imported
+    assert {match["label"] for match in result["data"]["results"]["items"][0]["matches"]} == {
+        "kernel32.dll!VirtualAlloc", "kernelbase.dll!VirtualAlloc"}
+    for tool in ("resolve_hashes", "find_tables", "resolve_constants"):
+        spec = registry.get(f"hashforge.{tool}")
+        assert "exports" in spec.input_schema["required"], tool
+        assert "bundles none" in spec.description, tool
+    missing = registry.dispatch("hashforge.resolve_hashes", {"values": [1], "algorithms": ["ror13"]})
+    assert error_code(missing) == "invalid_input"
 
 
 def test_corpus_cap_in_the_core_is_analysis_failed(plugin_registry, monkeypatch):
@@ -370,15 +392,24 @@ def test_corpus_cap_in_the_core_is_analysis_failed(plugin_registry, monkeypatch)
         raise errors.CorpusError("more than 4000000 labels")
 
     patch_module(monkeypatch, "corpus", CorpusBuilder=capped)
-    result = registry.dispatch("hashforge.resolve_hashes", {"values": [1], "algorithms": ["ror13"]})
+    result = registry.dispatch("hashforge.resolve_hashes", {"values": [1], "algorithms": ["ror13"],
+                                                            "exports": EXPORTS})
     assert error_code(result) == "analysis_failed" and "cannot be built" in result["error"]["message"]
+
+
+def largest_exports():
+    """The most names one call accepts (adapter.MAX_EXTRA_NAMES), in modules of the most names each."""
+    per_module = adapter.MAX_EXTRA_NAMES_PER_MODULE
+    return [{"module": f"m{index}.dll", "names": [f"Name{index}_{n}" for n in range(per_module)]}
+            for index in range(adapter.MAX_EXTRA_NAMES // per_module)]
 
 
 def test_corpus_build_honours_the_deadline(plugin_registry):
     registry = plugin_registry(PLUGIN)
-    result = registry.dispatch("hashforge.resolve_hashes", {"values": [1]}, deadline=time.monotonic() + 0.3)
+    # 100 000 names under all 22 built-in algorithms: seconds of hashing, far past a 0.3 s budget
+    result = registry.dispatch("hashforge.resolve_hashes", {"values": [1], "exports": largest_exports()},
+                               deadline=time.monotonic() + 0.3)
     assert error_code(result) == "timeout"
-    assert adapter._memo is None or adapter._memo[0] is not plugins.import_core(PLUGIN, "hashforge", "bundled")
 
 
 def counted_builds(monkeypatch, delay=0.0):
@@ -403,32 +434,22 @@ def counted_builds(monkeypatch, delay=0.0):
     return counters
 
 
-def test_the_bundled_corpus_is_built_once_and_kept(plugin_registry, monkeypatch):
+def test_every_call_builds_the_corpus_of_its_own_exports(plugin_registry, monkeypatch):
     registry = plugin_registry(PLUGIN)
     counters = counted_builds(monkeypatch)
     value = ror13("VirtualAlloc")
-    first = registry.dispatch("hashforge.resolve_hashes", {"values": [value], "algorithms": FAST})
-    second = registry.dispatch("hashforge.resolve_hashes", {"values": [value], "algorithms": FAST, "xor_key": 0})
-    assert first["ok"] and second["ok"] and counters["builds"] == 1  # the second call reused the first corpus
+    first = registry.dispatch("hashforge.resolve_hashes", {"values": [value], "algorithms": FAST, "exports": EXPORTS})
+    second = registry.dispatch("hashforge.resolve_hashes", {"values": [value], "algorithms": FAST, "xor_key": 0,
+                                                            "exports": EXPORTS})
+    assert first["ok"] and second["ok"] and counters["builds"] == 2  # nothing is kept between calls
     assert first["data"]["corpus"] == second["data"]["corpus"]
     assert first["data"]["results"] == second["data"]["results"]
     path = write(adapter_tmp(registry), "blob.bin", table_blob())
-    tables = registry.dispatch("hashforge.find_tables", {"path": path, "algorithms": FAST})
-    assert tables["ok"] and tables["data"]["scan"]["entries"] == 8 and counters["builds"] == 1
-    # a corpus with supplied exports or a custom program is built for its call alone and does not replace it
-    supplied = registry.dispatch("hashforge.resolve_hashes", {"values": [value], "algorithms": FAST,
-                                                              "exports": [{"module": "m.dll", "names": ["X"]}]})
-    custom = registry.dispatch("hashforge.resolve_hashes", {"values": [value], "algorithms": ["ror13"],
-                                                            "custom_algorithms": ["mine: h = h * 31 + c;"]})
-    assert supplied["ok"] and custom["ok"] and counters["builds"] == 3
-    registry.dispatch("hashforge.resolve_hashes", {"values": [value], "algorithms": FAST})
-    assert counters["builds"] == 3
-    # other built-in algorithms: a new corpus, which then replaces the kept one (only one is kept)
-    registry.dispatch("hashforge.resolve_hashes", {"values": [value], "algorithms": ["ror13"]})
-    registry.dispatch("hashforge.resolve_hashes", {"values": [value], "algorithms": ["ror13"]})
-    assert counters["builds"] == 4
-    registry.dispatch("hashforge.resolve_hashes", {"values": [value], "algorithms": FAST})
-    assert counters["builds"] == 5
+    tables = registry.dispatch("hashforge.find_tables", {"path": path, "algorithms": FAST, "exports": EXPORTS})
+    assert tables["ok"] and tables["data"]["scan"]["entries"] == 8 and counters["builds"] == 3
+    other = registry.dispatch("hashforge.resolve_hashes", {"values": [value], "algorithms": FAST,
+                                                           "exports": [{"module": "m.dll", "names": ["X"]}]})
+    assert other["ok"] and other["data"]["results"]["items"][0]["status"] == "unknown" and counters["builds"] == 4
 
 
 def adapter_tmp(registry):
@@ -438,13 +459,14 @@ def adapter_tmp(registry):
     return pathlib.Path(registry.config.allowed_roots[1])
 
 
-def test_concurrent_calls_build_the_corpus_once(plugin_registry, monkeypatch):
+def test_concurrent_calls_build_one_corpus_at_a_time(plugin_registry, monkeypatch):
     registry = plugin_registry(PLUGIN)
     counters = counted_builds(monkeypatch, delay=0.3)
     results = []
 
     def run():
-        results.append(registry.dispatch("hashforge.resolve_hashes", {"values": [1], "algorithms": FAST}))
+        results.append(registry.dispatch("hashforge.resolve_hashes", {"values": [1], "algorithms": FAST,
+                                                                      "exports": EXPORTS}))
 
     workers = [threading.Thread(target=run) for _ in range(4)]
     for worker in workers:
@@ -452,10 +474,10 @@ def test_concurrent_calls_build_the_corpus_once(plugin_registry, monkeypatch):
     for worker in workers:
         worker.join(60)
     assert len(results) == 4 and all(result["ok"] for result in results)
-    assert counters["builds"] == 1 and counters["most_at_once"] == 1
+    assert counters["builds"] == 4 and counters["most_at_once"] == 1
 
 
-def test_builds_of_unkept_corpora_never_overlap(plugin_registry, monkeypatch):
+def test_builds_of_different_corpora_never_overlap(plugin_registry, monkeypatch):
     registry = plugin_registry(PLUGIN)
     counters = counted_builds(monkeypatch, delay=0.2)
     results = []
@@ -463,7 +485,7 @@ def test_builds_of_unkept_corpora_never_overlap(plugin_registry, monkeypatch):
     def run(index):
         exports = [{"module": "m.dll", "names": [f"Name{index}"]}]
         results.append(registry.dispatch("hashforge.resolve_hashes", {"values": [1], "algorithms": ["ror13"],
-                                                                      "use_bundled": False, "exports": exports}))
+                                                                      "exports": exports}))
 
     workers = [threading.Thread(target=run, args=(index,)) for index in range(3)]
     for worker in workers:
@@ -477,7 +499,8 @@ def test_builds_of_unkept_corpora_never_overlap(plugin_registry, monkeypatch):
 def test_waiting_for_another_build_honours_the_deadline(plugin_registry):
     registry = plugin_registry(PLUGIN)
     with adapter._BUILD_LOCK:  # another call is building a corpus
-        result = registry.dispatch("hashforge.resolve_hashes", {"values": [1], "algorithms": ["ror13"]},
+        result = registry.dispatch("hashforge.resolve_hashes", {"values": [1], "algorithms": ["ror13"],
+                                                                "exports": EXPORTS},
                                    deadline=time.monotonic() + 0.3)
     assert error_code(result) == "timeout"  # instead of waiting past the deadline
 
@@ -513,7 +536,7 @@ def test_table_scan_honours_the_deadline(plugin_registry, monkeypatch, tmp_path)
 
     patch_module(monkeypatch, "scanner", scan_tables_with=endless)
     path = write(tmp_path, "blob.bin", table_blob())
-    result = registry.dispatch("hashforge.find_tables", {"path": path, "algorithms": ["ror13"]},
+    result = registry.dispatch("hashforge.find_tables", {"path": path, "algorithms": ["ror13"], "exports": EXPORTS},
                                deadline=time.monotonic() + 2)
     assert error_code(result) == "timeout"
 
@@ -525,7 +548,7 @@ def test_table_scan_honours_the_deadline(plugin_registry, monkeypatch, tmp_path)
 
 def test_find_tables_in_a_raw_blob(plugin_registry, tmp_path):
     path = write(tmp_path, "shellcode.bin", table_blob())
-    result = call(plugin_registry, "find_tables", path=path, algorithms=FAST)
+    result = call(plugin_registry, "find_tables", path=path, algorithms=FAST, exports=EXPORTS)
     assert result["ok"] is True, result["error"]
     data = result["data"]
     assert data["file"] == {"name": "shellcode.bin", "size": len(table_blob()), "format": "raw"}
@@ -543,7 +566,7 @@ def test_find_tables_in_a_raw_blob(plugin_registry, tmp_path):
 def test_find_tables_big_endian_unaligned_and_caps(plugin_registry, tmp_path):
     blob = b"\x01" * 3 + b"".join(struct.pack(">I", ror13(name)) for name in SYNTH) + b"\x02" * 5
     path = write(tmp_path, "be.bin", blob)
-    common = dict(algorithms=["ror13"], use_bundled=False, exports=[{"module": "synth.dll", "names": SYNTH}])
+    common = dict(algorithms=["ror13"], exports=[{"module": "synth.dll", "names": SYNTH}])
     aligned = call(plugin_registry, "find_tables", path=path, big_endian=True, **common)
     assert aligned["data"]["tables"]["total"] == 0
     assert any("no table" in warning for warning in aligned["warnings"])
@@ -553,17 +576,18 @@ def test_find_tables_big_endian_unaligned_and_caps(plugin_registry, tmp_path):
     assert len(table["entries"]) == 64 and found["meta"]["truncated"] is True
     assert entries_warning(found)
     capped = call(plugin_registry, "find_tables", path=write(tmp_path, "two.bin", table_blob()), max_tables=1,
-                  algorithms=["ror13"])
+                  algorithms=["ror13"], exports=EXPORTS)
     assert capped["data"]["tables"]["total"] == 1 and capped["meta"]["truncated"] is True
     assert any("max_tables=1" in warning for warning in capped["warnings"])
 
 
 def test_find_tables_exactly_max_tables_is_complete(plugin_registry, tmp_path):
     path = write(tmp_path, "two.bin", table_blob())  # one uint32 and one uint64 table
-    exact = call(plugin_registry, "find_tables", path=path, max_tables=2, algorithms=["ror13"])
+    exact = call(plugin_registry, "find_tables", path=path, max_tables=2, algorithms=["ror13"], exports=EXPORTS)
     assert exact["data"]["tables"]["total"] == 2 and exact["meta"]["truncated"] is False
     assert not any("max_tables" in warning for warning in exact["warnings"])
-    only4 = call(plugin_registry, "find_tables", path=path, max_tables=1, word_sizes=[4], algorithms=["ror13"])
+    only4 = call(plugin_registry, "find_tables", path=path, max_tables=1, word_sizes=[4], algorithms=["ror13"],
+                 exports=EXPORTS)
     assert only4["data"]["tables"]["total"] == 1 and only4["meta"]["truncated"] is False
 
 
@@ -572,8 +596,7 @@ def test_pages_are_shortened_to_the_response_limit(plugin_registry, tmp_path):
     # 30 tables of 64 synthetic entries each: about 10 KiB per table, far above a 64 KiB response at limit=50.
     blob = b"".join(b"".join(struct.pack("<I", ror13(name)) for name in SYNTH[:64]) + bytes(4) for _ in range(30))
     path = write(tmp_path, "many.bin", blob)
-    common = {"algorithms": ["ror13"], "use_bundled": False, "exports": [{"module": "synth.dll", "names": SYNTH}],
-              "word_sizes": [4]}
+    common = {"algorithms": ["ror13"], "exports": [{"module": "synth.dll", "names": SYNTH}], "word_sizes": [4]}
     first = registry.dispatch("hashforge.find_tables", dict(common, path=path))
     assert first["ok"] is True, first["error"]
     page = first["data"]["tables"]
@@ -584,7 +607,7 @@ def test_pages_are_shortened_to_the_response_limit(plugin_registry, tmp_path):
     assert rest["ok"] is True and rest["data"]["tables"]["items"][0]["file_offset"] == page["returned"] * 65 * 4
     long_names = [f"{index:03d}" + "L" * 1000 for index in range(40)]
     resolved = registry.dispatch("hashforge.resolve_hashes", {
-        "values": [ror13(name) for name in long_names], "algorithms": ["ror13"], "use_bundled": False,
+        "values": [ror13(name) for name in long_names], "algorithms": ["ror13"],
         "exports": [{"module": "long.dll", "names": long_names}]})
     assert resolved["ok"] is True, resolved["error"]
     results = resolved["data"]["results"]
@@ -597,15 +620,30 @@ def entries_warning(result):
 
 def test_find_tables_garbage_truncated_and_empty(plugin_registry, tmp_path):
     garbage = write(tmp_path, "garbage.bin", bytes(range(256)) * 8)
-    result = call(plugin_registry, "find_tables", path=garbage, algorithms=["ror13"])
+    result = call(plugin_registry, "find_tables", path=garbage, algorithms=["ror13"], exports=EXPORTS)
     assert result["ok"] is True and result["data"]["tables"]["total"] == 0
     cut = write(tmp_path, "cut.bin", table_blob()[:16 + 4 * 4 + 2])  # the table loses its last entry halfway
-    result = call(plugin_registry, "find_tables", path=cut, algorithms=["ror13"])
+    result = call(plugin_registry, "find_tables", path=cut, algorithms=["ror13"], exports=EXPORTS)
     assert [t["count"] for t in result["data"]["tables"]["items"]] == [4]
     empty = write(tmp_path, "empty.bin", b"")
-    assert error_code(call(plugin_registry, "find_tables", path=empty)) == "unsupported_binary"
+    assert error_code(call(plugin_registry, "find_tables", path=empty, exports=EXPORTS)) == "unsupported_binary"
     missing = str(tmp_path / "nope.bin")
-    assert error_code(call(plugin_registry, "find_tables", path=missing)) == "file_not_found"
+    assert error_code(call(plugin_registry, "find_tables", path=missing, exports=EXPORTS)) == "file_not_found"
+
+
+def test_find_tables_reports_the_plugins_entry_cap(plugin_registry, monkeypatch, tmp_path):
+    """The core stops a scan after DEFAULT_MAX_ENTRIES table entries; the result says it may be incomplete."""
+    registry = plugin_registry(PLUGIN)
+    path = write(tmp_path, "two.bin", table_blob())
+    full = registry.dispatch("hashforge.find_tables", {"path": path, "algorithms": ["ror13"], "exports": EXPORTS})
+    assert full["ok"] is True and full["meta"]["truncated"] is False
+    assert not any("table entries" in warning for warning in full["warnings"])
+    patch_module(monkeypatch, "scanner", DEFAULT_MAX_ENTRIES=4)
+    capped = registry.dispatch("hashforge.find_tables", {"path": path, "algorithms": ["ror13"], "word_sizes": [4],
+                                                         "exports": EXPORTS})
+    assert capped["ok"] is True and capped["data"]["scan"]["entries"] == 4
+    assert capped["meta"]["truncated"] is True
+    assert any("stopped after 4 table entries" in warning for warning in capped["warnings"])
 
 
 # ---------------------------------------------------------------------------
@@ -680,7 +718,7 @@ ANALYSIS = {
 
 
 def test_resolve_constants(plugin_registry):
-    result = call(plugin_registry, "resolve_constants", analysis=ANALYSIS, algorithms=FAST)
+    result = call(plugin_registry, "resolve_constants", analysis=ANALYSIS, algorithms=FAST, exports=EXPORTS)
     assert result["ok"] is True, result["error"]
     data = result["data"]
     items = data["resolved"]["items"]
@@ -701,10 +739,10 @@ def test_resolve_constants(plugin_registry):
 
 def test_resolve_constants_nothing_found_and_paging(plugin_registry):
     analysis = {"constants": [{"address": 1, "value": "0x12345678"}]}
-    result = call(plugin_registry, "resolve_constants", analysis=analysis, algorithms=["ror13"])
+    result = call(plugin_registry, "resolve_constants", analysis=analysis, algorithms=["ror13"], exports=EXPORTS)
     assert result["ok"] is True and result["data"]["resolved"]["total"] == 0
     assert any("not seen" in warning for warning in result["warnings"])
-    paged = call(plugin_registry, "resolve_constants", analysis=ANALYSIS, algorithms=FAST, limit=1)
+    paged = call(plugin_registry, "resolve_constants", analysis=ANALYSIS, algorithms=FAST, limit=1, exports=EXPORTS)
     assert paged["data"]["resolved"]["next_offset"] == 1 and paged["meta"]["truncated"] is True
 
 
@@ -719,7 +757,7 @@ def test_resolve_constants_nothing_found_and_paging(plugin_registry):
     ],
 )
 def test_resolve_constants_rejects_bad_analysis(plugin_registry, analysis, code, fragment):
-    result = call(plugin_registry, "resolve_constants", analysis=analysis, algorithms=["ror13"])
+    result = call(plugin_registry, "resolve_constants", analysis=analysis, algorithms=["ror13"], exports=EXPORTS)
     assert error_code(result) == code and fragment in result["error"]["message"]
 
 
@@ -742,17 +780,21 @@ def test_real_windows_executables(plugin_registry, name):
     exports = registry.dispatch("hashforge.list_exports", {"path": path})
     assert exports["ok"] is True, exports["error"]
     assert exports["data"]["machine"] in ("0x8664", "0xaa64") and exports["data"]["pe32_plus"] is True
-    tables = registry.dispatch("hashforge.find_tables", {"path": path, "algorithms": FAST})
+    # The corpus: kernel32.dll's own export names, as the plugin builds it from a DLL the user supplies.
+    core = {module: plugins.import_core(PLUGIN, "hashforge", module)
+            for module in ("algorithms", "corpus", "resolver", "scanner", "pe_exports")}
+    with open(os.path.join(SYSTEM32, "kernel32.dll"), "rb") as handle:
+        kernel32 = [{"module": "kernel32.dll", "names": list(core["pe_exports"].parse_pe_exports(handle.read()).names)}]
+    tables = registry.dispatch("hashforge.find_tables", {"path": path, "algorithms": FAST, "exports": kernel32})
     assert tables["ok"] is True, tables["error"]
     assert tables["data"]["file"]["format"] == "pe" and tables["meta"]["bytes_read"] > 100_000
     assert tables["data"]["tables"]["total"] == 0  # a clean system executable holds no API-hash table
-    # Cross-check against the plugin's own pipeline (bn_adapter.scan_view: scan_tables_with + Resolver.resolve_word,
-    # parse_pe_exports for the corpus extension) run directly on the same bytes.
-    core = {module: plugins.import_core(PLUGIN, "hashforge", module)
-            for module in ("algorithms", "bundled", "corpus", "resolver", "scanner", "pe_exports")}
+    # Cross-check against the plugin's own pipeline (bn_adapter.scan_view: scan_tables_with + Resolver.resolve_word)
+    # run directly on the same bytes.
     with open(path, "rb") as handle:
         data = handle.read()
-    builder = core["corpus"].CorpusBuilder(core["corpus"].merge_exports(core["bundled"].load_bundled_exports()),
+    builder = core["corpus"].CorpusBuilder(core["corpus"].merge_exports([(item["module"], item["names"])
+                                                                         for item in kernel32]),
                                            [core["algorithms"].BUILTIN_ALGORITHMS[name] for name in FAST])
     resolver = core["resolver"].Resolver(builder.build_lookup())
     expected = sorted(((hit.offset, hit.count, hit.word_size) for size in (4, 8)

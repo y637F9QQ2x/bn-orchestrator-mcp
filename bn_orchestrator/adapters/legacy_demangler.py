@@ -1,15 +1,18 @@
 """Adapter for the legacy-demangler plugin (Legacy Demangler): a ``none`` tool and a ``bn_analysis`` tool.
 
-The plugin core demangles symbol *names* (Borland C++, Delphi, Watcom, CodeWarrior, GNU v2); it never reads
-a file.  Two tools expose it:
+The plugin core demangles symbol *names* (Borland C++, Delphi, Metrowerks CodeWarrior); it never reads a file.
+The plugin's first release also demangled Watcom C++ and GNU g++ 2.x names; those schemes were removed from the
+plugin (its core lists them as ``RETIRED_SCHEMES``), so these tools neither accept nor return them.  Two tools
+expose the core:
 
 * ``legacy-demangler.demangle`` (``none``): every interpretation of one mangled name and the one the plugin
   would choose without binary context -- what the plugin's Look Up Mangled Name command shows
   (``core.plan.candidates_for`` + ``core.detector.choose`` with ``Options.static_preferences``).
 * ``legacy-demangler.demangle_symbols`` (``bn_analysis``): a dry run of Demangle All Symbols over the raw
-  symbol names of one binary, as Binary Ninja lists them.  The binary's unambiguous names vote on how the
-  ambiguous ones are written, exactly as in the plugin (``core.plan.resolve``), so the tool needs the
-  binary's symbol list -- Binary Ninja data supplied by the caller.  Nothing is derived from file bytes.
+  symbol names of one binary, as Binary Ninja lists them.  The binary's names vote on how Borland-mangled
+  names are written (C++ signatures or Delphi paths), exactly as in the plugin (``core.plan.resolve``), so the
+  tool needs the binary's symbol list -- Binary Ninja data supplied by the caller.  Nothing is derived from
+  file bytes.
 """
 
 from __future__ import annotations
@@ -36,10 +39,13 @@ PLUGIN_ID = "legacy-demangler"
 PACKAGE = "legacy_demangler"
 
 #: The schemes of the core, in its detection order (legacy_demangler.core.model.SCHEMES).
-SCHEMES = ("watcom", "codewarrior", "borland", "delphi", "gnu_v2")
+SCHEMES = ("codewarrior", "borland", "delphi")
 BORLAND_STYLES = ("auto", "borland", "delphi")  # core.options.BORLAND_STYLES
-CFRONT_PREFERENCES = ("codewarrior", "gnu_v2")  # core.options.CFRONT_PREFERENCES
 UNDERSCORE_MODES = ("auto", "strip", "keep")  # core.options.UNDERSCORE_MODES
+#: Calling conventions a signature can name (core.model.CONVENTIONS); ``None`` when the name encodes none.
+CONVENTIONS = ("cdecl", "stdcall", "fastcall", "msfastcall", "fortran", "interrupt")
+#: Said wherever a name goes undemangled: the plugin removed these schemes (core.model.RETIRED_SCHEMES).
+UNSUPPORTED_SCHEMES_NOTE = "Watcom C++ and GNU g++ 2.x names are not demangled"
 #: core.reader.MAX_SYMBOL_LENGTH: the core refuses longer names.
 MAX_SYMBOL_LENGTH = 16384
 #: core.reader.MAX_OUTPUT_LENGTH: the longest demangled text; every component and parameter appears in it.
@@ -73,15 +79,13 @@ IAT_SUFFIX = "@IAT"
 _STR_OR_NULL = {"type": ["string", "null"]}
 _HEX = {"type": "string", "pattern": "^0x[0-9a-f]+$"}
 
+#: What a name encodes about the symbol's type.  None of the supported schemes encodes a data symbol's type (only
+#: the removed Watcom scheme did), so there is no variable type.
 SIGNATURE_SCHEMA: Dict[str, Any] = {
     "type": ["object", "null"],
-    "required": [
-        "convention", "member", "owner", "this_cv", "scope", "hidden_arguments", "parameters", "result",
-        "variable",
-    ],
+    "required": ["convention", "member", "owner", "this_cv", "scope", "hidden_arguments", "parameters", "result"],
     "properties": {
-        "convention": {"enum": [None, "cdecl", "stdcall", "fastcall", "msfastcall", "fortran", "interrupt",
-                                "watcall"]},
+        "convention": {"enum": [None, *CONVENTIONS]},
         "member": {"type": ["boolean", "null"]},
         "owner": _STR_OR_NULL,
         "this_cv": _STR_OR_NULL,
@@ -89,7 +93,6 @@ SIGNATURE_SCHEMA: Dict[str, Any] = {
         "hidden_arguments": {"type": "boolean"},
         "parameters": {"type": "array", "maxItems": MAX_OUTPUT_LENGTH, "items": {"type": "string"}},
         "result": _STR_OR_NULL,
-        "variable": _STR_OR_NULL,
     },
 }
 
@@ -123,8 +126,9 @@ _OPTIONS_PROPERTIES: Dict[str, Dict[str, Any]] = {
         "minItems": 1,
         "maxItems": len(SCHEMES),
         "uniqueItems": True,
-        "description": "Schemes to try (default: all of watcom, codewarrior, borland, delphi, gnu_v2). Turning "
-        "off borland while delphi stays on writes every Borland-mangled name as a Delphi path, and the reverse.",
+        "description": "Schemes to try (default: all of codewarrior, borland, delphi; Watcom C++ and GNU g++ 2.x "
+        "are not supported). Turning off borland while delphi stays on writes every Borland-mangled name as a "
+        "Delphi path, and the reverse.",
     },
     "borland_style": {
         "enum": list(BORLAND_STYLES),
@@ -133,30 +137,25 @@ _OPTIONS_PROPERTIES: Dict[str, Dict[str, Any]] = {
         "signatures, e.g. __fastcall Classes::TList::Add(void *)) or delphi (paths, e.g. "
         "Classes.TList.Add(Pointer)). Default auto.",
     },
-    "cfront_preference": {
-        "enum": list(CFRONT_PREFERENCES),
-        "default": "codewarrior",
-        "description": "Scheme for names both CodeWarrior and GNU v2 accept (get__Fv) when nothing else "
-        "decides. Default codewarrior.",
-    },
     "leading_underscore": {
         "enum": list(UNDERSCORE_MODES),
         "default": "auto",
-        "description": "Leading underscore of GNU v2 and CodeWarrior names: auto (strip it on platforms whose "
-        "compilers add one: windows-x86, dos-x86, efi-x86, mac-*/macos-*/ios-*/darwin-*), strip or keep. "
-        "Default auto.",
+        "description": "Leading underscore of CodeWarrior names: auto (on platforms whose compilers add one -- "
+        "windows-x86, dos-x86, efi-x86, mac-*/macos-*/ios-*/darwin-* -- read each name with and without one "
+        "leading underscore and keep the likelier form, so unprefixed export-table names still read correctly), "
+        "strip (do so on every platform) or keep (never remove it). Default auto.",
     },
     "mw_extensions": {
         "type": "boolean",
         "default": False,
-        "description": "Decode the Metrowerks extension type codes 1 (__int128) and 2 (__vec2x32float__). "
-        "Default false.",
+        "description": "Decode the Metrowerks CodeWarrior extension type codes 1 (__int128) and 2 "
+        "(__vec2x32float__). Default false.",
     },
 }
 
 _PLATFORM_DESCRIPTION = (
-    "Binary Ninja platform name of the binary (for example windows-x86, linux-x86_64, mac-x86_64); with "
-    "leading_underscore auto it decides whether one leading underscore is stripped."
+    "Binary Ninja platform name of the binary (for example windows-x86, linux-ppc32, mac-x86_64); with "
+    "leading_underscore auto it decides whether CodeWarrior names are also read without one leading underscore."
 )
 
 DEMANGLE_DATA_SCHEMA: Dict[str, Any] = {
@@ -169,15 +168,16 @@ DEMANGLE_DATA_SCHEMA: Dict[str, Any] = {
         "mangled": {"type": "boolean"},
         "chosen": {"anyOf": [RESULT_SCHEMA, {"type": "null"}]},
         "chosen_by": {"enum": [None, "only_interpretation", "detection_order", "likelier_rendering",
-                               "borland_style", "cfront_preference"]},
+                               "borland_style"]},
         "candidates": {"type": "array", "maxItems": len(SCHEMES), "items": RESULT_SCHEMA},
     },
 }
 
+#: The family choices of the core's votes and preferences: only Borland names have competing renderings.
 _FAMILY_CHOICE = {
     "type": "object",
-    "required": ["borland", "cfront"],
-    "properties": {"borland": {"enum": [None, "borland", "delphi"]}, "cfront": {"enum": [None, "codewarrior", "gnu_v2"]}},
+    "required": ["borland"],
+    "properties": {"borland": {"enum": [None, "borland", "delphi"]}},
 }
 
 SYMBOLS_DATA_SCHEMA: Dict[str, Any] = {
@@ -234,9 +234,11 @@ ANALYSIS_SCHEMA = object_schema(
             "description": "Every symbol of the binary as {name, address}: name is the RAW (mangled) symbol name "
             "as stored in the binary -- Binary Ninja's raw_name, never the demangled short or full name. From "
             "Binary Ninja: every row of bn_functions (query empty, all pages) as {name: row.name, address: "
-            "row.start} -- its name is the raw name -- plus the rows of list_exports and list_imports. Supply all of them: the binary's unambiguous "
-            "names vote on how ambiguous ones are written, and C++Builder runtime names such as "
-            "___CPPdebugHook count as evidence even though they are not mangled. At most "
+            "row.start} -- its name is the raw name -- plus the rows of list_exports and list_imports. Supply all "
+            "of them: the binary's names vote on how Borland-mangled names are written (C++ signatures or Delphi "
+            "paths), C++Builder runtime names such as ___CPPdebugHook count as evidence even though they are not "
+            "mangled, and Borland-mangled constructors, destructors and virtual tables prove which scopes are "
+            "classes. At most "
             f"{MAX_TOTAL_NAME_CHARS} characters of names in all.",
             "items": object_schema(
                 {
@@ -282,7 +284,6 @@ def _options(core: Any, args: Dict[str, Any], platform: Optional[str]) -> Any:
     options = core.Options(
         schemes=tuple(args.get("schemes") or SCHEMES),
         borland_style=args["borland_style"],
-        cfront_preference=args["cfront_preference"],
         leading_underscore=args["leading_underscore"],
         mw_extensions=args["mw_extensions"],
     )
@@ -325,7 +326,6 @@ def _signature(declarator: Any, signature: Any) -> Optional[Dict[str, Any]]:
         "hidden_arguments": bool(signature.hidden_arguments),
         "parameters": [declarator.render(parameter) for parameter in signature.parameters],
         "result": _render(declarator, signature.result),
-        "variable": _render(declarator, signature.variable),
     }
 
 
@@ -349,15 +349,15 @@ def _result(detector: Any, declarator: Any, result: Any) -> Dict[str, Any]:
 
 
 def _families(mapping: Any) -> Dict[str, Optional[str]]:
-    return {"borland": mapping.get("borland"), "cfront": mapping.get("cfront")}
+    return {"borland": mapping.get("borland")}
 
 
 def _underscore_note(args: Dict[str, Any], platform: Optional[str], names: Any, ctx: CallContext) -> None:
     """Warn when the underscore choice was made without a platform and matters for some name."""
     if platform is None and args["leading_underscore"] == "auto" and any(name.startswith("_") for name in names):
         ctx.warn(
-            "no platform was given, so leading underscores of GNU v2 and CodeWarrior names were kept; pass the "
-            "platform (or leading_underscore strip) for 32-bit Windows/DOS and Mach-O binaries"
+            "no platform was given, so leading underscores of CodeWarrior names were kept; pass the platform (or "
+            "leading_underscore strip) for 32-bit Windows/DOS and Mach-O binaries"
         )
 
 
@@ -375,9 +375,14 @@ def _chosen_by(detector: Any, found: List[Any], chosen: Any, options: Any) -> st
         # Borland and Delphi are two renderings of one mangling: the style setting decides, else the core
         # puts the likelier rendering first (core.delphi.looks_like_delphi).
         return "borland_style" if options.borland_style != "auto" else "likelier_rendering"
-    if family == "cfront" and len(rivals) > 1:
-        return "cfront_preference"
+    # Only Borland names have competing renderings; a name two families accept goes to the first in the
+    # core's detection order (core.detector.choose).
     return "detection_order"
+
+
+def _not_mangled_note(core: Any, options: Any) -> str:
+    titles = ", ".join(core.SCHEME_TITLES[scheme] for scheme in options.schemes)
+    return f"the name is not mangled in any enabled scheme ({titles}); {UNSUPPORTED_SCHEMES_NOTE}"
 
 
 def _demangle(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
@@ -400,7 +405,7 @@ def _demangle(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
                 "claims them"
             )
         else:
-            warnings.append("the name is not mangled in any enabled legacy scheme")
+            warnings.append(_not_mangled_note(core, options))
         chosen_by = None
     else:
         chosen_by = _chosen_by(detector, found, chosen, options)
@@ -535,7 +540,8 @@ def _demangle_symbols(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     elif not rows:
         ctx.warn(
             "no legacy-mangled name was found in the supplied symbols (Itanium _Z and Microsoft ? names are left "
-            "to Binary Ninja's own demangler); symbols missing from the supplied data are not covered"
+            f"to Binary Ninja's own demangler, and {UNSUPPORTED_SCHEMES_NOTE}); symbols missing from the supplied "
+            "data are not covered"
         )
     if skipped:
         ctx.warn(
@@ -579,12 +585,13 @@ TOOLS = [
         name="legacy-demangler.demangle",
         title="Demangle a legacy C++ symbol name",
         description=(
-            "Demangle one Borland C++, Delphi, Watcom, CodeWarrior or GNU v2 (g++ 2.x) symbol name. Returns every "
-            "interpretation the enabled schemes accept and the one chosen without binary context (with why), "
-            "each with the full text, qualified name, components, parameter list, kind, and the signature the "
-            "name encodes (calling convention, this pointer, parameter, return and variable types). Itanium "
-            "(_Z) and Microsoft (?) names are never claimed. For a whole binary use "
-            "legacy-demangler.demangle_symbols, which resolves ambiguous names consistently."
+            "Demangle one Borland C++, Delphi or Metrowerks CodeWarrior symbol name. Watcom C++ and GNU g++ 2.x "
+            "names are not supported (the plugin removed those schemes); a g++ 2.x name that is also valid "
+            "CodeWarrior is read as CodeWarrior. Returns every interpretation the enabled schemes accept and the "
+            "one chosen without binary context (with why), each with the full text, qualified name, components, "
+            "parameter list, kind, and the signature the name encodes (calling convention, this pointer, "
+            "parameter and return types). Itanium (_Z) and Microsoft (?) names are never claimed. For a whole "
+            "binary use legacy-demangler.demangle_symbols, which writes Borland-mangled names consistently."
         ),
         requirement=NONE,
         input_schema=object_schema(
@@ -594,8 +601,8 @@ TOOLS = [
                         "type": "string",
                         "minLength": 1,
                         "maxLength": MAX_SYMBOL_LENGTH,
-                        "description": "The raw mangled name, e.g. @Classes@TList@Add$qqrpv, W?foo$f(i)v, "
-                        "bar__3fooi. Surrounding whitespace is ignored.",
+                        "description": "The raw mangled name, e.g. @Classes@TList@Add$qqrpv (Borland/Delphi), "
+                        "__dt__6CActorFv or bar__3fooFi (CodeWarrior). Surrounding whitespace is ignored.",
                     },
                     "platform": {
                         "type": "string",
@@ -615,12 +622,13 @@ TOOLS = [
         name="legacy-demangler.demangle_symbols",
         title="Demangle the legacy symbol names of a binary",
         description=(
-            "Demangle every legacy-mangled name (Borland C++, Delphi, Watcom, CodeWarrior, GNU v2) among the "
-            "symbols of one binary -- a dry run of the plugin's Demangle All Symbols. Names valid in two schemes "
-            "are resolved with the scheme the binary's unambiguous names vote for, and Delphi routines of classes "
-            "other names prove get a hidden Self. Returns the votes and effective preferences, counts per scheme, "
-            "the proven class names, and a page of per-symbol results (address, full text, qualified name, "
-            "signature)."
+            "Demangle every legacy-mangled name (Borland C++, Delphi, Metrowerks CodeWarrior) among the symbols "
+            "of one binary -- a dry run of the plugin's Demangle All Symbols. Watcom C++ and GNU g++ 2.x names "
+            "are not supported (the plugin removed those schemes). Borland-mangled names, which read both as C++ "
+            "signatures and as Delphi paths, are written the way the binary's names vote, and Delphi routines of "
+            "classes other names prove get a hidden Self. Returns the vote and effective preference, counts per "
+            "scheme, the proven class names, and a page of per-symbol results (address, full text, qualified "
+            "name, signature)."
         ),
         requirement=BN_ANALYSIS,
         bn_sources=["bn_functions", "list_exports", "list_imports", "bn_binary_info"],

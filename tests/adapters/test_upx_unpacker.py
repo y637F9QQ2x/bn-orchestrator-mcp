@@ -701,21 +701,29 @@ def test_incomplete_results_are_reported_with_caps(plugin_registry, tmp_path, mo
 
 
 # ---------------------------------------------------------------------------
-# real UPX output from the plugin's own corpus (when the checkout carries it)
+# real UPX output from the plugin's corpus (opt-in, as in the plugin: UPX_UNPACKER_CORPUS)
 # ---------------------------------------------------------------------------
 
+#: The directory holding the packed corpus files (``<name>.xz``).  The plugin's checkout carries only their
+#: manifest: the packed files contain UPX's own loader code (GPL-2.0-or-later with the UPX exception), so they
+#: are not distributed, and the plugin's own corpus tests read them from this variable too.
+CORPUS_ENV = "UPX_UNPACKER_CORPUS"
+
+
 def _corpus():
+    """(directory of the packed samples or None, the manifest's samples)."""
     manager = plugins.PluginManager(PLUGIN_ROOTS)
     package_dir = manager.package_dir("upx-unpacker")
     if package_dir is None:
         return None, []
-    corpus = os.path.join(os.path.dirname(str(package_dir)), "tests", "corpus")
+    manifest = os.path.join(os.path.dirname(str(package_dir)), "tests", "corpus", "manifest.json")
     try:
-        with open(os.path.join(corpus, "manifest.json"), encoding="utf-8") as handle:
+        with open(manifest, encoding="utf-8") as handle:
             samples = json.load(handle)["samples"]
     except (OSError, ValueError, KeyError):
         return None, []
-    return corpus, samples
+    directory = os.environ.get(CORPUS_ENV, "")
+    return (directory if directory and os.path.isdir(directory) else None), samples
 
 
 CORPUS_SAMPLES = ("amd64_exec__5.3.1__nrv2d", "i386_exec__5.3.1__lclp", "w32_dll.dll__3.96__def")
@@ -727,9 +735,12 @@ def test_real_upx_corpus_sample(plugin_registry, tmp_path, sample):
     corpus, samples = _corpus()
     entry = next((item for item in samples if item["name"] == sample), None)
     if entry is None:
-        pytest.skip("the upx-unpacker checkout carries no corpus sample " + sample)
+        pytest.skip("the upx-unpacker checkout lists no corpus sample " + sample)
+    if corpus is None:
+        pytest.skip(f"the packed UPX corpus is not distributed; set {CORPUS_ENV} to a directory holding it")
     with lzma.open(os.path.join(corpus, entry["file"])) as handle:
         packed = handle.read()
+    assert hashlib.sha256(packed).hexdigest() == entry["packed_sha256"], f"{entry['file']} is not the recorded sample"
     path = write(tmp_path, sample, packed)
     identified = registry.dispatch(IDENTIFY, {"path": path})["data"]
     assert identified["packed"] is True and identified["confidence"] == 100

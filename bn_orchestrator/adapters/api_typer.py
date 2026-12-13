@@ -12,7 +12,8 @@ Core API used (``api_typer/core``): ``models`` (``Value``, ``Dest``, ``StackArg`
 ``PointerCopy``, ``FunctionFacts``), ``reader.MemoryImage``, ``resolver.ResolutionEngine`` /
 ``EngineLimits``, ``struct_builder.detect_pointer_table``, ``report.format_comment`` /
 ``wrapper_comment``, ``specs.parse_extra_resolvers`` / ``lookup_spec`` / ``BUILTIN_SPECS``,
-``ordinals.parse_ordinal_file`` / ``lookup_ordinal`` / ``ordinal_placeholder`` / ``KNOWN_ORDINALS``,
+``ordinals.parse_ordinal_file`` / ``lookup_ordinal`` / ``ordinal_placeholder`` (the plugin bundles no ordinal
+tables since 1.0.1: names come only from tables the caller supplies),
 ``hashes.parse_hash_spec`` / ``compute_hash`` / ``module_hash`` / ``HashIndex`` / ``ALGORITHMS`` and
 ``normalizer`` (``undecorate``, ``canonical_api_name``, ``normalize_api_name``, ``split_qualified_name``,
 ``canonical_module``, ``is_plausible_api_name``, ``is_plausible_module_name``).  Core errors derive from
@@ -388,8 +389,8 @@ _DEFINITIONS_SCHEMA = {
 _ORDINAL_TABLES_SCHEMA = {
     "type": "array",
     "maxItems": MAX_ORDINAL_MODULES,
-    "description": "Ordinal -> name tables (from type-library metadata or a user file); they take precedence "
-                   "over the plugin's built-in tables.",
+    "description": "Ordinal -> name tables (from type-library metadata or a user file). The plugin bundles no "
+                   "ordinal tables, so these are the only source of ordinal names.",
     "items": object_schema(
         {
             "module": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Module name (mfc42.dll)."},
@@ -1197,14 +1198,13 @@ def _resolve_hashes(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
 
 ORDINALS_DATA_SCHEMA = {
     "type": "object",
-    "required": ["results", "builtin_modules"],
+    "required": ["results"],
     "properties": {
         "results": _bounded({
             "type": "object",
             "required": ["module", "canonical_module", "ordinal", "name", "source", "placeholder"],
-            "properties": {"source": {"enum": ["supplied", "builtin", None]}},
+            "properties": {"source": {"enum": ["supplied", None]}},
         }, MAX_ORDINAL_QUERIES),
-        "builtin_modules": _bounded({"type": "string"}, 64),
     },
 }
 
@@ -1217,19 +1217,19 @@ def _resolve_ordinals(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     for item in args["items"]:
         module, number = item["module"], item["ordinal"]
         canonical = normalizer.canonical_module(module)
-        supplied = tables.get(canonical, {}).get(number)
-        name = supplied or ordinals.lookup_ordinal(module, number)
+        name = ordinals.lookup_ordinal(module, number, tables)
         results.append({
             "module": module,
             "canonical_module": canonical or None,
             "ordinal": number,
             "name": name,
-            "source": "supplied" if supplied else ("builtin" if name else None),
+            "source": "supplied" if name else None,
             "placeholder": ordinals.ordinal_placeholder(module, number),
         })
     if any(row["name"] is None for row in results):
-        ctx.warn("some ordinals have no known name; their placeholder is the identifier the plugin would use")
-    return {"results": results, "builtin_modules": sorted(ordinals.KNOWN_ORDINALS)}
+        ctx.warn("some ordinals have no known name (the plugin bundles no ordinal tables; pass ordinal_tables); "
+                 "their placeholder is the identifier the plugin would use")
+    return {"results": results}
 
 
 # =========================================================================================================
@@ -1410,9 +1410,10 @@ TOOLS = [
         name="api-typer.resolve_ordinals",
         title="Resolve export ordinals to names",
         description=(
-            "Map (module, ordinal) pairs to export names with the plugin's ordinal tables (ws2_32, wsock32, "
-            "oleaut32, shell32, shlwapi, comctl32) and optional tables supplied by the caller. Returns the name "
-            "and its source per pair, and the placeholder identifier the plugin uses when no name is known."
+            "Map (module, ordinal) pairs to export names with ordinal tables supplied by the caller "
+            "(ordinal_tables, for example from type-library metadata or a user ordinal file); the plugin bundles "
+            "no ordinal tables. Returns the name and its source per pair, and the placeholder identifier the "
+            "plugin uses when no name is known."
         ),
         requirement=NONE,
         input_schema=object_schema(

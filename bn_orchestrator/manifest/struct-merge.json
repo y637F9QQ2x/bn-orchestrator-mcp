@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "struct-merge",
   "package": "struct_merge",
-  "source": {"repo": "y637F9QQ2x/struct-merge", "ref": "1.0.0"},
+  "source": {"repo": "y637F9QQ2x/struct-merge", "ref": "1.0.1"},
   "tools": [
     {"name": "struct-merge.find_duplicates", "requirement": "bn_analysis", "bn_sources": ["get_type_info", "list_local_types", "search_types", "get_user_defined_type"]},
     {"name": "struct-merge.diff", "requirement": "bn_analysis", "bn_sources": ["get_type_info", "list_local_types", "search_types", "get_user_defined_type"]},

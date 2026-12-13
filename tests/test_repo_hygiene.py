@@ -58,6 +58,47 @@ def test_pyproject_metadata():
     assert 'license = "MIT"' in text
 
 
+def test_versions_agree():
+    import bn_orchestrator
+
+    version = bn_orchestrator.__version__
+    pyproject = read_bytes(os.path.join(REPO_ROOT, "pyproject.toml")).decode("utf-8")
+    assert re.search(rf'^version = "{re.escape(version)}"$', pyproject, re.MULTILINE)
+    readme = read_bytes(os.path.join(REPO_ROOT, "README.md")).decode("utf-8")
+    assert re.findall(r"\*\*Status:\*\* (\d+\.\d+\.\d+)\.", readme) == [version]
+    for wheel_version in re.findall(r"bn_orchestrator_mcp-([^-\s]+)-", readme):
+        assert wheel_version == version
+
+
+#: A personal or machine path (a Windows workspace or home directory, a Unix or macOS home directory).
+MACHINE_PATH = re.compile(r"(?i)C:(\\|/)+(Tools|Users)\b|/home/[a-z]|/Users/[A-Za-z]")
+
+
+def shipped_text_files():
+    """README.md, pyproject.toml, docs/ and the package (tests/ holds synthetic fixture paths, which are data)."""
+    shipped_dirs = tuple(os.path.join(REPO_ROOT, name) + os.sep for name in ("bn_orchestrator", "docs"))
+    top_level = {os.path.join(REPO_ROOT, name) for name in ("README.md", "pyproject.toml")}
+    for path in repo_files():
+        if path in top_level or path.startswith(shipped_dirs):
+            yield path
+
+
+def test_no_machine_paths_in_shipped_text():
+    files = list(shipped_text_files())
+    assert os.path.join(REPO_ROOT, "README.md") in files and os.path.join(REPO_ROOT, "pyproject.toml") in files
+    for path in files:
+        match = MACHINE_PATH.search(read_bytes(path).decode("utf-8"))
+        assert match is None, f"{path} contains a machine path: {match.group(0)!r}"
+
+
+def test_the_machine_path_check_catches_paths():
+    for text in (r"C:\Tools\bn-extensions", "C:/Users/me", r'"C:\\Users\\me"', "/home/me/venv", "/Users/me/x"):
+        assert MACHINE_PATH.search(text), text
+    for text in (r'"C:\\path\\to\\bn-extensions"', r"$HOME\bn-extensions", "/path/to/venv/bin/python", "~/samples",
+                 r"%LOCALAPPDATA%\Programs\Python"):
+        assert MACHINE_PATH.search(text) is None, text
+
+
 def test_readme_names_the_author():
     assert AUTHOR in read_bytes(os.path.join(REPO_ROOT, "README.md")).decode("utf-8")
 
@@ -88,11 +129,15 @@ def _imports_and_calls(path):
             imported.add(node.module.split(".")[0])
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             called.add(node.func.id)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and isinstance(node.func.value, ast.Name)):
+            called.add(f"{node.func.value.id}.{node.func.attr}")
     return imported, called
 
 
 @pytest.mark.parametrize("module", ["binaryninja", "binaryninjaui", "subprocess", "socket", "urllib", "http",
-                                    "requests", "ctypes", "multiprocessing", "pickle", "marshal"])
+                                    "requests", "ctypes", "multiprocessing", "pickle", "marshal", "ssl", "ftplib",
+                                    "smtplib", "shelve", "webbrowser", "asyncio"])
 def test_package_never_imports_unsafe_modules(module):
     package = os.path.join(REPO_ROOT, "bn_orchestrator")
     for path in repo_files((".py",)):
@@ -100,6 +145,30 @@ def test_package_never_imports_unsafe_modules(module):
             continue
         imported, _ = _imports_and_calls(path)
         assert module not in imported, f"{path} imports {module}"
+
+
+UNSAFE_OS_CALLS = {"os.system", "os.popen", "os.startfile", "os.fork", "os.remove", "os.unlink"}
+
+
+def unsafe_os_calls(called):
+    return sorted(name for name in called
+                  if name in UNSAFE_OS_CALLS or name.startswith(("os.spawn", "os.exec")))
+
+
+def test_package_never_calls_unsafe_os_functions():
+    package = os.path.join(REPO_ROOT, "bn_orchestrator")
+    for path in repo_files((".py",)):
+        if path.startswith(package):
+            _, called = _imports_and_calls(path)
+            assert unsafe_os_calls(called) == [], path
+
+
+def test_the_os_call_check_catches_violations(tmp_path):
+    module = tmp_path / "bad.py"
+    module.write_text("import os\nos.system('x')\nos.spawnv(0, 'a', [])\nos.execv('a', [])\nos.path.join('a')\n",
+                      encoding="utf-8")
+    _, called = _imports_and_calls(str(module))
+    assert unsafe_os_calls(called) == ["os.execv", "os.spawnv", "os.system"]
 
 
 def test_package_never_evaluates_code():

@@ -33,7 +33,7 @@ from __future__ import annotations
 import bisect
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from ..errors import AnalysisError, InputError, LimitExceededError, UnsupportedBinaryError
 from .base import (
@@ -76,6 +76,9 @@ MAX_NAME_CHARS = 1024
 MAX_HANDLER_ROUTINES = 512
 MAX_X86_TABLES = 1024
 MAX_THUNK_MATCHES = 4096
+#: Bytes one regex or ``bytes.find`` call covers in the adapter's own scans of code ranges (up to 256 MiB): a
+#: single call over a whole range holds the GIL throughout and cannot be cancelled.
+SCAN_WINDOW = 1 << 20
 MAX_LINES = 4000
 MAX_DETAIL_REGIONS = 4096
 MAX_CHAIN = 32  # unwind_x64.MAX_CHAIN_DEPTH
@@ -98,7 +101,9 @@ _MACHINES_ELF = {3: "x86", 62: "x86_64", 40: "arm", 183: "aarch64"}
 _REGISTERS = ("eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi")
 _X64_CALLS = re.compile(rb"(?=(\xe8|\xe9)(.{4})|\xff(\x15|\x25)(.{4})|\x48\xff\x25(.{4}))", re.DOTALL)
 _PUSH_CALL = re.compile(rb"(?=\x68.{4}\xe8(.{4}))", re.DOTALL)
+_PUSH_CALL_REACH = 10  # bytes one _PUSH_CALL match reads (push imm32; call rel32)
 _CALL_REL32 = re.compile(rb"(?=\xe8(.{4}))", re.DOTALL)
+_CALL_REL32_REACH = 5  # bytes one _CALL_REL32 match reads (call rel32)
 _HOW = {"name": "name", "callee": "callee", "structure": "structure"}
 
 
@@ -244,8 +249,10 @@ class _PeImage:
         header_bytes = min(size_of_headers or len(data), len(data))
         image[:header_bytes] = data[:header_bytes]
         cut = []
+        source = memoryview(data)  # zero-copy slices: up to MAX_SECTIONS sections may name the same raw bytes
         for va, raw_offset, length, label in copies:
-            chunk = data[raw_offset : raw_offset + length] if length else b""
+            ctx.check()
+            chunk = source[raw_offset : raw_offset + length] if length else b""
             if len(chunk) < length:
                 cut.append(label or "(unnamed)")
             image[va : va + len(chunk)] = chunk
@@ -260,13 +267,21 @@ class _PeImage:
         self.arch = _MACHINES_PE.get(headers.machine)
         self.machine = self.arch or f"pe machine {headers.machine:#x}"
         self.address_size = 8 if headers.pe32_plus else 4
-        code = sorted((s.va, s.va + s.extent) for s in self.sections if s.executable and s.extent)
+        # Executable ranges as a disjoint union: strictly overlapping sections merge (adjacent ones stay apart, so
+        # no scan spans a real section boundary), so overlapping headers cannot multiply the code that is scanned
+        # and is_code's bisect sees disjoint ranges.
+        code: List[Tuple[int, int]] = []
+        for lo, hi in sorted((s.va, s.va + s.extent) for s in self.sections if s.executable and s.extent):
+            if code and lo < code[-1][1]:
+                code[-1] = (code[-1][0], max(code[-1][1], hi))
+            else:
+                code.append((lo, hi))
         self._code_starts = [lo for lo, _ in code]
         self._code = code
         self._names: Optional[Dict[int, str]] = None
         self.import_slots: Dict[int, str] = {}
         self.name_problems: List[str] = []
-        self._windows: Dict[int, Tuple[int, bytes]] = {}
+        self._windows: Dict[int, Tuple[int, memoryview]] = {}
 
     # -- memory -------------------------------------------------------------
 
@@ -282,13 +297,18 @@ class _PeImage:
     def section_at(self, rva: int) -> Optional[_Section]:
         return next((s for s in self.sections if s.va <= rva < s.va + s.extent), None)
 
-    def window(self, addr: int) -> Tuple[int, bytes]:
-        """``(start, data)`` of the section holding ``addr`` (or a bounded window), as ``_SectionCache.window``."""
+    def window(self, addr: int) -> Tuple[int, Any]:
+        """``(start, data)`` of the section holding ``addr`` (or a bounded window), as ``_SectionCache.window``.
+
+        A section's window is a zero-copy view of the mapped image (the image is never resized), so staggered
+        sections cannot make the cache hold one copy of the image each.
+        """
         section = self.section_at(addr - self.base)
         if section is None:
             return addr, self.read(addr, LSDA_WINDOW)
         if section.va not in self._windows:
-            self._windows[section.va] = (self.base + section.va, bytes(self.image[section.va : section.va + section.extent]))
+            self._windows[section.va] = (self.base + section.va,
+                                         memoryview(self.image)[section.va : section.va + section.extent])
         return self._windows[section.va]
 
     def is_code(self, addr: int) -> bool:
@@ -412,7 +432,7 @@ class _ElfImage:
         self.machine = self.arch or f"elf machine {self.header.machine}"
         self.loads = sorted((h for h in self.header.program_headers if h.type == _PT_LOAD), key=lambda h: h.vaddr)
         self.base = self.loads[0].vaddr if self.loads else 0
-        self._windows: Dict[int, Tuple[int, bytes]] = {}
+        self._windows: Dict[int, Tuple[int, memoryview]] = {}
         self.text_base: Optional[int] = None
         self._data_base: Any = False
 
@@ -433,12 +453,16 @@ class _ElfImage:
             out += bytes(max(0, min(length - take, segment.memsz - delta - take, LSDA_WINDOW)))
         return bytes(out)
 
-    def window(self, addr: int) -> Tuple[int, bytes]:
+    def window(self, addr: int) -> Tuple[int, Any]:
+        """``(start, data)`` of the PT_LOAD segment holding ``addr``: a zero-copy view of its file bytes (the same
+        bytes ``read`` returns for it, which adds no zero tail when it reads at most ``p_filesz``)."""
         segment = self.load_at(addr)
         if segment is None:
             return addr, self.read(addr, LSDA_WINDOW)
         if segment.vaddr not in self._windows:
-            self._windows[segment.vaddr] = (segment.vaddr, self.read(segment.vaddr, min(segment.filesz, MAX_IMAGE_BYTES)))
+            start = segment.offset
+            self._windows[segment.vaddr] = (segment.vaddr,
+                                            memoryview(self.data)[start : start + min(segment.filesz, MAX_IMAGE_BYTES)])
         return self._windows[segment.vaddr]
 
     def name_at(self, addr: int) -> Optional[str]:
@@ -947,11 +971,47 @@ def _collect_pe_pdata(core: _Core, image: _PeImage, ctx: CallContext, result: _R
 # ---------------------------------------------------------------------------
 
 
-def _prolog_helpers(core: _Core, image: _PeImage, codes: List[Tuple[int, bytes]], targets: Dict[int, str]) -> set:
+def _lookahead_matches(pattern: Any, code: bytes, reach: int, ctx: Any) -> Iterator[Any]:
+    """``pattern.finditer(code)`` for a zero-width lookahead ``pattern`` that reads at most ``reach`` bytes, run
+    in :data:`SCAN_WINDOW` windows that overlap by ``reach - 1`` bytes, with a deadline check between windows.
+
+    Every start position belongs to exactly one window and is searched with all the bytes a match there can
+    read, so the matches are exactly those of one whole-buffer search, in order.
+    """
+    size = len(code)
+    position = 0
+    while position < size:
+        ctx.check()
+        window = min(position + SCAN_WINDOW, size)
+        for match in pattern.finditer(code, position, min(size, window + reach - 1)):
+            if match.start() >= window:
+                break
+            yield match
+        position = window
+
+
+def _find_all(code: bytes, needle: bytes, ctx: Any) -> Iterator[int]:
+    """Every start of ``needle`` in ``code`` (overlapping ones included), as repeated ``code.find`` calls over
+    :data:`SCAN_WINDOW` windows that overlap by ``len(needle) - 1`` bytes, with a deadline check between them."""
+    size, width = len(code), len(needle)
+    position = 0
+    while position < size:
+        ctx.check()
+        window = min(position + SCAN_WINDOW, size)
+        end = min(size, window + width - 1)
+        hit = code.find(needle, position, end)
+        while hit >= 0:
+            yield hit
+            hit = code.find(needle, hit + 1, end)
+        position = window
+
+
+def _prolog_helpers(core: _Core, image: _PeImage, codes: List[Tuple[int, bytes]], targets: Dict[int, str],
+                    ctx: Any) -> set:
     """Unnamed ``__SEH_prolog4``-style helpers (and the handlers they push), found by their code."""
     callees: Dict[int, int] = {}
     for start, code in codes:
-        for match in _PUSH_CALL.finditer(code):
+        for match in _lookahead_matches(_PUSH_CALL, code, _PUSH_CALL_REACH, ctx):
             target = (start + match.start() + 10 + int.from_bytes(match.group(1), "little", signed=True)) & 0xFFFFFFFF
             callees[target] = callees.get(target, 0) + 1
     found: set = set()
@@ -964,7 +1024,8 @@ def _prolog_helpers(core: _Core, image: _PeImage, codes: List[Tuple[int, bytes]]
     return found
 
 
-def _eh4_common_stubs(core: _Core, image: _PeImage, codes: List[Tuple[int, bytes]], rvas: List[int]) -> List[int]:
+def _eh4_common_stubs(core: _Core, image: _PeImage, codes: List[Tuple[int, bytes]], rvas: List[int],
+                      ctx: Any) -> List[int]:
     """The local ``_except_handler4`` stubs that call ``_except_handler4_common`` (``bn_adapter._x86_targets``).
 
     A dynamic-CRT image registers its own small stub, which calls the CRT's
@@ -988,15 +1049,15 @@ def _eh4_common_stubs(core: _Core, image: _PeImage, codes: List[Tuple[int, bytes
         for opcode, out in ((b"\xff\x15", "call"), (b"\xff\x25", "thunk")):  # call [slot] / jmp [slot]
             pattern = opcode + address.to_bytes(4, "little")
             for start, code in codes:
-                position = code.find(pattern)
-                while position >= 0 and len(refs) + len(callees) < MAX_THUNK_MATCHES:
+                for position in _find_all(code, pattern, ctx):
+                    if len(refs) + len(callees) >= MAX_THUNK_MATCHES:
+                        break
                     if out == "call":
                         refs.append(start + position)
                     else:
                         callees.add((start + position) & 0xFFFFFFFF)
-                    position = code.find(pattern, position + 1)
     for start, code in codes if callees else ():
-        for match in _CALL_REL32.finditer(code):
+        for match in _lookahead_matches(_CALL_REL32, code, _CALL_REL32_REACH, ctx):
             if len(refs) >= MAX_THUNK_MATCHES:
                 break
             target = (start + match.start() + 5 + int.from_bytes(match.group(1), "little", signed=True)) & 0xFFFFFFFF
@@ -1042,7 +1103,7 @@ def _collect_pe_x86(core: _Core, image: _PeImage, ctx: CallContext, result: _Rec
         elif kind == "eh4_common":
             common.append(rva)
     codes = image.code_ranges()
-    for stub in _eh4_common_stubs(core, image, codes, common):
+    for stub in _eh4_common_stubs(core, image, codes, common, ctx):
         targets.setdefault(stub, "eh4")
     for rva, text in sorted(image.import_slots.items()):
         kind = recover.classify_x86_handler_name(text)
@@ -1050,12 +1111,12 @@ def _collect_pe_x86(core: _Core, image: _PeImage, ctx: CallContext, result: _Rec
             continue
         pattern = b"\xff\x25" + ((base + rva) & 0xFFFFFFFF).to_bytes(4, "little")  # jmp [slot]: an import thunk
         for start, code in codes:
-            position = code.find(pattern)
             matches = 0
-            while position >= 0 and matches < MAX_THUNK_MATCHES:
+            for position in _find_all(code, pattern, ctx):
+                if matches >= MAX_THUNK_MATCHES:
+                    break
                 targets.setdefault(start + position, kind)
                 matches += 1
-                position = code.find(pattern, position + 1)
     result.bump("x86_handler_routines", len(targets))
     candidates: set = set()
     try:
@@ -1066,7 +1127,7 @@ def _collect_pe_x86(core: _Core, image: _PeImage, ctx: CallContext, result: _Rec
     if handlers:
         result.bump("x86_safeseh_handlers", len(handlers))
         candidates = {base + rva for rva in handlers} - set(targets)
-    candidates |= _prolog_helpers(core, image, codes, targets)
+    candidates |= _prolog_helpers(core, image, codes, targets, ctx)
     magics = (core.cxx_eh.EH_MAGIC_NUMBER1, core.cxx_eh.EH_MAGIC_NUMBER2, core.cxx_eh.EH_MAGIC_NUMBER3)
 
     def funcinfo_at(address: int) -> bool:

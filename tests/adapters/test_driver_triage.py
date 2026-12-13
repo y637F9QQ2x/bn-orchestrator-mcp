@@ -243,7 +243,7 @@ def test_tool_specs_are_valid():
 
 def test_manifest_fragment_matches_the_tools():
     fragment = next(item for item in load_fragments() if item["plugin_id"] == "driver-triage")
-    assert fragment["package"] == "driver_triage" and fragment["source"]["ref"] == "1.0.0"
+    assert fragment["package"] == "driver_triage" and fragment["source"]["ref"] == "1.0.1"
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in dt.TOOLS}
     path = os.path.join(os.path.dirname(dt.__file__), "..", "manifest", "driver-triage.json")
@@ -763,6 +763,23 @@ def test_overlapping_sections_are_looked_up(reg, tmp_path):
     assert pe_image._section_at(0x9000) is None and pe_image.read_rva(-1, 4) == b""
     assert pe_image.read_rva(0x2800, 4) == b""  # inside .text's span but beyond its file bytes
     assert pe_image.read_rva(0x9000, 4) == b"" and pe_image.c_string(0) is None
+
+
+def test_section_bytes_are_views_of_the_file_not_copies(reg):
+    """Sections that all point at one large raw range must not multiply the file in memory (up to 2048 sections):
+    each section's bytes are a view of the file, and only the bounded reads become bytes."""
+    plugins.configure(PLUGIN_ROOTS)
+    if plugins.PluginManager(PLUGIN_ROOTS).package_dir(dt.PLUGIN_ID) is None:
+        pytest.skip("plugin checkout not found: driver-triage")
+    pe = plugins.import_core(dt.PLUGIN_ID, dt.PACKAGE, "pe")
+    raw = build_driver()
+    pe_image = dt._PeImage(raw, pe.parse_pe_header(raw), "views.sys")
+    assert pe_image.sections and all(isinstance(section.data, memoryview) and section.data.obj is raw
+                                     for section in pe_image.sections)
+    rdata = next(section for section in pe_image.sections if section.name == ".rdata")
+    assert bytes(rdata.data) == raw[rdata.raw_offset:rdata.raw_offset + len(rdata.data)]
+    read = pe_image.read_rva(0x2400, 24)
+    assert type(read) is bytes and read == "KmdfLibrary\0".encode("utf-16-le")
 
 
 def test_import_loops_check_the_deadline(reg, tmp_path, monkeypatch):

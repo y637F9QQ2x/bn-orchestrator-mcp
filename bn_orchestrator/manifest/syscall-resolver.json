@@ -4,9 +4,9 @@
   "package": "syscall_resolver",
   "source": {
     "repo": "y637F9QQ2x/syscall-resolver",
-    "ref": "1.0.0"
+    "ref": "1.0.1"
   },
-  "note": "Windows Syscall Resolver. scan (raw_bytes): path to a PE file or raw code blob (arch required for raw), optional base/mapped/executable_only/build/min_confidence/ssn_table_path; finds direct, indirect, hooked, run-time-SSN and Hell's Gate stubs in the executable sections and names their SSNs. scan_regions (bn_analysis): analysis {arch, regions [{address, data_hex}]} read from a Binary Ninja view with bn_bytes_at; same scan as the plugin's scan-function command, nothing is lifted. parse_ssn_table (raw_bytes): path to ntdll.dll/win32u.dll; returns its SSN table. resolve_syscalls (none): ssns and/or names against the bundled SSN database. list_builds (none): the builds of the bundled SSN database.",
+  "note": "Windows Syscall Resolver. scan (raw_bytes): path to a PE file or raw code blob (arch required for raw), optional base/mapped/executable_only/build/min_confidence/ssn_table_path; finds direct, indirect, hooked, run-time-SSN and Hell's Gate stubs in the executable sections and names their SSNs from the ssn_table_path table (the target's ntdll.dll/win32u.dll or an SSN database file; the plugin bundles no SSN table since 1.0.1, so without it SSNs stay unnamed). scan_regions (bn_analysis): analysis {arch, regions [{address, data_hex}]} read from a Binary Ninja view with bn_bytes_at; same scan as the plugin's scan-function command (optional ssn_table_path), nothing is lifted. parse_ssn_table (raw_bytes): path to ntdll.dll/win32u.dll; returns its SSN table. resolve_syscalls (raw_bytes): path to an SSN table file (ntdll.dll/win32u.dll or an SSN database file), ssns and/or names, optional numbering/build. list_builds (raw_bytes): path to an SSN table file; its builds.",
   "tools": [
     {
       "name": "syscall-resolver.scan",
@@ -31,12 +31,12 @@
     },
     {
       "name": "syscall-resolver.resolve_syscalls",
-      "requirement": "none",
+      "requirement": "raw_bytes",
       "bn_sources": []
     },
     {
       "name": "syscall-resolver.list_builds",
-      "requirement": "none",
+      "requirement": "raw_bytes",
       "bn_sources": []
     }
   ]

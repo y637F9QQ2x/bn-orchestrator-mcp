@@ -4,16 +4,11 @@
   "package": "pe_triage",
   "source": {
     "repo": "y637F9QQ2x/pe-triage",
-    "ref": "1.0.0"
+    "ref": "1.1.1"
   },
   "tools": [
     {
       "name": "pe-triage.scan",
-      "requirement": "raw_bytes",
-      "bn_sources": []
-    },
-    {
-      "name": "pe-triage.identify_packer",
       "requirement": "raw_bytes",
       "bn_sources": []
     },
@@ -38,5 +33,5 @@
       "bn_sources": []
     }
   ],
-  "note": "PE Anomaly Triage parses the PE file itself (the plugin reads the bytes behind the view), so every tool is raw_bytes and reads `path`; no tool needs Binary Ninja analysis. scan: report.triage (whole report, anomalies paged; inputs path, optional signature_path, entropy_threshold, now, offset/limit). identify_packer: signatures.detect_packer_compiler plus UPX/Go/MPRESS/PECompact/.NET verdicts (path, optional signature_path). list_imports: imports and delay imports with imphash (path, optional dll filter, offset/limit). list_exports: export directory (path, offset/limit). list_resources: resource tree, version information, manifest level (path, offset/limit). parse_rich_header: Rich header records with product names and Visual Studio releases (path; PE or DOS MZ files)."
+  "note": "PE Anomaly Triage parses the PE file itself (the plugin reads the bytes behind the view), so every tool is raw_bytes and reads `path`; no tool needs Binary Ninja analysis. scan: report.triage (whole report, anomalies paged; inputs path, optional signature_path, entropy_threshold, now, offset/limit); its detections include no built-in packer byte signatures: UPX is recognised only by its section names and UPX! magic, other packers only through signature_path. list_imports: imports and delay imports with imphash (path, optional dll filter, offset/limit). list_exports: export directory (path, offset/limit). list_resources: resource tree, version information, manifest level (path, offset/limit). parse_rich_header: Rich header records as numeric product id, build, object count and comp.id (the plugin bundles no product-name table; path; PE or DOS MZ files)."
 }

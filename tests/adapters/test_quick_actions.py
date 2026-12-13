@@ -104,7 +104,7 @@ def test_manifest_lists_exactly_the_tools():
     assert b"\r" not in raw
     document = json.loads(raw.decode("utf-8"))
     assert document["plugin_id"] == PLUGIN_ID and document["package"] == "quick_actions"
-    assert document["source"] == {"repo": "y637F9QQ2x/quick-actions", "ref": "1.0.0"}
+    assert document["source"] == {"repo": "y637F9QQ2x/quick-actions", "ref": "1.0.1"}
     listed = [(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in document["tools"]]
     assert listed == [(spec.name, spec.requirement, spec.bn_sources) for spec in quick_actions.TOOLS]
 

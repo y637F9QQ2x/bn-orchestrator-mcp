@@ -1,18 +1,20 @@
 """Adapter for the autosave plugin (Autosave): one raw_bytes tool and two tools that need no input file.
 
 Autosave backs up open Binary Ninja databases (``.bndb``, which are SQLite files) while Binary Ninja runs.
-Most of its core drives that live session -- saving, copying and pruning files -- and is not exposed here
-(``autosave.core.rotation``, ``sqlite_backup``, ``live_file`` and ``layout`` read or write the file system).
-Three parts of the core are useful without Binary Ninja and are pure computations:
+What drives that live session -- saving, copying and pruning files -- is not exposed here: since plugin
+1.0.1 it lives outside the core, in ``autosave.storage`` (``rotation``, ``sqlite_backup``, ``live_file``,
+``session``), because it reads and writes the file system.  Three parts of the core are useful without Binary
+Ninja and are pure computations:
 
 * ``autosave.verify_database`` (``raw_bytes``): parse the 100-byte SQLite header of a database or backup with
   ``sqlite_header.parse_header`` and apply the completeness checks of ``sqlite_header.inspect_database_file``
   to the loaded bytes (that function takes a path, so its two size checks are applied here to the length of
   the bytes the loader read, with the core's own messages).
 * ``autosave.compute_retention`` (``none``): which backups the plugin keeps and which it prunes, exactly as
-  ``rotation.prune_backups`` decides it -- names recognised with ``naming.split_name``,
-  ``NamingTemplate.affixes`` and ``naming.match_affixes`` as ``rotation.list_backups`` does, the policy built
-  by ``AutosaveConfig.retention_policy`` and evaluated by ``RetentionPolicy.plan`` -- for a caller-supplied
+  ``storage.rotation.prune_backups`` decides it -- names recognised with ``naming.split_name``,
+  ``NamingTemplate.affixes`` and ``naming.match_affixes`` as ``storage.rotation.list_backups`` does, the
+  policy built by ``AutosaveConfig.retention_policy`` and evaluated by ``RetentionPolicy.plan`` (with the
+  current time when the caller passes ``now``, as the plugin does) -- for a caller-supplied
   list of backup file names and sizes. Nothing is listed or deleted. The kept and deleted lists are paged
   (``offset``/``limit``, ``data.pages``) and at most ``MAX_IGNORED_SHOWN`` unrelated names are echoed back.
 * ``autosave.lint_settings`` (``none``): validate ``autosave.*`` settings with ``config.coerce_config``, the
@@ -250,8 +252,9 @@ RETENTION_DATA_SCHEMA = {
         "naming": {"type": "string"},
         "policy": {
             "type": "object",
-            "required": ["max_backups", "keep_hourly", "keep_daily", "max_total_bytes", "day_offset"],
-            "properties": {"max_total_bytes": NULLABLE_COUNT, "day_offset": {"type": "integer"}},
+            "required": ["max_backups", "keep_hourly", "keep_daily", "max_total_bytes", "day_offset", "now"],
+            "properties": {"max_total_bytes": NULLABLE_COUNT, "day_offset": {"type": "integer"},
+                           "now": NULLABLE_COUNT},
         },
         "history": {"type": "string"},
         "matched": {
@@ -336,7 +339,7 @@ def _compute_retention(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     stem, ext = _split_database_name(naming, database_name)
     prefix, suffix = template.affixes(stem, ext)
 
-    # rotation.list_backups, for names instead of a folder listing.
+    # storage.rotation.list_backups, for names instead of a folder listing.
     found = []
     millis_of: Dict[str, int] = {}
     ignored: List[str] = []
@@ -363,7 +366,8 @@ def _compute_retention(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         )
     if args["protect_newest"] and found:
         protect.add(found[-1].path)  # the plugin protects the backup it has just written
-    plan = policy.plan(found, sorted(protect & set(millis_of)))
+    now = args.get("now")  # the plugin passes the current time; None measures the tiers from the newest backup
+    plan = policy.plan(found, sorted(protect & set(millis_of)), now=now)
 
     def describe(backup: Any) -> Dict[str, Any]:
         millis = millis_of[backup.path]
@@ -412,6 +416,7 @@ def _compute_retention(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
             "keep_daily": policy.keep_daily,
             "max_total_bytes": policy.max_total_bytes,
             "day_offset": policy.day_offset,
+            "now": now,
         },
         "history": config.history_description,
         "matched": {
@@ -603,6 +608,11 @@ TOOLS = [
                 "protect_newest": {"type": "boolean", "default": True,
                                    "description": "Protect the newest backup, as the plugin does with the backup it "
                                    "has just written (default true)."},
+                "now": {"type": "integer", "minimum": 0, "maximum": MAX_UNIX_SECONDS,
+                        "description": "Current time (Unix seconds), as the plugin passes it when it prunes: a "
+                        "backup named more than an hour after it does not move the hourly and daily tiers into "
+                        "the future. Without it the tiers are measured back from the newest backup however far "
+                        "ahead it is named."},
                 "offset": {"type": "integer", "minimum": 0, "maximum": MAX_BACKUPS, "default": 0,
                            "description": "Index of the first kept and of the first deleted backup to return "
                            "(paging both lists; default 0). Totals always cover every backup."},

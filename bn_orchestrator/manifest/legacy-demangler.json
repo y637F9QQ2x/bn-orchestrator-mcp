@@ -4,7 +4,7 @@
   "package": "legacy_demangler",
   "source": {
     "repo": "y637F9QQ2x/legacy-demangler",
-    "ref": "1.0.0"
+    "ref": "1.0.1"
   },
   "tools": [
     {
@@ -23,5 +23,5 @@
       ]
     }
   ],
-  "note": "Legacy Demangler (Borland C++, Delphi, Watcom, CodeWarrior, GNU v2). The core demangles symbol names and never reads a file, so no tool is raw_bytes. demangle (none): input one mangled name plus optional platform and scheme options; output every interpretation and the context-free choice (core.plan.candidates_for, core.detector.choose). demangle_symbols (bn_analysis): input analysis.symbols = [{name: raw mangled name, address?}] and analysis.platform from Binary Ninja; output the binary-wide votes, preferences, proven classes and a page of per-symbol results (core.plan.resolve), a dry run of Demangle All Symbols."
+  "note": "Legacy Demangler (Borland C++, Delphi, CodeWarrior; the plugin removed its Watcom C++ and GNU g++ 2.x schemes in 1.0.1). The core demangles symbol names and never reads a file, so no tool is raw_bytes. demangle (none): input one mangled name plus optional platform and the options schemes, borland_style, leading_underscore, mw_extensions; output every interpretation and the context-free choice (core.plan.candidates_for, core.detector.choose). demangle_symbols (bn_analysis): input analysis.symbols = [{name: raw mangled name, address?}] and analysis.platform from Binary Ninja; output the binary-wide votes, preferences, proven classes and a page of per-symbol results (core.plan.resolve), a dry run of Demangle All Symbols."
 }

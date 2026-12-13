@@ -2,13 +2,17 @@
 
 The plugin finds Windows system-call stubs in machine code (direct, indirect,
 hooked, run-time-SSN and Hell's Gate-style resolvers; x64, x86 and WoW64) and
-names their system service numbers (SSNs) from per-build SSN tables.  Its core
-works on bytes, so most tools are ``raw_bytes``:
+names their system service numbers (SSNs) from per-build SSN tables.  Since
+plugin 1.0.1 no SSN table is bundled: tables are built from the target system's
+own ``ntdll.dll`` / ``win32u.dll`` or read from SSN database files the user
+wrote, so every name here comes from a file the caller passes.  The core works
+on bytes, so most tools are ``raw_bytes``:
 
 * ``syscall-resolver.scan`` reads a PE file (or a raw code blob), picks the
   regions the plugin scans inside Binary Ninja (the executable sections, at
   their virtual addresses) and runs ``scanner.scan_syscalls`` on them in the
-  same overlapping chunks, merging the findings as the plugin does.
+  same overlapping chunks, merging the findings as the plugin does; the SSNs
+  are named from the table in ``ssn_table_path``.
 * ``syscall-resolver.parse_ssn_table`` runs ``syscall_dll.analyze_syscall_dll``
   on an ``ntdll.dll`` / ``win32u.dll`` and returns its SSN table.
 * ``syscall-resolver.scan_regions`` (``bn_analysis``) scans bytes the caller
@@ -16,25 +20,23 @@ works on bytes, so most tools are ``raw_bytes``:
   for views whose bytes differ from the file on disk (unpacked, patched,
   memory dumps).  It never disassembles or lifts anything.
 * ``syscall-resolver.resolve_syscalls`` and ``syscall-resolver.list_builds``
-  (``none``) query the plugin's bundled SSN database.
+  (``raw_bytes``) query the SSN table in ``path``: a syscall DLL or an SSN
+  database file.
 """
 
 from __future__ import annotations
 
-import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..errors import (
     AnalysisError,
     InputError,
     LimitExceededError,
-    PluginUnavailableError,
     UnsupportedBinaryError,
 )
 from .base import (
     BN_ANALYSIS,
     MAX_ADDRESS,
-    NONE,
     PATH_SCHEMA,
     RAW_BYTES,
     CallContext,
@@ -72,9 +74,6 @@ MAX_BN_REGION_BYTES = 1024 * 1024
 #: multiply the work beyond this.
 SCAN_BUDGET_FACTOR = 2
 MAX_BUILD_QUERY = 128
-
-#: The core's SsnDatabase cache (ssn_table._DEFAULT_CACHE) is module-level mutable state: serialize its use.
-_CORE_LOCK = threading.Lock()
 
 HEX = {"type": "string", "pattern": "^0x[0-9a-f]+$"}
 NULLABLE_HEX = {"type": ["string", "null"], "pattern": "^0x[0-9a-f]+$"}
@@ -128,7 +127,7 @@ DATABASE = {
         "entries": {"type": "integer", "minimum": 0},
         "build_filter": {"type": ["string", "null"]},
         "selected_builds": {"type": "integer", "minimum": 0},
-        "sources": {"type": "array", "maxItems": 2},
+        "sources": {"type": "array", "maxItems": 1},
     },
 }
 
@@ -182,7 +181,7 @@ SSN_TABLE_DATA_SCHEMA = {
     "type": "object",
     "required": ["file", "syscall_table_found", "dll_name", "file_version", "build_id", "numbering", "machine",
                  "method", "decoded_stubs", "stub_kinds", "filled_from_sorted", "mismatches", "conflicts",
-                 "bundled_database", "ssns"],
+                 "ssns"],
     "properties": {
         "file": {"type": "object", "required": ["name", "format"]},
         "syscall_table_found": {"type": "boolean"},
@@ -209,20 +208,15 @@ SSN_TABLE_DATA_SCHEMA = {
             "required": ["total", "items"],
             "properties": {"total": {"type": "integer", "minimum": 0}, "items": _LIMITED_LIST},
         },
-        "bundled_database": {
-            "type": "object",
-            "required": ["has_build", "differences"],
-            "properties": {"has_build": {"type": "boolean"},
-                           "differences": {"type": ["integer", "null"], "minimum": 0}},
-        },
         "ssns": PAGE,
     },
 }
 
 RESOLVE_DATA_SCHEMA = {
     "type": "object",
-    "required": ["numbering", "database", "ssns", "names"],
+    "required": ["file", "numbering", "database", "ssns", "names"],
     "properties": {
+        "file": {"type": "object", "required": ["name", "format"]},
         "numbering": {"enum": NUMBERING_VALUES},
         "database": DATABASE,
         "ssns": {
@@ -249,8 +243,10 @@ RESOLVE_DATA_SCHEMA = {
 
 LIST_BUILDS_DATA_SCHEMA = {
     "type": "object",
-    "required": ["numbering", "total_builds", "entries", "ambiguous_ssns", "builds"],
+    "required": ["file", "source", "numbering", "total_builds", "entries", "ambiguous_ssns", "builds"],
     "properties": {
+        "file": {"type": "object", "required": ["name", "format"]},
+        "source": {"type": "object", "required": ["kind", "name", "builds", "entries", "detail"]},
         "numbering": {"enum": NUMBERING_VALUES + [None]},
         "total_builds": {"type": "integer", "minimum": 0},
         "entries": {"type": "integer", "minimum": 0},
@@ -275,15 +271,6 @@ class _Core:
         self.scanner = ctx.import_core(PLUGIN_ID, PACKAGE, "scanner")
         self.syscall_dll = ctx.import_core(PLUGIN_ID, PACKAGE, "syscall_dll")
         self.report = ctx.import_core(PLUGIN_ID, PACKAGE, "report")
-
-
-def _bundled_database(core: _Core, ctx: CallContext) -> Any:
-    """The plugin's bundled SSN database (an independent copy); a broken install is ``plugin_unavailable``."""
-    with ctx.hold(_CORE_LOCK):
-        try:
-            return core.ssn_table.load_default_database()
-        except (OSError, core.errors.ParseError) as exc:
-            raise PluginUnavailableError(PLUGIN_ID, f"its bundled SSN database cannot be read ({exc})") from None
 
 
 def _check_pe_size(core: _Core, binary: Any) -> None:
@@ -319,27 +306,10 @@ def _analyze_dll(core: _Core, binary: Any, mapped: bool) -> Tuple[Any, Any]:
     return image, table
 
 
-MAX_SKIP_WARNINGS = 8  # skipped builds named one by one in the warnings (the rest are counted)
-
-
-def _merge_database(db: Any, other: Any, origin: str, ctx: CallContext) -> None:
-    """Add every build of ``other`` to ``db`` (``other`` wins SSN conflicts), as the plugin's ``_merge_into``."""
-    skipped = 0
-    for build_id in other:
-        info = other.info(build_id)
-        try:
-            db.add_table(build_id, other[build_id], arch=info.arch, source=info.source, on_conflict="override")
-        except ValueError as exc:
-            skipped += 1
-            if skipped <= MAX_SKIP_WARNINGS:
-                ctx.warn(f"skipped build {build_id} from {origin}: {exc}")
-    if skipped > MAX_SKIP_WARNINGS:
-        ctx.warn(f"skipped {skipped - MAX_SKIP_WARNINGS} more builds from {origin}")
-
-
 def _ssn_text(core: _Core, blob: bytes) -> bytes:
-    """The JSON text of an SSN database file, decompressed exactly as ``SsnDatabase.from_gzip_bytes`` does (the
-    text is then checked before ``SsnDatabase.from_json_bytes`` parses it)."""
+    """The JSON text of an SSN database file, decompressed as ``SsnDatabase.from_gzip_bytes`` does, except that
+    at most ``MAX_GZIP_MEMBERS`` (64) gzip members are read (the text is then checked before
+    ``SsnDatabase.from_json_bytes`` parses it)."""
     if blob[:2] != b"\x1f\x8b":
         return blob
     limit = core.ssn_table.MAX_DB_BYTES
@@ -354,52 +324,50 @@ def _ssn_text(core: _Core, blob: bytes) -> bytes:
     return text
 
 
-def _extra_database(core: _Core, ctx: CallContext, path: str) -> Tuple[Any, Dict[str, Any]]:
-    """An SSN table file as the plugin's 'Load SSN Table' command reads it: a syscall DLL or an SSN database."""
-    binary = ctx.load(path)
+def _table_database(core: _Core, binary: Any, what: str) -> Tuple[Any, Dict[str, Any]]:
+    """An SSN table file as the plugin's 'Load SSN Table' command reads it: a syscall DLL or an SSN database.
+
+    ``what`` names the argument the file came from in error messages.
+    """
     if binary.format == "pe":
         _image, table = _analyze_dll(core, binary, mapped=False)
         if not table.ssns:
             raise InputError(
-                f"ssn_table_path: {binary.name} holds no system-call stubs or Zw* exports; pass ntdll.dll, "
+                f"{what}: {binary.name} holds no system-call stubs or Zw* exports; pass ntdll.dll, "
                 "win32u.dll or an SSN database file"
             )
         try:
-            extra = core.syscall_dll.tables_to_database([table], on_conflict="override")
+            db = core.syscall_dll.tables_to_database([table], on_conflict="override")
         except ValueError as exc:  # an export name or build id the SSN database format does not admit
-            raise AnalysisError(f"ssn_table_path: the SSN table of {binary.name} cannot be used: {exc}") from None
+            raise AnalysisError(f"{what}: the SSN table of {binary.name} cannot be used: {exc}") from None
         detail = (f"{table.dll_name or binary.name} {table.file_version or '(no version resource)'}: "
                   f"{len(table.ssns)} SSNs as build {table.build_id} ({table.arch} numbering, method {table.method})")
     else:
         head = binary.data[:2]
         if head != b"\x1f\x8b" and binary.data.lstrip()[:1] != b"{":
             raise UnsupportedBinaryError(
-                f"ssn_table_path: {binary.name} is neither a PE file (ntdll.dll / win32u.dll) nor an SSN database "
+                f"{what}: {binary.name} is neither a PE file (ntdll.dll / win32u.dll) nor an SSN database "
                 "(JSON, optionally gzip-compressed)"
             )
         try:
             text = _ssn_text(core, binary.data)
             # a valid database has two objects per build; empty brackets would parse into gigabytes
-            check_json_density(text, f"ssn_table_path: {binary.name}", 4 * core.ssn_table.MAX_BUILDS + 64)
-            extra = core.ssn_table.SsnDatabase.from_json_bytes(text)
+            check_json_density(text, f"{what}: {binary.name}", 4 * core.ssn_table.MAX_BUILDS + 64)
+            db = core.ssn_table.SsnDatabase.from_json_bytes(text)
         except core.errors.ParseError as exc:
-            raise AnalysisError(f"ssn_table_path: {binary.name} is not a valid SSN database: {exc}") from None
-        detail = f"SSN database with {len(extra)} builds"
-    source = {"kind": "file", "name": binary.name, "builds": len(extra), "entries": extra.entry_count,
-              "detail": detail}
-    return extra, source
+            raise AnalysisError(f"{what}: {binary.name} is not a valid SSN database: {exc}") from None
+        detail = f"SSN database with {len(db)} builds"
+    source = {"kind": "file", "name": binary.name, "builds": len(db), "entries": db.entry_count, "detail": detail}
+    return db, source
 
 
 def _database(core: _Core, ctx: CallContext, args: Dict[str, Any]) -> Tuple[Any, List[Dict[str, Any]]]:
-    db = _bundled_database(core, ctx)
-    sources = [{"kind": "bundled", "name": "ssn_default.json.gz", "builds": len(db), "entries": db.entry_count,
-                "detail": "the SSN database bundled with the plugin"}]
+    """The SSN table of ``ssn_table_path``, or an empty one: the plugin bundles none since 1.0.1."""
     table_path = args.get("ssn_table_path")
-    if table_path is not None:
-        extra, source = _extra_database(core, ctx, table_path)
-        _merge_database(db, extra, source["name"], ctx)
-        sources.append(source)
-    return db, sources
+    if table_path is None:
+        return core.ssn_table.SsnDatabase(), []
+    db, source = _table_database(core, ctx.load(table_path), "ssn_table_path")
+    return db, [source]
 
 
 def _build_filter(args: Dict[str, Any]) -> Optional[str]:
@@ -535,9 +503,13 @@ def _scan_result(core: _Core, ctx: CallContext, args: Dict[str, Any], regions: L
     summary = _summary(results)
     if not results:
         ctx.warn(f"no system-call stubs were found in {where}")
-    if summary["unresolved"]:
-        ctx.warn(f"{summary['unresolved']} stubs have an SSN that no selected build of the SSN database defines; "
+    if summary["unresolved"] and sources:
+        ctx.warn(f"{summary['unresolved']} stubs have an SSN that no selected build of the SSN table defines; "
                  "pass ssn_table_path with the target system's ntdll.dll (or win32u.dll) to name them")
+    elif summary["unresolved"]:
+        ctx.warn(f"{summary['unresolved']} stubs have an SSN but no SSN table was given, and the plugin bundles "
+                 "none: pass ssn_table_path with the target system's ntdll.dll (or win32u.dll) or an SSN database "
+                 "file to name them")
     if summary["ambiguous"]:
         ctx.warn(f"{summary['ambiguous']} SSNs have different names in different builds; pass build to choose "
                  "the target's build")
@@ -668,13 +640,6 @@ def _parse_ssn_table(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     binary = ctx.binary
     core = _Core(ctx)
     image, table = _analyze_dll(core, binary, args["mapped"])
-    db = _bundled_database(core, ctx)
-    has_build = bool(table.ssns) and table.build_id in db
-    differences = None
-    if has_build:
-        # The bundled builds merge ntdll and win32u: count this table's entries the bundled build names differently.
-        known = db[table.build_id]
-        differences = sum(1 for ssn, name in table.ssns.items() if known.get(ssn) != name)
     warnings: List[str] = []
     if not table.ssns:
         warnings.append(f"{binary.name} has no Nt*/Zw* system-call stubs or Zw* exports: it is not a system-call "
@@ -702,7 +667,6 @@ def _parse_ssn_table(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
                                 for name, sorted_ssn, stub_ssn in table.mismatches]),
         "conflicts": _limited([{"ssn": ssn, "kept": kept, "dropped": dropped}
                                for ssn, kept, dropped in table.conflicts]),
-        "bundled_database": {"has_build": has_build, "differences": differences},
         "ssns": ctx.page(entries, args["offset"], args["limit"]),
     }
     return ToolResult(data, warnings=warnings)
@@ -726,14 +690,15 @@ def _resolve_syscalls(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
             raise InputError(f"ssns[{index}] is {number:#x}; SSNs are 16-bit numbers (at most {MAX_SSN:#x})")
         ssns.append(number)
     core = _Core(ctx)
-    db = _bundled_database(core, ctx)
+    binary = ctx.binary
+    db, source = _table_database(core, binary, "path")
     numbering = args["numbering"]
     build = _build_filter(args)
     selected = db.builds(numbering) if build is None else db.match_builds(build, numbering)
     if not selected:
         known = ", ".join(db.builds(numbering)) or "none"
         what = f"matches build {build!r}" if build is not None else "exists"
-        raise InputError(f"no {numbering} SSN table {what} in the bundled database; known {numbering} builds: {known}")
+        raise InputError(f"no {numbering} SSN table {what} in {binary.name}; known {numbering} builds: {known}")
     ssn_rows = []
     for ssn in ssns:
         resolution = db.resolve(ssn, arch=numbering, builds=selected)
@@ -762,16 +727,14 @@ def _resolve_syscalls(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
         })
     unknown = [row["ssn"] for row in ssn_rows if not row["names_total"]]
     if unknown:
-        ctx.warn(f"{len(unknown)} SSNs are not defined by any selected {numbering} build of the bundled database")
+        ctx.warn(f"{len(unknown)} SSNs are not defined by any selected {numbering} build of {binary.name}")
     missing = [row["name"] for row in name_rows if not row["ssns"]]
     if missing:
-        ctx.warn(f"{len(missing)} names are not system calls of any selected {numbering} build of the bundled "
-                 "database")
-    sources = [{"kind": "bundled", "name": "ssn_default.json.gz", "builds": len(db), "entries": db.entry_count,
-                "detail": "the SSN database bundled with the plugin"}]
+        ctx.warn(f"{len(missing)} names are not system calls of any selected {numbering} build of {binary.name}")
     return {
+        "file": {"name": binary.name, "format": binary.format},
         "numbering": numbering,
-        "database": _database_summary(db, build, selected, sources),
+        "database": _database_summary(db, build, selected, [source]),
         "ssns": ssn_rows,
         "names": name_rows,
     }
@@ -779,7 +742,8 @@ def _resolve_syscalls(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
 
 def _list_builds(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     core = _Core(ctx)
-    db = _bundled_database(core, ctx)
+    binary = ctx.binary
+    db, source = _table_database(core, binary, "path")
     numbering = args.get("numbering")
     rows = []
     for build_id in db.builds(numbering):
@@ -788,6 +752,8 @@ def _list_builds(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
                      "source": info.source or None})
     arches = [numbering] if numbering is not None else list(core.ssn_table.TABLE_ARCHES)
     return {
+        "file": {"name": binary.name, "format": binary.format},
+        "source": source,
         "numbering": numbering,
         "total_builds": len(db),
         "entries": db.entry_count,
@@ -803,15 +769,21 @@ def _list_builds(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
 _BUILD_ARGUMENT = {
     "type": "string",
     "maxLength": MAX_BUILD_QUERY,
-    "description": "Resolve names only against these builds of the SSN database: an exact build id "
+    "description": "Resolve names only against these builds of the SSN table: an exact build id "
     "(10.0.26100.9818-x64), a version prefix (10.0.26100), a full version, a build number (26100) or "
     "build.revision (26100.9818). Default: every build. See syscall-resolver.list_builds.",
 }
 _TABLE_PATH_ARGUMENT = dict(
     PATH_SCHEMA,
-    description="Optional extra SSN table, merged over the bundled database (it wins conflicts): the target "
-    "system's ntdll.dll or win32u.dll, or an SSN database file (JSON, optionally gzip-compressed). Absolute "
-    "path inside BN_ORCH_ALLOWED_ROOTS.",
+    description="The SSN table that names the SSNs: the target system's ntdll.dll or win32u.dll, or an SSN "
+    "database file (JSON, optionally gzip-compressed). The plugin bundles no SSN table, so without it SSNs are "
+    "reported without names. Absolute path inside BN_ORCH_ALLOWED_ROOTS.",
+)
+_SSN_SOURCE_PATH = dict(
+    PATH_SCHEMA,
+    description="The SSN table to query: the target system's ntdll.dll or win32u.dll (one build), or an SSN "
+    "database file (JSON, optionally gzip-compressed; any number of builds). The plugin bundles no SSN table. "
+    "Absolute path inside BN_ORCH_ALLOWED_ROOTS.",
 )
 _SCAN_OPTIONS = {
     "build": _BUILD_ARGUMENT,
@@ -828,8 +800,9 @@ _SCAN_OPTIONS = {
 
 _SCAN_DESCRIPTION_TAIL = (
     "Each finding has its address, kind (direct, indirect, hooked, dynamic, hells_gate, sysenter, int2e, wow64), "
-    "SSN, candidate names with a heuristic confidence, the matched bytes and the plugin's annotation line; plus "
-    "a summary by kind and the SSN database used. Findings are paginated."
+    "SSN, candidate names (from ssn_table_path: the plugin bundles no SSN table) with a heuristic confidence, "
+    "the matched bytes and the plugin's annotation line; plus a summary by kind and the SSN table used. Findings "
+    "are paginated."
 )
 
 TOOLS = [
@@ -919,9 +892,9 @@ TOOLS = [
         description=(
             "Extract the system service number table of ntdll.dll or win32u.dll (x64, x86 or WoW64) from its "
             "bytes: SSNs decoded from the Nt*/Zw* export stubs, cross-checked against the address order of the "
-            "Zw* exports. Returns the build id, numbering, method, stub statistics, disagreements, whether the "
-            "plugin's bundled database already knows this build, and the {ssn, name} table (paginated). A file "
-            "that is not a syscall DLL yields syscall_table_found = false."
+            "Zw* exports. Returns the build id, numbering, method, stub statistics, disagreements and the "
+            "{ssn, name} table (paginated); pass the same file as ssn_table_path to the scans, or as path to "
+            "resolve_syscalls. A file that is not a syscall DLL yields syscall_table_found = false."
         ),
         requirement=RAW_BYTES,
         input_schema=object_schema(
@@ -942,13 +915,15 @@ TOOLS = [
         name="syscall-resolver.resolve_syscalls",
         title="Resolve SSNs and syscall names",
         description=(
-            "Look up system service numbers in the plugin's bundled SSN database: the names each SSN has in the "
-            "selected builds (with the builds that agree), and the SSNs each Nt*/Zw* name has. Returns one row "
-            "per requested SSN and per requested name."
+            "Look up system service numbers in an SSN table file (the target's ntdll.dll / win32u.dll, or an SSN "
+            "database file; the plugin bundles none): the names each SSN has in the selected builds (with the "
+            "builds that agree), and the SSNs each Nt*/Zw* name has. Returns one row per requested SSN and per "
+            "requested name."
         ),
-        requirement=NONE,
+        requirement=RAW_BYTES,
         input_schema=object_schema(
             {
+                "path": _SSN_SOURCE_PATH,
                 "ssns": {
                     "type": "array",
                     "maxItems": MAX_QUERY_SSNS,
@@ -968,28 +943,29 @@ TOOLS = [
                               "64-bit Windows) or x86 (native 32-bit Windows)."},
                 "build": _BUILD_ARGUMENT,
             },
-            [],
+            ["path"],
         ),
         impl=_resolve_syscalls,
         data_schema=RESOLVE_DATA_SCHEMA,
     ),
     define_tool(
         name="syscall-resolver.list_builds",
-        title="List the builds of the SSN database",
+        title="List the builds in an SSN table file",
         description=(
-            "List the Windows builds in the plugin's bundled SSN database: build id, numbering, entry count and "
-            "source, plus how many SSNs have different names across builds. Use the ids as the build filter of "
-            "the other tools."
+            "List the Windows builds in an SSN table file (an SSN database file, or the one build of an ntdll.dll / "
+            "win32u.dll; the plugin bundles none): build id, numbering, entry count and source, plus how many SSNs "
+            "have different names across builds. Use the ids as the build filter of the other tools."
         ),
-        requirement=NONE,
+        requirement=RAW_BYTES,
         input_schema=object_schema(
             {
+                "path": _SSN_SOURCE_PATH,
                 "numbering": {"type": "string", "enum": NUMBERING_VALUES,
                               "description": "Only builds of this numbering (x64, wow64 or x86); default: all."},
                 "offset": offset_schema("Index of the first build to return."),
                 "limit": limit_schema(100, 1000, "Most builds to return (default 100)."),
             },
-            [],
+            ["path"],
         ),
         impl=_list_builds,
         data_schema=LIST_BUILDS_DATA_SCHEMA,

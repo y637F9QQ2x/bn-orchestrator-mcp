@@ -1,25 +1,29 @@
 """Adapter for the ordinal-resolver plugin (Ordinal Resolver): names PE imports made by ordinal.
 
 Binary Ninja calls an import it cannot name ``Ordinal_<dll>_<n>``; the plugin core maps
-``(module, ordinal)`` to the exported name with ordinal maps (bundled maps, a DLL's export table, COFF
-import libraries, module-definition files, map documents) and plans the renames.  The tools:
+``(module, ordinal)`` to the exported name with ordinal maps (a DLL's export table, COFF import
+libraries, module-definition files, map documents) and plans the renames.  The plugin bundles no maps:
+every name comes from a source the caller supplies.  The tools:
 
 * ``ordinal-resolver.resolve_imports`` (raw_bytes): read a PE file's import tables
   (``pe_imports.parse_import_table``), give every import by ordinal the placeholder name Binary Ninja's
   loader gives it (``symbol_parser.format_ordinal_symbol``) and resolve it with ``planner.build_plan``.
 * ``ordinal-resolver.resolve_symbols`` (bn_analysis): the same planning over import symbols the caller
   read from Binary Ninja (names, possibly already renamed), including the check of existing names
-  against the bundled maps (``Mismatch``).
+  against the map file (``Mismatch``).
 * ``ordinal-resolver.list_exports`` (raw_bytes): a DLL's export directory and the ordinal map derived
   from it (``pe_exports.parse_export_directory``, ``ordinal_map.table_from_export_directory``),
   optionally completed by its program database (``pdb.read_pdb``, ``pdb.table_with_pdb``).
 * ``ordinal-resolver.parse_map`` (raw_bytes): the ordinal tables of a map document, import library or
   module-definition file.
-* ``ordinal-resolver.resolve_ordinals`` (none): look ordinals up in the bundled maps.
+* ``ordinal-resolver.resolve_ordinals`` (raw_bytes): look ordinals of one module up in a map document,
+  import library or module-definition file, with the architecture precedence the resolvers apply
+  (``MapDocument.ordinal_map``).
 
-The map sources are combined exactly as the plugin's ``bn_adapter.load_maps`` combines them: a chosen
-DLL first, then a map file, then the bundled maps; earlier sources win, disagreements are reported as
-conflicts, and ordinal-only exports forwarded by ordinal are named through the target module's map.
+The map sources are combined as the plugin's ``bn_adapter.load_maps`` combines a chosen DLL and its map
+files: the DLL first, then the map file; earlier sources win, disagreements are reported as conflicts,
+and ordinal-only exports forwarded by ordinal are named through the target module's map.  As in the
+plugin, names Binary Ninja assigned to imports by ordinal are checked against the map file only.
 Every core function used here takes bytes; none takes a path.
 """
 
@@ -33,7 +37,6 @@ from ..errors import AnalysisError, InputError, LimitExceededError, UnsupportedB
 from .base import (
     BN_ANALYSIS,
     MAX_ADDRESS,
-    NONE,
     PATH_SCHEMA,
     RAW_BYTES,
     CallContext,
@@ -61,6 +64,7 @@ MAX_CONFLICTS = 200  # report.MAX_CONFLICT_ROWS: conflicts listed (the rest are 
 MAX_MODULE_ROWS = 1024  # per-module summary rows of resolve_imports / resolve_symbols
 MAX_SYMBOLS = 20_000  # import symbols per resolve_symbols call: far more than a model relays
 MAX_LOOKUPS = 4096  # ordinals per resolve_ordinals call
+MAX_LISTED_MODULES = 16  # module names quoted in one warning or error message
 ARCH_VALUES = ("any", "x86", "x64", "arm64", "arm")  # names.ARCH_KEYS
 FOLDED_VALUES = ("report", "first")  # planner.FOLDED_MODES
 
@@ -130,8 +134,9 @@ def _warn_if_cut(ctx: CallContext, core: types.SimpleNamespace, binary: Any) -> 
 def _map_document(core: types.SimpleNamespace, binary: Any, fallback_module: str = "") -> Tuple[str, Any]:
     """``(kind, MapDocument)`` of a map document, import library or module-definition file (from bytes).
 
-    The byte-level counterpart of ``map_sources.load_map_source`` (which takes a path): the same core
-    functions, the same recognition order (content first, extension second) and the same limits.
+    What ``map_sources.map_source_from_bytes`` does, with the kind of source reported: the same core
+    functions, the same recognition order (content first, extension second) and the size limits the
+    plugin applies when it reads the file (``map_sources.MAX_LIBRARY_BYTES``, ``ordinal_map.MAX_FILE_BYTES``).
     """
     data, name = binary.data, binary.name
     import_lib, ordinal_map = core.import_lib, core.ordinal_map
@@ -271,8 +276,8 @@ def _map_part(ctx: CallContext, core: types.SimpleNamespace, args: Dict[str, Any
 
 def _gather_maps(ctx: CallContext, core: types.SimpleNamespace, args: Dict[str, Any], arch: str, wanted: Set[str],
                  verify_modules: Sequence[str] = ()) -> _Sources:
-    """Combine the chosen DLL, the map file and the bundled maps for ``wanted`` (``bn_adapter.load_maps``)."""
-    names, ordinal_map = core.names, core.ordinal_map
+    """Combine the chosen DLL and the map file for ``wanted`` (``bn_adapter.load_maps``; no maps are bundled)."""
+    names = core.names
     sources = _Sources(core)
     parts: List[Tuple[Any, Dict[str, Any]]] = []
     pending: List[Tuple[str, int, Any, str]] = []
@@ -281,29 +286,25 @@ def _gather_maps(ctx: CallContext, core: types.SimpleNamespace, args: Dict[str, 
         if not alias:
             raise InputError(f"dll_module {args['dll_module']!r} is not a usable module name")
         wanted.add(alias)
+    if not args.get("dll_path") and not args.get("map_path") and wanted:
+        ctx.warn("no ordinal map source was given and the plugin bundles none, so no ordinal can be named: pass "
+                 "dll_path (the DLL itself) or map_path (a map document, import library or .def file)")
     if args.get("dll_path"):
         part, row = _dll_part(ctx, core, args, arch, wanted, pending)
         sources.rows.append(row)
         if part is not None:
             parts.append((part, row))
         ctx.check()
+    map_part = None
     if args.get("map_path"):
-        parts.append(_map_part(ctx, core, args, arch, wanted))
-        sources.rows.append(parts[-1][1])
+        map_part, row = _map_part(ctx, core, args, arch, wanted)
+        parts.append((map_part, row))
+        sources.rows.append(row)
         ctx.check()
     wanted |= {names.normalize_module_name(target.module) for _m, _o, target, _org in pending} - {""}
-    if args["use_bundled"]:
-        try:
-            bundled = ordinal_map.load_bundled_maps(arch, wanted | {names.normalize_module_name(m) for m in verify_modules})
-        except (OSError, core.errors.ParseError) as exc:
-            ctx.warn(f"the bundled maps could not be read: {exc}")
-        else:
-            sources.verify = bundled
-            row = {"kind": "bundled", "name": "bundled maps", "modules": None, "arch": arch or None,
-                   "relevant_entries": 0, "new_entries": 0, "skipped": None}
-            parts.append((bundled, row))
-            sources.rows.append(row)
-        ctx.check()
+    if map_part is not None:
+        # As in the plugin, the map file (not a DLL) is the reference for names Binary Ninja assigned itself.
+        sources.verify = map_part.subset(wanted | {names.normalize_module_name(m) for m in verify_modules} - {""})
     for part, row in parts:
         relevant = part.subset(wanted)
         row["new_entries"] = sources.maps.update_from(relevant, conflicts=sources.conflicts)
@@ -388,7 +389,8 @@ def _plan_rows(plan: Any, fixable: Sequence[str], note_mismatch: str) -> Dict[Tu
             continue
         rows[key] = {"status": "mismatch", "module": item.module, "ordinal": item.ordinal, "new_name": None,
                      "target": None, "origin": item.origin or None, "note": None, "reason": "name_disagrees_with_map",
-                     "fixable": None, "detail": f"the bundled map names {item.module}!#{item.ordinal} {item.expected}",
+                     "fixable": None,
+                     "detail": f"{item.origin or 'the map file'} names {item.module}!#{item.ordinal} {item.expected}",
                      "expected": item.expected}
     return rows
 
@@ -412,8 +414,9 @@ SOURCE_ARGUMENTS: Dict[str, Dict[str, Any]] = {
     "dll_path": dict(
         PATH_SCHEMA,
         description="Optional DLL (PE image) whose export table names ordinals; it answers to its file name, the "
-        "name in its export directory and dll_module. It wins over map_path and the bundled maps. Read, never "
-        "executed; must lie inside BN_ORCH_ALLOWED_ROOTS.",
+        "name in its export directory and dll_module. It wins over map_path. No maps are bundled with the plugin: "
+        "without dll_path or map_path nothing is named. Read, never executed; must lie inside "
+        "BN_ORCH_ALLOWED_ROOTS.",
     ),
     "dll_module": {
         "type": "string",
@@ -425,10 +428,9 @@ SOURCE_ARGUMENTS: Dict[str, Dict[str, Any]] = {
     "map_path": dict(
         PATH_SCHEMA,
         description="Optional ordinal map source: an ordinal-resolver map document (.json or .json.gz), a COFF "
-        "import library (.lib) or a module-definition file (.def). It wins over the bundled maps.",
+        "import library (.lib) or a module-definition file (.def). Names from dll_path win over it. Read, never "
+        "executed; must lie inside BN_ORCH_ALLOWED_ROOTS.",
     ),
-    "use_bundled": {"type": "boolean", "default": True,
-                    "description": "Use the maps bundled with the plugin (98 Windows DLLs; default true)."},
     "allow_arch_mismatch": {"type": "boolean", "default": False,
                             "description": "Use dll_path even when its architecture differs from the binary's "
                             "(default false: such a DLL is skipped with a warning)."},
@@ -441,7 +443,7 @@ SOURCE_ROW = {
     "type": "object",
     "required": ["kind", "name", "modules", "arch", "relevant_entries", "new_entries", "skipped"],
     "properties": {
-        "kind": {"enum": ["dll", "map", "import_library", "module_definition", "bundled"]},
+        "kind": {"enum": ["dll", "map", "import_library", "module_definition"]},
         "relevant_entries": {"type": "integer", "minimum": 0},
         "new_entries": {"type": "integer", "minimum": 0},
     },
@@ -481,7 +483,7 @@ RESOLVE_IMPORTS_DATA = {
         "summary": SUMMARY,
         "imports": _page_schema(IMPORT_ROW),
         "modules": {"type": "array", "maxItems": MAX_MODULE_ROWS, "items": MODULE_ROW},
-        "sources": {"type": "array", "maxItems": 3, "items": SOURCE_ROW},
+        "sources": {"type": "array", "maxItems": 2, "items": SOURCE_ROW},
         "conflicts": {"type": "array", "maxItems": MAX_CONFLICTS, "items": CONFLICT_ROW},
     },
 }
@@ -569,7 +571,7 @@ RESOLVE_SYMBOLS_DATA = {
         "summary": SUMMARY,
         "results": _page_schema(SYMBOL_ROW),
         "modules": {"type": "array", "maxItems": MAX_MODULE_ROWS, "items": MODULE_ROW},
-        "sources": {"type": "array", "maxItems": 3, "items": SOURCE_ROW},
+        "sources": {"type": "array", "maxItems": 2, "items": SOURCE_ROW},
         "conflicts": {"type": "array", "maxItems": MAX_CONFLICTS, "items": CONFLICT_ROW},
     },
 }
@@ -597,7 +599,8 @@ SYMBOLS_ANALYSIS_SCHEMA = object_schema(
                     "by_ordinal": {"type": "boolean",
                                    "description": "True when the file's import table says this import is made by "
                                    "ordinal `ordinal` (for example from ordinal-resolver.resolve_imports); its "
-                                   "current name is then checked against the bundled maps."},
+                                   "current name is then checked against the map_path source (no check without "
+                                   "one)."},
                     "kind": {"type": "string", "maxLength": 64,
                              "description": "Symbol type (ImportAddressSymbol, ImportedFunctionSymbol, "
                              "ExternalSymbol...); optional, carried into the result."},
@@ -894,60 +897,82 @@ LOOKUP_ROW = {
 
 RESOLVE_ORDINALS_DATA = {
     "type": "object",
-    "required": ["module", "arch", "has_map", "arches", "entry_count", "results", "bundled_modules"],
+    "required": ["kind", "source", "module", "arch", "has_map", "arches", "modules", "entry_count", "candidate_count",
+                 "results"],
     "properties": {
+        "kind": {"enum": ["map", "import_library", "module_definition"]},
+        "source": STR_OR_NULL,
+        "module": STR_OR_NULL,
+        "arch": STR_OR_NULL,
         "has_map": {"type": "boolean"},
         "arches": {"type": "array", "maxItems": len(ARCH_VALUES), "items": {"enum": list(ARCH_VALUES)}},
+        "modules": {"type": "array", "maxItems": MAX_TABLES, "items": {"type": "string"}},
+        "entry_count": {"type": "integer", "minimum": 0},
+        "candidate_count": {"type": "integer", "minimum": 0},
         "results": _page_schema(LOOKUP_ROW),
-        "bundled_modules": {"type": ["array", "null"], "maxItems": MAX_TABLES, "items": {"type": "string"}},
     },
 }
 
 
 def _resolve_ordinals(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
-    core = _core(ctx, "names", "ordinal_map")
-    names, ordinal_map = core.names, core.ordinal_map
-    module = names.normalize_module_name(args["module"])
-    if not module:
-        raise InputError(f"module {args['module']!r} is not a usable module name")
+    binary = ctx.binary
+    core = _core(ctx, "names", "ordinal_map", "import_lib", "map_sources")
+    names = core.names
+    requested = args.get("module") or ""
+    module = names.normalize_module_name(requested) if requested else ""
+    if requested and not module:
+        raise InputError(f"module {requested!r} is not a usable module name")
     arch = names.normalize_arch(args["arch"]) if args.get("arch") else ""
     if args.get("arch") and not arch:
         raise InputError(f"arch {args['arch']!r} is unknown; use one of {', '.join(ARCH_VALUES)} or a common alias "
                          "such as x86_64 or aarch64")
-    try:
-        available = ordinal_map.bundled_modules()
-        has_map = module in available
-        maps = ordinal_map.load_bundled_maps(arch, [module])
-        arches = ordinal_map.load_bundled_document(module).arches(module) if has_map else []
-    except (OSError, core.errors.ParseError) as exc:
-        raise AnalysisError(f"the bundled map of {module} cannot be read: {exc}") from None
+    kind, document = _map_document(core, binary, requested)
+    modules = document.modules()
+    if not module and len(modules) > 1:
+        raise InputError(f"{binary.name} covers {len(modules)} modules ({'/'.join(modules[:MAX_LISTED_MODULES])}"
+                         f"{'/...' if len(modules) > MAX_LISTED_MODULES else ''}); pass module to choose one")
+    module = module or (modules[0] if modules else "")
+    ctx.check()
+    has_map = bool(module) and module in modules
+    # The same selection the resolvers apply: the architecture's own tables first, then the "any" tables.
+    maps = document.ordinal_map(arch, [module] if module else [], origin=binary.name)
+    folded = sorted(key[1] for key, _names, _origin in maps.candidate_items() if key[0] == module)
     if "ordinals" in args:
         ordinals = list(args["ordinals"])
     else:
-        ordinals = sorted(set(maps.ordinals(module)) | {key[1] for key, _n, _o in maps.candidate_items()
-                                                        if key[0] == module})
+        ordinals = sorted(set(maps.ordinals(module)) | set(folded)) if module else []
     rows = []
     for ordinal in ordinals:
-        name = maps.lookup(module, ordinal)
-        candidates = list(maps.candidates(module, ordinal)) or None
-        origin = maps.origin(module, ordinal) or maps.candidate_origin(module, ordinal) or None
+        name = maps.lookup(module, ordinal) if module else None
+        candidates = (list(maps.candidates(module, ordinal)) or None) if module else None
+        origin = (maps.origin(module, ordinal) or maps.candidate_origin(module, ordinal) or None) if module else None
         rows.append({"ordinal": ordinal, "name": name, "candidates": candidates, "origin": origin})
-    if not has_map:
-        ctx.warn(f"no bundled map for {module}; a DLL (list_exports), import library or .def file (parse_map) can "
-                 "name its ordinals")
+    arches = document.arches(module) if has_map else []
+    if not modules:
+        ctx.warn(f"{binary.name} holds no ordinal tables (an import library without import-by-ordinal objects, or a "
+                 ".def file without @ordinal exports)")
+    elif not has_map:
+        ctx.warn(f"{binary.name} has no table for {module}; it covers "
+                 f"{'/'.join(modules[:MAX_LISTED_MODULES])}{'/...' if len(modules) > MAX_LISTED_MODULES else ''}")
+    elif not maps.module_size(module) and not folded:
+        ctx.warn(f"{binary.name} has tables for {module} for {'/'.join(arches)} only; none applies to "
+                 f"{arch or 'an unspecified architecture (pass arch)'}")
     elif "ordinals" in args:
         missing = [row["ordinal"] for row in rows if row["name"] is None and row["candidates"] is None]
         if missing:
-            ctx.warn(f"{len(missing)} ordinal(s) of {module} are not in the bundled map for "
+            ctx.warn(f"{len(missing)} ordinal(s) of {module} are not in {binary.name} for "
                      f"{arch or 'architecture-neutral tables'}: {', '.join(map(str, missing[:20]))}")
     return {
-        "module": module,
+        "kind": kind,
+        "source": document.source or None,
+        "module": module or None,
         "arch": arch or None,
         "has_map": has_map,
         "arches": arches,
-        "entry_count": maps.module_size(module),
+        "modules": modules[:MAX_TABLES],
+        "entry_count": maps.module_size(module) if module else 0,
+        "candidate_count": len(folded),
         "results": ctx.page(rows, args["offset"], args["limit"]),
-        "bundled_modules": None if has_map else available[:MAX_TABLES],
     }
 
 
@@ -960,10 +985,11 @@ TOOLS = [
         description=(
             "Read the import and delay-load import tables of a PE file, give every import made by ordinal the "
             "placeholder Binary Ninja's loader gives it (Ordinal_<dll>_<n>) and resolve it to the exported name "
-            "with the bundled maps of 98 Windows DLLs, an optional DLL (dll_path) and an optional map, import "
-            "library or .def file (map_path). Returns one row per import by ordinal (IAT address, placeholder, "
-            "new name and the source that supplied it, or the reason it stays unresolved), per-module and "
-            "per-source counts, and sources that disagree."
+            "with the sources you supply: the DLL itself (dll_path) and a map, import library or .def file "
+            "(map_path). No maps are bundled, so without a source every import by ordinal is listed but stays "
+            "unresolved. Returns one row per import by ordinal (IAT address, placeholder, new name and the source "
+            "that supplied it, or the reason it stays unresolved), per-module and per-source counts, and sources "
+            "that disagree."
         ),
         requirement=RAW_BYTES,
         input_schema=object_schema(
@@ -984,10 +1010,10 @@ TOOLS = [
         description=(
             "Plan renames for the import symbols of a Binary Ninja view: every ordinal placeholder "
             "(Ordinal_<dll>_<n>, #<n>, <dll>.#<n>, with __imp_/j_ prefixes kept) is mapped to its exported name with "
-            "the bundled maps, an optional DLL and an optional map file. Imports flagged by_ordinal whose current "
-            "name disagrees with the bundled maps are reported as mismatches (and renamed with rename_mismatched). "
-            "Returns one row per placeholder or mismatch with the new name and its source, or the reason it stays "
-            "unresolved."
+            "the sources you supply: a DLL (dll_path) and a map, import library or .def file (map_path). No maps are "
+            "bundled, so without a source nothing is named. Imports flagged by_ordinal whose current name disagrees "
+            "with the map_path source are reported as mismatches (and renamed with rename_mismatched). Returns one "
+            "row per placeholder or mismatch with the new name and its source, or the reason it stays unresolved."
         ),
         requirement=BN_ANALYSIS,
         bn_sources=["list_imports", "bn_binary_info"],
@@ -997,7 +1023,7 @@ TOOLS = [
                 **SOURCE_ARGUMENTS,
                 rename_mismatched={"type": "boolean", "default": False,
                                    "description": "Also plan renames for by_ordinal imports whose name disagrees "
-                                   "with the bundled maps (default false: only report them)."},
+                                   "with the map_path source (default false: only report them)."},
                 offset=offset_schema("Index of the first result row to return."),
                 limit=limit_schema(100, 2000, "Most result rows to return (default 100)."),
             ),
@@ -1058,29 +1084,37 @@ TOOLS = [
     ),
     define_tool(
         name="ordinal-resolver.resolve_ordinals",
-        title="Look up ordinals in the bundled maps",
+        title="Look up ordinals in a map, import library or .def file",
         description=(
-            "Look up the exported names of ordinals of one Windows DLL (for example ws2_32 #23 -> socket) in the "
-            "maps bundled with the plugin (98 DLLs, built from Windows SDK and MFC import libraries and public "
-            "symbols). Without ordinals, list the whole bundled table of the module. Returns each ordinal's name "
-            "or its folded-code candidates, and the architectures the module has tables for."
+            "Look up the exported names of ordinals of one DLL (for example ws2_32 #23) in an ordinal map source "
+            "you supply: an ordinal-resolver map document (.json or .json.gz), a COFF import library (.lib) or a "
+            "module-definition file (.def). Architecture-specific tables win over architecture-neutral ones, as "
+            "when resolve_imports and resolve_symbols use the same file as map_path. No maps are bundled with the "
+            "plugin, so the answer is only what the file says. Without ordinals, list every ordinal the file names "
+            "for the module. Returns each ordinal's name or its folded-code candidates, the architectures the "
+            "module has tables for and the modules the file covers. A DLL's own exports: list_exports."
         ),
-        requirement=NONE,
+        requirement=RAW_BYTES,
         input_schema=object_schema(
             {
+                "path": dict(PATH_SCHEMA, description="Absolute path of the ordinal map source: an "
+                             "ordinal-resolver map document (.json or .json.gz), a COFF import library (.lib) or a "
+                             "module-definition file (.def). Read, never executed; must lie inside "
+                             "BN_ORCH_ALLOWED_ROOTS."),
                 "module": {"type": "string", "minLength": 1, "maxLength": 255,
-                           "description": "DLL name, with or without extension (ws2_32, WS2_32.dll)."},
+                           "description": "DLL name, with or without extension (ws2_32, WS2_32.dll); also the module "
+                           "of a .def file without a LIBRARY statement. Optional when the file covers one module."},
                 "ordinals": {"type": "array", "maxItems": MAX_LOOKUPS,
                              "items": {"type": "integer", "minimum": 0, "maximum": MAX_ORDINAL},
-                             "description": "Ordinals to look up; omit to list every ordinal the bundled map "
-                             "knows for the module."},
+                             "description": "Ordinals to look up; omit to list every ordinal the file names for the "
+                             "module."},
                 "arch": {"type": "string", "minLength": 1, "maxLength": 32,
                          "description": "Architecture (x86, x64, arm64, arm or an alias such as x86_64); "
                          "architecture-specific entries win over neutral ones. Default: neutral tables only."},
                 "offset": offset_schema("Index of the first result to return."),
                 "limit": limit_schema(200, 5000, "Most results to return (default 200)."),
             },
-            ["module"],
+            ["path"],
         ),
         impl=_resolve_ordinals,
         data_schema=RESOLVE_ORDINALS_DATA,

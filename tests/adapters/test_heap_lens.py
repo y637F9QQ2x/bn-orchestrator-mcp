@@ -185,7 +185,7 @@ def test_manifest_lists_exactly_the_tools():
     fragment = next(item for item in load_fragments() if item["plugin_id"] == "heap-lens")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in heap_lens.TOOLS}
-    assert fragment["package"] == "heap_lens" and fragment["source"]["ref"] == "1.0.0"
+    assert fragment["package"] == "heap_lens" and fragment["source"]["ref"] == "1.0.1"
 
 
 def test_tools_are_listed_without_the_plugin(registry, tmp_path):

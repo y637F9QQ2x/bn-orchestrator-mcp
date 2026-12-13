@@ -10,9 +10,9 @@ It speaks JSON-RPC 2.0 over stdio and is built on the official MCP Python SDK.
 The orchestrator contains **no Binary Ninja**. It never disassembles, lifts or decompiles anything by
 itself, and it never fabricates analysis: every tool states exactly what it needs.
 
-It offers **188 tools**: 6 `orchestrator.*` tools of its own and 182 tools over the cores of the 40
-plugins. By requirement, 82 tools read a file (`raw_bytes`), 47 take data from Binary Ninja
-(`bn_analysis`) and 59 need only their arguments (`none`); the [tool catalog](#tool-catalog) lists them
+It offers **187 tools**: 6 `orchestrator.*` tools of its own and 181 tools over the cores of the 40
+plugins. By requirement, 84 tools read a file (`raw_bytes`), 47 take data from Binary Ninja
+(`bn_analysis`) and 56 need only their arguments (`none`); the [tool catalog](#tool-catalog) lists them
 all, grouped by area.
 
 At a glance:
@@ -40,7 +40,7 @@ At a glance:
          '-- runs the 40 plugin cores from the checkouts under BN_EXTENSIONS_PATH
 ```
 
-> **Status:** 1.0.0. The server, the requirement model, the secure file loader, the plugin importer, the
+> **Status:** 1.1.0. The server, the requirement model, the secure file loader, the plugin importer, the
 > registry, the result envelope, the built-in tools, the orchestration meta-tools and adapters for all 40
 > plugins of the suite are implemented and tested. New tools follow
 > [docs/adapter-contract.md](docs/adapter-contract.md).
@@ -58,24 +58,28 @@ You need Python 3.10 or newer, this server, and checkouts of the plugins whose c
 
 The server imports each plugin's pure-Python core from a checkout of the plugin's repository; it does not
 bundle them. Every plugin is a repository `https://github.com/y637F9QQ2x/<plugin-id>`, and the adapters
-are tested against its `1.0.0` tag (`bn_orchestrator/manifest/<plugin-id>.json` names the repository and
-the tag of each). Clone them side by side, each into a directory named after its plugin id:
+are tested against the release tag its manifest fragment names (`bn_orchestrator/manifest/<plugin-id>.json`,
+`source.ref`; the loop below lists each as `<plugin-id>@<tag>`). Clone them side by side, each into a
+directory named after its plugin id:
 
 ```sh
 mkdir -p ~/bn-extensions && cd ~/bn-extensions
-for id in anti-analysis-seeker api-typer autosave boilerplate-hider byte-atlas call-paths \
-    com-guid-resolver container-pack coverage-explorer dataflow-labels deep-search driver-triage \
-    entry-finder exception-flow flirt-loader go-recover hashforge heap-lens il-rewrite-rules \
-    ioc-harvester legacy-demangler lib-fingerprint log-timeline magic-strings nt-types \
-    ordinal-resolver patch-ledger pe-rebuilder pe-triage plugin-devkit quick-actions quick-rename \
-    string-decoder string-recognizers struct-merge symbol-exporter syscall-resolver upx-unpacker \
-    work-list xref-inspector; do
-  git clone --quiet --depth 1 --branch 1.0.0 "https://github.com/y637F9QQ2x/$id.git" "$id"
+for spec in anti-analysis-seeker@1.0.2 api-typer@1.0.1 autosave@1.0.1 boilerplate-hider@1.0.1 \
+    byte-atlas@1.0.1 call-paths@1.0.1 com-guid-resolver@1.0.1 container-pack@1.0.1 \
+    coverage-explorer@1.0.1 dataflow-labels@1.0.1 deep-search@1.0.1 driver-triage@1.0.1 \
+    entry-finder@1.0.1 exception-flow@1.1.1 flirt-loader@1.0.1 go-recover@1.2.0 hashforge@1.0.1 \
+    heap-lens@1.0.1 il-rewrite-rules@1.0.1 ioc-harvester@1.0.1 legacy-demangler@1.0.1 \
+    lib-fingerprint@1.2.1 log-timeline@1.0.1 magic-strings@1.0.1 nt-types@1.1.1 ordinal-resolver@1.0.2 \
+    patch-ledger@1.0.1 pe-rebuilder@1.0.1 pe-triage@1.1.1 plugin-devkit@1.1.0 quick-actions@1.0.1 \
+    quick-rename@1.0.1 string-decoder@1.0.1 string-recognizers@1.0.1 struct-merge@1.0.1 \
+    symbol-exporter@1.0.1 syscall-resolver@1.0.1 upx-unpacker@1.0.1 work-list@1.0.1 xref-inspector@1.1.1; do
+  id=${spec%@*}; ref=${spec#*@}
+  git clone --quiet --depth 1 --branch "$ref" "https://github.com/y637F9QQ2x/$id.git" "$id"
 done
 ```
 
-On Windows (PowerShell), the same loop is `foreach ($id in "anti-analysis-seeker", "api-typer", ...)
-{ git clone --quiet --depth 1 --branch 1.0.0 "https://github.com/y637F9QQ2x/$id.git" $id }`.
+On Windows (PowerShell), the same loop is
+`foreach ($spec in "anti-analysis-seeker@1.0.2", "api-typer@1.0.1", ...) { $id, $ref = $spec.Split("@"); git clone --quiet --depth 1 --branch $ref "https://github.com/y637F9QQ2x/$id.git" $id }`.
 
 The directory that holds the checkouts (`~/bn-extensions` above) is what `BN_EXTENSIONS_PATH` names.
 Plugins installed through Binary Ninja's Extension Manager live in directories named
@@ -94,7 +98,7 @@ or straight from GitHub, or from a wheel built once and installed wherever it is
 
 ```sh
 python -m pip install "git+https://github.com/y637F9QQ2x/bn-orchestrator-mcp.git"
-python -m pip wheel . --no-deps -w dist && python -m pip install dist/bn_orchestrator_mcp-1.0.0-py3-none-any.whl
+python -m pip wheel . --no-deps -w dist && python -m pip install --no-index --find-links dist bn-orchestrator-mcp
 ```
 
 This installs the `bn-orchestrator-mcp` command (also runnable as `python -m bn_orchestrator` or
@@ -107,7 +111,7 @@ directory, that directory is searched for plugins as well.
 BN_EXTENSIONS_PATH=~/bn-extensions bn-orchestrator-mcp --check
 ```
 
-(PowerShell: `$env:BN_EXTENSIONS_PATH = "C:\Tools\bn-extensions"; bn-orchestrator-mcp --check`.)
+(PowerShell: `$env:BN_EXTENSIONS_PATH = "$HOME\bn-extensions"; bn-orchestrator-mcp --check`.)
 `--check` imports every plugin core and prints `orchestrator.status`; it exits with status 1 when a
 plugin that has tools is unavailable, and the `reason` of its row says why. `bn-orchestrator-mcp
 --list-tools` prints the `tools/list` catalogue as JSON.
@@ -116,7 +120,7 @@ plugin that has tools is unavailable, and the `reason` of its row says why. `bn-
 directory of the Python installation or virtual environment it installed into, which an MCP client
 started from the Start menu often does not have on its `PATH`. Either give the client the full path
 (`python -c "import shutil; print(shutil.which('bn-orchestrator-mcp'))"` prints it, for example
-`C:\Users\me\AppData\Local\Programs\Python\Python313\Scripts\bn-orchestrator-mcp.exe`), or run the
+`%LOCALAPPDATA%\Programs\Python\Python313\Scripts\bn-orchestrator-mcp.exe`), or run the
 module with that Python: command `C:\...\python.exe` with the arguments `-m bn_orchestrator`.
 
 ## Connecting a client
@@ -147,10 +151,10 @@ On Windows (PowerShell), with the full path when `bn-orchestrator-mcp` is not on
 
 ```powershell
 claude mcp add bn-orchestrator --scope user `
-  -e BN_EXTENSIONS_PATH=C:\Tools\bn-extensions `
+  -e BN_EXTENSIONS_PATH=$HOME\bn-extensions `
   -e BN_ORCH_ALLOWED_ROOTS=C:\samples `
   -e BN_ORCH_TOOL_NAME_STYLE=underscore `
-  -- C:\Users\me\AppData\Local\Programs\Python\Python313\Scripts\bn-orchestrator-mcp.exe
+  -- $env:LOCALAPPDATA\Programs\Python\Python313\Scripts\bn-orchestrator-mcp.exe
 ```
 
 The server name comes first; `-e` takes several values, so the command follows `--` (with its own
@@ -188,7 +192,7 @@ prefix every name stays within 64 characters.
 
 ### Other clients
 
-Clients configured with an `mcpServers` object (Claude Desktop and many others) take the same command
+Clients configured with an `mcpServers` object (most MCP clients) take the same command
 and environment:
 
 ```json
@@ -197,7 +201,7 @@ and environment:
     "bn-orchestrator": {
       "command": "bn-orchestrator-mcp",
       "env": {
-        "BN_EXTENSIONS_PATH": "C:\\Tools\\bn-extensions",
+        "BN_EXTENSIONS_PATH": "C:\\path\\to\\bn-extensions",
         "BN_ORCH_ALLOWED_ROOTS": "C:\\samples"
       }
     }
@@ -214,14 +218,14 @@ or, running the module with a particular Python (useful when the console script 
     "bn-orchestrator": {
       "command": "python",
       "args": ["-m", "bn_orchestrator"],
-      "env": {"BN_EXTENSIONS_PATH": "C:\\Tools\\bn-extensions", "BN_ORCH_ALLOWED_ROOTS": "C:\\samples"}
+      "env": {"BN_EXTENSIONS_PATH": "C:\\path\\to\\bn-extensions", "BN_ORCH_ALLOWED_ROOTS": "C:\\samples"}
     }
   }
 }
 ```
 
 (`"command"` may be the full path of that Python, such as `"C:\\Python313\\python.exe"` or
-`"/home/me/venv/bin/python"`.)
+`"/path/to/venv/bin/python"`.)
 
 ### Together with a Binary Ninja MCP server
 
@@ -241,7 +245,7 @@ MCP tools that provide its data (its `bn_sources`, shown in its description and 
     "bn-orchestrator": {
       "command": "bn-orchestrator-mcp",
       "env": {
-        "BN_EXTENSIONS_PATH": "C:\\Tools\\bn-extensions",
+        "BN_EXTENSIONS_PATH": "C:\\path\\to\\bn-extensions",
         "BN_ORCH_ALLOWED_ROOTS": "C:\\samples"
       }
     }
@@ -321,10 +325,10 @@ plugin whose core is not found (or does not import) answer `plugin_unavailable`,
 
 ## Tool catalog
 
-188 tools: 6 `orchestrator.*` tools ([built-in tools](#built-in-tools) and
-[meta-tools](#orchestration-meta-tools)) and 182 plugin tools, of which 80 read a file (`raw_bytes`), 47
-take Binary Ninja data (`bn_analysis`) and 55 need only their arguments (`none`). Counting the
-orchestrator's own: 82 `raw_bytes`, 47 `bn_analysis`, 59 `none`. Each tool's description and argument
+187 tools: 6 `orchestrator.*` tools ([built-in tools](#built-in-tools) and
+[meta-tools](#orchestration-meta-tools)) and 181 plugin tools, of which 82 read a file (`raw_bytes`), 47
+take Binary Ninja data (`bn_analysis`) and 52 need only their arguments (`none`). Counting the
+orchestrator's own: 84 `raw_bytes`, 47 `bn_analysis`, 56 `none`. Each tool's description and argument
 schema (`tools/list`, `orchestrator.list_capabilities`) say exactly what it takes and returns; the purpose
 column is its title.
 
@@ -334,8 +338,7 @@ column is its title.
 
 | plugin | tool | requirement | purpose |
 |--------|------|-------------|---------|
-| pe-triage (PE Anomaly Triage) | `pe-triage.identify_packer` | `raw_bytes` | Identify the packer and compiler of a PE file |
-|  | `pe-triage.list_exports` | `raw_bytes` | List PE exports with the ordinal base and directory problems |
+| pe-triage (PE Anomaly Triage) | `pe-triage.list_exports` | `raw_bytes` | List PE exports with the ordinal base and directory problems |
 |  | `pe-triage.list_imports` | `raw_bytes` | List PE imports with the imphash and per-DLL counts |
 |  | `pe-triage.list_resources` | `raw_bytes` | List the resources of a PE file |
 |  | `pe-triage.parse_rich_header` | `raw_bytes` | Decode the Rich header of a PE file |
@@ -422,11 +425,11 @@ column is its title.
 | ordinal-resolver (Ordinal Resolver) | `ordinal-resolver.list_exports` | `raw_bytes` | List a DLL's exports by ordinal |
 |  | `ordinal-resolver.parse_map` | `raw_bytes` | Parse an ordinal map, import library or .def file |
 |  | `ordinal-resolver.resolve_imports` | `raw_bytes` | Resolve a PE file's imports by ordinal |
-|  | `ordinal-resolver.resolve_ordinals` | `none` | Look up ordinals in the bundled maps |
+|  | `ordinal-resolver.resolve_ordinals` | `raw_bytes` | Look up ordinals in a map, import library or .def file |
 |  | `ordinal-resolver.resolve_symbols` | `bn_analysis` | Resolve ordinal placeholder symbols from Binary Ninja |
-| syscall-resolver (Windows Syscall Resolver) | `syscall-resolver.list_builds` | `none` | List the builds of the SSN database |
+| syscall-resolver (Windows Syscall Resolver) | `syscall-resolver.list_builds` | `raw_bytes` | List the builds in an SSN table file |
 |  | `syscall-resolver.parse_ssn_table` | `raw_bytes` | Extract the SSN table of a syscall DLL |
-|  | `syscall-resolver.resolve_syscalls` | `none` | Resolve SSNs and syscall names |
+|  | `syscall-resolver.resolve_syscalls` | `raw_bytes` | Resolve SSNs and syscall names |
 |  | `syscall-resolver.scan` | `raw_bytes` | Find Windows syscall stubs in a file |
 |  | `syscall-resolver.scan_regions` | `bn_analysis` | Find Windows syscall stubs in view bytes |
 | com-guid-resolver (COM GUID Resolver) | `com-guid-resolver.find_guids` | `raw_bytes` | Find known COM GUIDs in a file |
@@ -673,33 +676,38 @@ within fixed limits:
 - **Tools are read-only.** No tool writes, renames or deletes a file. What a core produces from a file (an
   unpacked image, a rebuilt PE, an extracted member, a symbol file) is reported by size, SHA-256 and
   format, never written to disk and never returned in bulk.
-- **Plugin cores are isolated.** They are imported from their checkouts without modifying `sys.path` (a
-  plugin cannot shadow the standard library) and without running the plugins' Binary Ninja glue; an
-  attempt by a core to import `binaryninja` fails. A missing or broken plugin makes its tools report
-  `plugin_unavailable`; it never takes the server down, and a core that is slow to import delays only
+- **Plugin cores are isolated.** They are imported from their checkouts without modifying `sys.path` (a plugin
+  cannot shadow the standard library) and without running the plugins' Binary Ninja glue; while a core is
+  being imported, an attempt by it to import `binaryninja` fails. A missing or broken plugin makes its tools
+  report `plugin_unavailable`; it never takes the server down, and a core that is slow to import delays only
   its own plugin's calls.
-- **Everything is bounded**: message size, argument depth and size, file size and files per call (4),
-  response size, list and string lengths, time per call and concurrency. A call that overruns its time
-  limit is abandoned: Python cannot stop a thread, so it runs on in a daemon thread that keeps occupying
-  its concurrency slot until its code returns (cores that take a stop callback get one and stop at the
-  deadline; a call runs on only in code that does not check), but it never blocks the protocol and never
-  keeps the process alive after the client disconnects. The same holds for a call the client cancels.
-  `orchestrator.status` lists the calls given up on that still run, and the "no worker became free" error
-  names them; if they hold every worker, restart the server (in Claude Code: `/mcp`, then reconnect).
+- **Everything is bounded**: message size, argument depth and size, file size and files per call (4; each step
+  of `orchestrator.run_pipeline` counts its own), response size, list and string lengths, time per call and
+  concurrency. A call that overruns its time limit is abandoned: Python cannot stop a thread, so it runs on in
+  a daemon thread that keeps occupying its concurrency slot until its code returns (cores that take a stop
+  callback get one and stop at the deadline; a call runs on only in code that does not check), but it never
+  blocks the protocol and never keeps the process alive after the client disconnects. The same holds for a
+  call the client cancels. `orchestrator.status` lists the calls given up on that still run, and the "no
+  worker became free" error names them; if they hold every worker, restart the server (in Claude Code: `/mcp`,
+  then reconnect).
 - **Incoming messages are bounded before they are parsed.** A message with more than 1,000,000 objects and
-  arrays or 4,000,000 values is refused unparsed (`-32600`; brackets and commas inside strings do not
-  count); `tools/call` requests in progress are limited (by default 32 calls, or 8 per worker, and 128 MiB
-  of requests), and a request beyond that is answered at once with `-32000` (server busy); a request id
-  still in use is refused (`-32600`).
-- **Decompression and parsing are bounded.** Decompressed and unpacked data never exceed
-  `BN_ORCH_MAX_FILE_BYTES` per call; JSON read from files (ordinal maps, SSN databases) is refused unparsed
-  when it holds more objects and arrays than a valid document can; whole-document parsers stop at
-  `BN_ORCH_MAX_DOCUMENT_BYTES`.
-- **Long C-level calls are bounded.** Python's regex engine holds the GIL for a whole search, which stalls
-  every other thread, the protocol included. `deep-search` bounds the work of every regex call from the
-  expression itself (smaller blocks, the start of very long lines, for expressions that can rescan text
-  from every start position) and refuses expressions too costly for any useful buffer; argument schema
-  patterns are anchored and repeat no group without a bound.
+  arrays or 4,000,000 values is refused unparsed (`-32600`; brackets and commas inside strings do not count);
+  `tools/call` requests in progress are limited (by default 32 calls, or 8 per worker, and 128 MiB of
+  requests), and a request beyond that is answered at once with `-32000` (server busy); a request id still in
+  use is refused (`-32600`).
+- **Decompression and parsing are bounded.** Decompressed and unpacked data are capped: by
+  `BN_ORCH_MAX_FILE_BYTES` where a tool takes a size, and otherwise by the core's own limit (SSN databases 32
+  MiB, ordinal maps 16 MiB, mapped images 256 MiB); a gzip SSN database holds at most 64 gzip members; JSON
+  read from files (ordinal maps, SSN databases) is refused unparsed when it holds more objects and arrays than
+  a valid document can; whole-document parsers stop at `BN_ORCH_MAX_DOCUMENT_BYTES`.
+- **Long regular-expression calls are bounded in deep-search and in the adapters' own scans.** Python's regex
+  engine holds the GIL for a whole search, which stalls every other thread, the protocol included.
+  `deep-search` bounds the work of every regex call from the expression itself (smaller blocks, the start of
+  very long lines, for expressions that can rescan text from every start position) and refuses expressions too
+  costly for any useful buffer; argument schema patterns are anchored and repeat no group without a bound. The
+  adapters' own scans of whole code ranges (exception-flow) run in 1 MiB windows that overlap by the longest
+  match and check the deadline between windows; scans inside the plugin cores are bounded only by the cores
+  themselves.
 - The package never uses `eval`, `exec`, subprocesses, sockets or other network access.
 - Standard output is reserved for the protocol; stray output from any code goes to stderr.
 
@@ -715,7 +723,9 @@ BN_EXTENSIONS_PATH=~/bn-extensions BN_ORCH_REAL_BINARIES=1 python -m pytest   # 
 Adapter tests need the plugin checkouts: they look in `BN_EXTENSIONS_PATH` and in the suite directory
 around this repository, and skip when a plugin is missing -- unless `BN_ORCH_REQUIRE_PLUGINS=1` is set
 (as CI does), which makes them fail instead. Tests that read uncontrolled system binaries run only with
-`BN_ORCH_REAL_BINARIES=1`; everything else uses bundled synthetic fixtures (`tests/fixtures/`). CI
+`BN_ORCH_REAL_BINARIES=1`, and the test on real UPX output only with `UPX_UNPACKER_CORPUS` naming a
+directory of the upx-unpacker corpus files (which that plugin does not distribute; its
+`tests/corpus/PROVENANCE.md` says why); everything else uses bundled synthetic fixtures (`tests/fixtures/`). CI
 (`.github/workflows/ci.yml`) runs the matrix ubuntu/macOS/Windows x Python 3.10-3.13 against the plugin
 tags named in the manifest fragments and checks the coverage of the whole package and of every adapter
 module (at least 90 % line+branch each).

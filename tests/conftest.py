@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import textwrap
 from typing import Dict, Iterator, Optional
 
@@ -19,6 +20,10 @@ import pytest
 from bn_orchestrator import plugins
 from bn_orchestrator.config import Config
 from bn_orchestrator.registry import Registry
+
+# Tests import this module as ``conftest`` (``tests/`` is on sys.path) and monkeypatch its settings; under
+# ``--import-mode=importlib`` pytest loads it under another name, so make both names the same module.
+sys.modules.setdefault("conftest", sys.modules[__name__])
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(TESTS_DIR)

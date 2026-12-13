@@ -2,7 +2,9 @@
 
 Every input is synthetic and built here: PE images with import, delay-load import, export and debug
 directories, an MSF 7.00 program database, a COFF import library, a module-definition file and map
-documents.  Tests that read real system binaries are gated behind BN_ORCH_REAL_BINARIES.
+documents.  The plugin bundles no ordinal maps, so every name a tool reports comes from one of these
+inputs; the names in the map documents are invented.  Tests that read real system binaries are gated
+behind BN_ORCH_REAL_BINARIES.
 """
 
 from __future__ import annotations
@@ -222,6 +224,22 @@ MAP_DOCUMENT = {
     ],
 }
 DEF_TEXT = b"LIBRARY contoso\nEXPORTS\n  ContosoInit @7\n  ContosoHidden @9 NONAME\n  NotByOrdinal\n"
+#: A synthetic map for the modules APP_IMPORTS imports from Windows DLLs (invented names: no real map data).
+WINSOCK_MAP = {
+    "format": "ordinal-resolver-map",
+    "version": 1,
+    "source": "synthetic winsock test map",
+    "tables": [
+        {"module": "ws2_32", "arch": "any", "ordinals": {"3": "SynthClose", "23": "SynthSocket", "115": "SynthStartup"},
+         "candidates": {"30": ["SynthFoldA", "SynthFoldB"]}},
+        {"module": "ws2_32", "arch": "x86", "ordinals": {"23": "SynthSocket32"}},
+        {"module": "ws2_32", "arch": "x64", "ordinals": {"23": "SynthSocket64"}},
+        {"module": "oleaut32", "arch": "any", "ordinals": {"2": "SynthAllocString"}},
+    ],
+}
+#: MAP_DOCUMENT plus a name for synth.dll's ordinal 1 that disagrees with the DLL's own export (Alpha).
+CONFLICTING_MAP = dict(MAP_DOCUMENT, tables=MAP_DOCUMENT["tables"] + [
+    {"module": "synth", "arch": "any", "ordinals": {"1": "MapAlpha"}}])
 
 APP_IMPORTS = [
     ("WS2_32.dll", [23, 115, 60000, "bind"]),
@@ -254,6 +272,11 @@ def dll(tmp_path):
     return write(tmp_path, "synth.dll", data), rvas
 
 
+@pytest.fixture
+def winsock_map(tmp_path):
+    return write(tmp_path, "winsock.json", json.dumps(WINSOCK_MAP).encode())
+
+
 def call(registry, tool: str, **arguments):
     return registry.dispatch(f"ordinal-resolver.{tool}", arguments)
 
@@ -282,7 +305,7 @@ def test_tool_specs_are_valid_and_match_the_manifest():
         "ordinal-resolver.resolve_symbols": "bn_analysis",
         "ordinal-resolver.list_exports": "raw_bytes",
         "ordinal-resolver.parse_map": "raw_bytes",
-        "ordinal-resolver.resolve_ordinals": "none",
+        "ordinal-resolver.resolve_ordinals": "raw_bytes",  # no bundled maps: it reads the map source it is given
     }
     fragment = next(item for item in load_fragments() if item["plugin_id"] == PLUGIN)
     assert fragment["package"] == adapter.PACKAGE == plugins.KNOWN_PLUGINS[PLUGIN]
@@ -290,19 +313,37 @@ def test_tool_specs_are_valid_and_match_the_manifest():
     assert listed == {(s.name, s.requirement, s.bn_sources) for s in adapter.TOOLS}
 
 
-def test_missing_plugin_still_lists_the_tools(registry, app):
+def test_missing_plugin_still_lists_the_tools(registry, app, winsock_map):
     for name in TOOL_NAMES:
         assert registry.get(name) is not None
     result = registry.dispatch("ordinal-resolver.resolve_imports", {"path": app})
     assert result["ok"] is False and result["error"]["code"] == "plugin_unavailable"
-    result = registry.dispatch("ordinal-resolver.resolve_ordinals", {"module": "ws2_32"})
+    result = registry.dispatch("ordinal-resolver.resolve_ordinals", {"path": winsock_map, "module": "ws2_32"})
     assert result["error"]["code"] == "plugin_unavailable"
+
+
+def test_no_tool_offers_bundled_maps():
+    """The plugin dropped its bundled maps: no argument may still promise them."""
+    for spec in adapter.TOOLS:
+        assert "use_bundled" not in spec.input_schema["properties"], spec.name
+        assert "bundled_modules" not in spec.data_schema.get("properties", {}), spec.name
+        for schema in spec.input_schema["properties"].values():
+            assert "bundled maps" not in schema["description"], spec.name
+        assert "bundled maps" not in spec.description and "maps bundled with" not in spec.description, spec.name
+
+
+def test_the_removed_use_bundled_option_is_refused(registry_or, app):
+    result = call(registry_or, "resolve_imports", path=app, use_bundled=True)
+    assert result["error"]["code"] == "invalid_input" and "use_bundled" in result["error"]["message"]
+    result = call(registry_or, "resolve_symbols", analysis={"imports": []}, use_bundled=False)
+    assert result["error"]["code"] == "invalid_input" and "use_bundled" in result["error"]["message"]
 
 
 # ---------------------------------------------------------------------------------------------- resolve_imports
 
 
-def test_resolve_imports_with_the_bundled_maps(registry_or, app):
+def test_resolve_imports_without_a_source_names_nothing(registry_or, app):
+    """No maps are bundled: the imports by ordinal are listed, and every one stays unresolved (and says why)."""
     result = call(registry_or, "resolve_imports", path=app)
     assert result["ok"] is True, result["error"]
     data = result["data"]
@@ -310,23 +351,42 @@ def test_resolve_imports_with_the_bundled_maps(registry_or, app):
     assert data["counts"] == {"thunks": 11, "by_ordinal": 10, "by_name": 1, "delayed": 1}
     rows = by_placeholder(result)
     socket = rows["Ordinal_WS2_32_23"]
-    assert socket["status"] == "resolved" and socket["new_name"] == "socket" and socket["origin"] == "bundled"
+    assert socket["status"] == "unresolved" and socket["reason"] == "no_map_for_the_module"
+    assert socket["fixable"] is True and socket["new_name"] is None and socket["origin"] is None
+    assert rows["#9"]["reason"] == "module_unknown" and rows["#9"]["fixable"] is False
+    assert data["summary"] == {"resolved": 0, "unresolved": 10, "mismatches": 0,
+                               "unresolved_by_reason": {"module_unknown": 1, "no_map_for_the_module": 9}}
+    assert data["sources"] == [] and data["conflicts"] == []
+    assert all(row["map_entries"] == 0 for row in data["modules"])
+    assert any("bundles none" in warning and "dll_path" in warning for warning in result["warnings"])
+
+
+def test_resolve_imports_with_a_map(registry_or, app, winsock_map):
+    result = call(registry_or, "resolve_imports", path=app, map_path=winsock_map)
+    assert result["ok"] is True, result["error"]
+    data = result["data"]
+    rows = by_placeholder(result)
+    socket = rows["Ordinal_WS2_32_23"]
+    assert socket["status"] == "resolved" and socket["origin"] == "winsock.json"
+    assert socket["new_name"] == "SynthSocket64"  # the x64 table wins over the "any" table for an x64 image
     assert socket["module"] == "ws2_32" and socket["ordinal"] == 23 and socket["address"].startswith("0x14000")
-    assert rows["Ordinal_WS2_32_115"]["new_name"] == "WSAStartup"
+    assert rows["Ordinal_WS2_32_115"]["new_name"] == "SynthStartup"
     missing = rows["Ordinal_WS2_32_60000"]
     assert missing["status"] == "unresolved" and missing["reason"] == "ordinal_missing_from_the_map"
     assert missing["fixable"] is True and "not #60000" in missing["detail"]
     assert rows["Ordinal_contoso_7"]["reason"] == "no_map_for_the_module"
     assert rows["#9"]["reason"] == "module_unknown" and rows["#9"]["fixable"] is False
     delayed = rows["Ordinal_OLEAUT32_2"]
-    assert delayed["delayed"] is True and delayed["new_name"] == "SysAllocString"
+    assert delayed["delayed"] is True and delayed["new_name"] == "SynthAllocString"
     assert data["summary"]["resolved"] == 3 and data["summary"]["unresolved"] == 7
     assert data["summary"]["unresolved_by_reason"]["no_map_for_the_module"] == 5
-    assert [row["kind"] for row in data["sources"]] == ["bundled"]
+    assert data["sources"] == [{"kind": "map", "name": "winsock.json", "modules": ["oleaut32", "ws2_32"], "arch": None,
+                                "relevant_entries": 4, "new_entries": 4, "skipped": None}]
     modules = {row["module"]: row for row in data["modules"]}
-    assert modules["ws2_32"]["imports"] == 3 and modules["ws2_32"]["map_entries"] > 40
+    assert modules["ws2_32"]["imports"] == 3 and modules["ws2_32"]["map_entries"] == 3
     assert modules[None]["imports"] == 1
     assert data["conflicts"] == [] and result["meta"]["truncated"] is False
+    assert not any("bundles none" in warning for warning in result["warnings"])
 
 
 def test_resolve_imports_pages_the_rows(registry_or, app):
@@ -338,35 +398,36 @@ def test_resolve_imports_pages_the_rows(registry_or, app):
 
 def test_resolve_imports_with_a_dll_and_a_map(registry_or, app, dll, tmp_path):
     dll_path, _rvas = dll
-    map_path = write(tmp_path, "contoso.json.gz", gzip.compress(json.dumps(MAP_DOCUMENT).encode(), mtime=0))
+    map_path = write(tmp_path, "contoso.json.gz", gzip.compress(json.dumps(CONFLICTING_MAP).encode(), mtime=0))
     result = call(registry_or, "resolve_imports", path=app, dll_path=dll_path, map_path=map_path, folded="first")
     assert result["ok"] is True, result["error"]
     rows = by_placeholder(result)
     assert rows["Ordinal_synth_1"]["new_name"] == "Alpha" and rows["Ordinal_synth_1"]["origin"] == "synth.dll"
     forwarded = rows["Ordinal_synth_5"]
-    assert forwarded["new_name"] == "socket_from_map"  # synth!#5 -> ws2_32!#23, named by the map (it wins)
+    assert forwarded["new_name"] == "socket_from_map"  # synth!#5 -> ws2_32!#23, named by the map
     assert "forwarded to ws2_32!#23" in forwarded["origin"]
     assert rows["Ordinal_synth_2"]["reason"] == "ordinal_missing_from_the_map"
     assert rows["Ordinal_contoso_7"]["new_name"] == "ContosoInit"
     folded = rows["Ordinal_contoso_8"]
     assert folded["new_name"] == "FoldX" and "FoldY" in folded["note"]
     assert rows["Ordinal_WS2_32_23"]["new_name"] == "socket_from_map"
+    assert rows["Ordinal_WS2_32_115"]["reason"] == "ordinal_missing_from_the_map"  # nothing else names ws2_32
     sources = {row["kind"]: row for row in result["data"]["sources"]}
-    assert set(sources) == {"dll", "map", "bundled"}
+    assert set(sources) == {"dll", "map"}
     assert sources["dll"]["modules"] == ["synth"] and sources["dll"]["arch"] == "x64"
-    assert sources["map"]["modules"] == ["contoso", "ws2_32"] and sources["map"]["new_entries"] == 2
-    conflicts = result["data"]["conflicts"]
-    assert {"module": "ws2_32", "ordinal": 23, "kept": "socket_from_map", "kept_origin": "contoso.json.gz",
-            "other": "socket", "other_origin": "bundled"} in conflicts
+    assert sources["map"]["modules"] == ["contoso", "synth", "ws2_32"]
+    assert sources["map"]["relevant_entries"] == 3 and sources["map"]["new_entries"] == 2  # the DLL keeps synth!#1
+    assert result["data"]["conflicts"] == [{"module": "synth", "ordinal": 1, "kept": "Alpha", "kept_origin": "synth.dll",
+                                            "other": "MapAlpha", "other_origin": "contoso.json.gz"}]
     assert any("forwarded by ordinal" in warning for warning in result["warnings"])
 
 
 def test_resolve_imports_folded_report_lists_candidates(registry_or, app, tmp_path):
     map_path = write(tmp_path, "contoso.json", json.dumps(MAP_DOCUMENT).encode())
-    rows = by_placeholder(call(registry_or, "resolve_imports", path=app, map_path=map_path, use_bundled=False))
+    rows = by_placeholder(call(registry_or, "resolve_imports", path=app, map_path=map_path))
     assert rows["Ordinal_contoso_8"]["reason"] == "identical_code_folding"
     assert "FoldX, FoldY" in rows["Ordinal_contoso_8"]["detail"]
-    assert rows["Ordinal_WS2_32_115"]["reason"] == "ordinal_missing_from_the_map"  # no bundled maps
+    assert rows["Ordinal_WS2_32_115"]["reason"] == "ordinal_missing_from_the_map"  # the map names only #23
 
 
 @pytest.mark.parametrize("name, data", [("contoso.lib", build_import_library()), ("contoso.def", DEF_TEXT)])
@@ -401,7 +462,8 @@ def test_resolve_imports_warns_about_sources_that_do_not_apply(registry_or, tmp_
     unrelated = write(tmp_path, "contoso.def", DEF_TEXT)
     result = call(registry_or, "resolve_imports", path=app, map_path=unrelated)
     assert any("names contoso" in warning for warning in result["warnings"])
-    assert by_placeholder(result)["Ordinal_WS2_32_23"]["new_name"] == "socket"
+    row = by_placeholder(result)["Ordinal_WS2_32_23"]
+    assert row["status"] == "unresolved" and row["reason"] == "no_map_for_the_module"  # nothing else is consulted
 
 
 def test_resolve_imports_skips_a_dll_of_another_architecture(registry_or, app, tmp_path):
@@ -415,12 +477,14 @@ def test_resolve_imports_skips_a_dll_of_another_architecture(registry_or, app, t
     assert any("used anyway" in warning for warning in forced["warnings"])
 
 
-def test_resolve_imports_of_a_pe32_image(registry_or, tmp_path):
-    data = build_importer([("WS2_32.dll", [23, "bind"])], pe32_plus=False, machine=0x014C, image_base=0x400000)
-    result = call(registry_or, "resolve_imports", path=write(tmp_path, "x86.exe", data))
+def test_resolve_imports_of_a_pe32_image(registry_or, tmp_path, winsock_map):
+    data = build_importer([("WS2_32.dll", [23, 115, "bind"])], pe32_plus=False, machine=0x014C, image_base=0x400000)
+    result = call(registry_or, "resolve_imports", path=write(tmp_path, "x86.exe", data), map_path=winsock_map)
     assert result["data"]["image"] == {"machine": "0x014c", "arch": "x86", "pe32_plus": False,
                                        "image_base": "0x400000"}
-    assert by_placeholder(result)["Ordinal_WS2_32_23"]["new_name"] == "socket"
+    rows = by_placeholder(result)
+    assert rows["Ordinal_WS2_32_23"]["new_name"] == "SynthSocket32"  # the x86 table wins for an x86 image
+    assert rows["Ordinal_WS2_32_115"]["new_name"] == "SynthStartup"  # the "any" table fills the rest
 
 
 def test_resolve_imports_without_imports_by_ordinal(registry_or, tmp_path, tiny_pe):
@@ -470,37 +534,23 @@ def test_resolve_imports_rejects_bad_sources(registry_or, app, dll, tmp_path):
     assert result["error"]["code"] == "file_not_found"
 
 
-def test_bundled_map_failure_is_a_warning(registry_or, app, monkeypatch):
-    ordinal_map = plugins.import_core(PLUGIN, adapter.PACKAGE, "ordinal_map")
-    errors = plugins.import_core(PLUGIN, adapter.PACKAGE, "errors")
-
-    def broken(*args, **kwargs):
-        raise errors.ParseError("corrupt gzip data")
-
-    monkeypatch.setattr(ordinal_map, "load_bundled_maps", broken)
-    result = call(registry_or, "resolve_imports", path=app)
-    assert result["ok"] is True and result["data"]["summary"]["resolved"] == 0
-    assert any("bundled maps could not be read" in warning for warning in result["warnings"])
-    lookup = call(registry_or, "resolve_ordinals", module="ws2_32")
-    assert lookup["error"]["code"] == "analysis_failed"
+def test_unreadable_map_source_is_an_analysis_error(registry_or, app, tmp_path):
+    """A damaged map file fails the call: no bundled fallback could quietly stand in for it."""
+    damaged = write(tmp_path, "damaged.json.gz", b"\x1f\x8b\x08\x00broken")
+    for tool, arguments in (("resolve_imports", {"path": app, "map_path": damaged}),
+                            ("resolve_symbols", {"analysis": {"imports": []}, "map_path": damaged}),
+                            ("resolve_ordinals", {"path": damaged})):
+        result = call(registry_or, tool, **arguments)
+        assert result["error"]["code"] == "analysis_failed", (tool, result["error"])
+        assert "cannot be read as an ordinal map source" in result["error"]["message"]
 
 
-def test_unreadable_bundled_directory_is_an_analysis_error(registry_or, monkeypatch):
-    ordinal_map = plugins.import_core(PLUGIN, adapter.PACKAGE, "ordinal_map")
-
-    def broken(*args, **kwargs):
-        raise OSError("data directory missing")
-
-    monkeypatch.setattr(ordinal_map, "bundled_modules", broken)
-    result = call(registry_or, "resolve_ordinals", module="ws2_32", ordinals=[23])
-    assert result["error"]["code"] == "analysis_failed" and "data directory missing" in result["error"]["message"]
-
-
-def test_long_lists_are_capped(registry_or, app, tmp_path, monkeypatch):
+def test_long_lists_are_capped(registry_or, app, dll, tmp_path, monkeypatch):
     monkeypatch.setattr(adapter, "MAX_CONFLICTS", 0)
     monkeypatch.setattr(adapter, "MAX_MODULE_ROWS", 1)
-    map_path = write(tmp_path, "contoso.json", json.dumps(MAP_DOCUMENT).encode())
-    result = call(registry_or, "resolve_imports", path=app, map_path=map_path)
+    dll_path, _rvas = dll
+    map_path = write(tmp_path, "contoso.json", json.dumps(CONFLICTING_MAP).encode())
+    result = call(registry_or, "resolve_imports", path=app, dll_path=dll_path, map_path=map_path)
     assert result["data"]["conflicts"] == [] and len(result["data"]["modules"]) == 1
     assert result["meta"]["truncated"] is True
     assert any("source conflicts" in w for w in result["warnings"]) and any("modules" in w for w in result["warnings"])
@@ -523,12 +573,13 @@ def test_dll_with_ordinals_past_0xffff_is_not_an_internal_error(registry_or, app
     assert not any("forwarded by ordinal" in warning for warning in result["warnings"])
 
 
-def test_image_base_near_2_64_wraps_instead_of_failing(registry_or, tmp_path):
+def test_image_base_near_2_64_wraps_instead_of_failing(registry_or, tmp_path, winsock_map):
     data = build_importer([("WS2_32.dll", [23])], image_base=0xFFFFFFFFFFFFF000)
-    result = call(registry_or, "resolve_imports", path=write(tmp_path, "wrap.exe", data))
+    result = call(registry_or, "resolve_imports", path=write(tmp_path, "wrap.exe", data), map_path=winsock_map)
     assert result["ok"] is True, result["error"]
     row = by_placeholder(result)["Ordinal_WS2_32_23"]
-    assert row["new_name"] == "socket" and int(row["address"], 16) == (0xFFFFFFFFFFFFF000 + int(row["iat_rva"], 16)) % 2**64
+    assert row["new_name"] == "SynthSocket64"
+    assert int(row["address"], 16) == (0xFFFFFFFFFFFFF000 + int(row["iat_rva"], 16)) % 2**64
     assert any("wrap around" in warning for warning in result["warnings"])
 
 
@@ -554,32 +605,55 @@ def symbol_rows(result):
     return {row["name"]: row for row in result["data"]["results"]["items"]}
 
 
-def test_resolve_symbols(registry_or):
-    result = call(registry_or, "resolve_symbols", analysis=SYMBOLS)
+def test_resolve_symbols(registry_or, winsock_map):
+    result = call(registry_or, "resolve_symbols", analysis=SYMBOLS, map_path=winsock_map)
     assert result["ok"] is True, result["error"]
     assert result["meta"]["analysis_source"] == "caller_supplied"
     data = result["data"]
     assert data["arch"] == "x64"
     assert data["counts"] == {"symbols": 7, "placeholders": 5, "ignored": 2, "by_ordinal": 1}
     rows = symbol_rows(result)
-    assert rows["Ordinal_WS2_32_23"]["new_name"] == "socket" and rows["Ordinal_WS2_32_23"]["kind"] == "ImportAddressSymbol"
-    assert rows["__imp_Ordinal_WS2_32_115"]["new_name"] == "__imp_WSAStartup"
-    assert rows["__imp_Ordinal_WS2_32_115"]["target"] == "WSAStartup"
-    assert rows["#2"]["new_name"] == "SysAllocString" and rows["#2"]["address"] == "0x140003010"
+    socket = rows["Ordinal_WS2_32_23"]
+    assert socket["new_name"] == "SynthSocket64" and socket["kind"] == "ImportAddressSymbol"
+    assert socket["origin"] == "winsock.json"
+    assert rows["__imp_Ordinal_WS2_32_115"]["new_name"] == "__imp_SynthStartup"
+    assert rows["__imp_Ordinal_WS2_32_115"]["target"] == "SynthStartup"
+    assert rows["#2"]["new_name"] == "SynthAllocString" and rows["#2"]["address"] == "0x140003010"
     assert rows["Ordinal_WS2_32_19"]["reason"] == "name_and_recorded_ordinal_disagree"
     mismatch = rows["closesocket_wrong"]
-    assert mismatch["status"] == "mismatch" and mismatch["expected"] == "closesocket"
-    assert mismatch["reason"] == "name_disagrees_with_map"
+    assert mismatch["status"] == "mismatch" and mismatch["expected"] == "SynthClose"
+    assert mismatch["reason"] == "name_disagrees_with_map" and mismatch["origin"] == "winsock.json"
+    assert mismatch["detail"] == "winsock.json names ws2_32!#3 SynthClose"
     assert rows["Ordinal_contoso_7"]["reason"] == "no_map_for_the_module"
     assert "ExitProcess" not in rows
     assert data["summary"]["mismatches"] == 1 and data["summary"]["resolved"] == 3
+    assert [row["kind"] for row in data["sources"]] == ["map"]
 
 
-def test_resolve_symbols_renames_mismatches_on_request(registry_or):
-    result = call(registry_or, "resolve_symbols", analysis=SYMBOLS, rename_mismatched=True)
+def test_resolve_symbols_without_a_map_file_checks_no_names(registry_or, dll):
+    """Without map_path there is no reference for names Binary Ninja assigned itself (a DLL is not one, as in
+    the plugin), so no mismatch is reported; without any source no placeholder is named."""
+    result = call(registry_or, "resolve_symbols", analysis=SYMBOLS)
+    assert result["ok"] is True, result["error"]
+    data = result["data"]
+    assert data["counts"] == {"symbols": 7, "placeholders": 5, "ignored": 2, "by_ordinal": 1}
+    rows = symbol_rows(result)
+    assert "closesocket_wrong" not in rows
+    assert rows["Ordinal_WS2_32_23"]["status"] == "unresolved" and rows["Ordinal_WS2_32_23"]["fixable"] is True
+    assert data["summary"]["resolved"] == 0 and data["summary"]["mismatches"] == 0 and data["sources"] == []
+    assert any("bundles none" in warning for warning in result["warnings"])
+    dll_path, _rvas = dll
+    with_dll = call(registry_or, "resolve_symbols", analysis=SYMBOLS, dll_path=dll_path)
+    assert with_dll["ok"] is True and with_dll["data"]["summary"]["mismatches"] == 0
+
+
+def test_resolve_symbols_renames_mismatches_on_request(registry_or, winsock_map):
+    planner = plugins.import_core(PLUGIN, adapter.PACKAGE, "planner")
+    result = call(registry_or, "resolve_symbols", analysis=SYMBOLS, map_path=winsock_map, rename_mismatched=True)
     row = symbol_rows(result)["closesocket_wrong"]
-    assert row["status"] == "resolved" and row["new_name"] == "closesocket" and row["expected"] == "closesocket"
-    assert "disagrees with the bundled map" in row["note"]
+    assert row["status"] == "resolved" and row["new_name"] == "SynthClose" and row["expected"] == "SynthClose"
+    assert row["note"] == planner.NOTE_MISMATCH and "bundled" not in row["note"]
+    assert row["origin"] == "winsock.json"
 
 
 def test_resolve_symbols_with_a_map_and_folded_first(registry_or, tmp_path):
@@ -836,37 +910,77 @@ def test_parse_map_limits(registry_or, tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------------------------- resolve_ordinals
 
 
-def test_resolve_ordinals(registry_or):
-    result = call(registry_or, "resolve_ordinals", module="WS2_32.dll", ordinals=[23, 115, 65535], arch="amd64")
+def test_resolve_ordinals(registry_or, winsock_map):
+    result = call(registry_or, "resolve_ordinals", path=winsock_map, module="WS2_32.dll", ordinals=[23, 115, 65535],
+                  arch="amd64")
     assert result["ok"] is True, result["error"]
     data = result["data"]
+    assert data["kind"] == "map" and data["source"] == "synthetic winsock test map"
     assert data["module"] == "ws2_32" and data["arch"] == "x64" and data["has_map"] is True
-    assert data["arches"] == ["any"] and data["entry_count"] > 40 and data["bundled_modules"] is None
+    assert data["arches"] == ["any", "x86", "x64"] and data["modules"] == ["oleaut32", "ws2_32"]
+    assert data["entry_count"] == 3 and data["candidate_count"] == 1
     assert [(row["ordinal"], row["name"]) for row in data["results"]["items"]] == [
-        (23, "socket"), (115, "WSAStartup"), (65535, None)]
-    assert data["results"]["items"][0]["origin"] == "bundled"
-    assert any("65535" in w for w in result["warnings"])
+        (23, "SynthSocket64"), (115, "SynthStartup"), (65535, None)]  # the x64 table wins over "any"
+    assert data["results"]["items"][0]["origin"] == "winsock.json"
+    assert any("65535" in w and "winsock.json" in w for w in result["warnings"])
+    assert result["meta"]["inputs"][0]["name"] == "winsock.json"
+    neutral = call(registry_or, "resolve_ordinals", path=winsock_map, module="ws2_32", ordinals=[23])
+    assert neutral["data"]["arch"] is None and neutral["data"]["results"]["items"][0]["name"] == "SynthSocket"
 
 
-def test_resolve_ordinals_lists_a_table_with_candidates(registry_or):
-    result = call(registry_or, "resolve_ordinals", module="mfc100", arch="x64", limit=5)
+def test_resolve_ordinals_lists_a_table_with_candidates(registry_or, winsock_map):
+    result = call(registry_or, "resolve_ordinals", path=winsock_map, module="ws2_32", limit=2)
     data = result["data"]
-    assert data["arches"] == ["x64"] and data["results"]["total"] > data["entry_count"]
-    folded = call(registry_or, "resolve_ordinals", module="mfc100", arch="x64", ordinals=[266])
-    row = folded["data"]["results"]["items"][0]
-    assert row["name"] is None and len(row["candidates"]) >= 2 and row["origin"] == "bundled"
+    assert data["results"]["total"] == 4 == data["entry_count"] + data["candidate_count"]
+    assert [row["ordinal"] for row in data["results"]["items"]] == [3, 23]
     assert result["meta"]["truncated"] is True
+    folded = call(registry_or, "resolve_ordinals", path=winsock_map, module="ws2_32", ordinals=[30])
+    row = folded["data"]["results"]["items"][0]
+    assert row == {"ordinal": 30, "name": None, "candidates": ["SynthFoldA", "SynthFoldB"], "origin": "winsock.json"}
+    assert folded["warnings"] == []
 
 
-def test_resolve_ordinals_honest_and_invalid(registry_or):
-    unknown = call(registry_or, "resolve_ordinals", module="contoso.dll", ordinals=[1])
-    assert unknown["ok"] is True and unknown["data"]["has_map"] is False
-    assert "ws2_32" in unknown["data"]["bundled_modules"] and unknown["data"]["results"]["items"][0]["name"] is None
-    assert any("no bundled map for contoso" in w for w in unknown["warnings"])
-    assert call(registry_or, "resolve_ordinals", module="ws2_32", arch="sparc")["error"]["code"] == "invalid_input"
-    assert call(registry_or, "resolve_ordinals", module="\x01")["error"]["code"] == "invalid_input"
-    assert call(registry_or, "resolve_ordinals", module="ws2_32", ordinals=[70000])["error"]["code"] == "invalid_input"
-    assert call(registry_or, "resolve_ordinals", module="ws2_32", ordinals=[])["data"]["results"]["total"] == 0
+def test_resolve_ordinals_in_an_import_library_or_def_file(registry_or, tmp_path):
+    lib = write(tmp_path, "contoso.lib", build_import_library())
+    x86 = call(registry_or, "resolve_ordinals", path=lib, ordinals=[7, 3], arch="x86")  # one module: no module needed
+    assert x86["ok"] is True, x86["error"]
+    data = x86["data"]
+    assert data["kind"] == "import_library" and data["module"] == "contoso" and data["arches"] == ["x86", "x64"]
+    assert [(row["ordinal"], row["name"]) for row in data["results"]["items"]] == [(7, "ContosoInit"), (3, None)]
+    assert any("1 ordinal(s) of contoso are not in contoso.lib for x86: 3" in w for w in x86["warnings"])
+    neutral = call(registry_or, "resolve_ordinals", path=lib, ordinals=[7])
+    assert neutral["data"]["results"]["items"][0]["name"] is None  # the library has per-architecture tables only
+    assert any("tables for contoso for x86/x64 only" in w for w in neutral["warnings"])
+    definition = call(registry_or, "resolve_ordinals", path=write(tmp_path, "contoso.def", DEF_TEXT))
+    assert definition["data"]["kind"] == "module_definition" and definition["data"]["arches"] == ["any"]
+    assert [(row["ordinal"], row["name"]) for row in definition["data"]["results"]["items"]] == [
+        (7, "ContosoInit"), (9, "ContosoHidden")]
+    nolib = call(registry_or, "resolve_ordinals", path=write(tmp_path, "nolib.def", b"EXPORTS\n  Foo @3\n"),
+                 module="bar.dll")
+    assert nolib["data"]["module"] == "bar" and nolib["data"]["results"]["items"][0]["name"] == "Foo"
+
+
+def test_resolve_ordinals_honest_and_invalid(registry_or, tmp_path, tiny_pe, winsock_map):
+    unknown = call(registry_or, "resolve_ordinals", path=winsock_map, module="contoso.dll", ordinals=[1])
+    assert unknown["ok"] is True and unknown["data"]["has_map"] is False and unknown["data"]["arches"] == []
+    assert unknown["data"]["module"] == "contoso" and unknown["data"]["results"]["items"][0]["name"] is None
+    assert any("has no table for contoso; it covers oleaut32/ws2_32" in w for w in unknown["warnings"])
+    several = call(registry_or, "resolve_ordinals", path=winsock_map)
+    assert several["error"]["code"] == "invalid_input" and "oleaut32/ws2_32" in several["error"]["message"]
+    assert "pass module" in several["error"]["message"]
+    empty = call(registry_or, "resolve_ordinals", path=write(tmp_path, "empty.lib", b"!<arch>\n"), ordinals=[1])
+    assert empty["ok"] is True and empty["data"]["module"] is None and empty["data"]["has_map"] is False
+    assert empty["data"]["results"]["items"] == [{"ordinal": 1, "name": None, "candidates": None, "origin": None}]
+    assert any("no ordinal tables" in w for w in empty["warnings"])
+    image = call(registry_or, "resolve_ordinals", path=tiny_pe)
+    assert image["error"]["code"] == "unsupported_binary" and "list_exports" in image["error"]["message"]
+    assert call(registry_or, "resolve_ordinals", module="ws2_32")["error"]["code"] == "invalid_input"  # no path
+    invalid = [{"module": "ws2_32", "arch": "sparc"}, {"module": "\x01"}, {"module": "ws2_32", "ordinals": [70000]}]
+    for arguments in invalid:
+        result = call(registry_or, "resolve_ordinals", path=winsock_map, **arguments)
+        assert result["error"]["code"] == "invalid_input", arguments
+    nothing = call(registry_or, "resolve_ordinals", path=winsock_map, module="ws2_32", ordinals=[])
+    assert nothing["data"]["results"]["total"] == 0
 
 
 # ---------------------------------------------------------------------------------------------- real binaries
@@ -877,41 +991,41 @@ SYSTEM32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
 
 @requires_real_binaries
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows system binaries")
-def test_real_notepad_resolves_its_comctl32_ordinals(plugin_registry):
+def test_real_notepad_lists_its_imports_by_ordinal(plugin_registry):
     registry = plugin_registry(PLUGIN, allowed_roots=(SYSTEM32,))
     result = call(registry, "resolve_imports", path=os.path.join(SYSTEM32, "notepad.exe"), limit=1000)
     assert result["ok"] is True, result["error"]
     data = result["data"]
     assert data["image"]["arch"] == "x64" and data["image"]["pe32_plus"] is True
     assert data["counts"]["by_name"] > 100
-    names = {row["new_name"] for row in data["imports"]["items"] if row["module"] == "comctl32"}
-    assert names <= {"LoadIconWithScaleDown", "SetWindowSubclass", "DefSubclassProc", "TaskDialogIndirect",
-                     "RemoveWindowSubclass", "TaskDialog", "InitCommonControlsEx"} and names
+    # No maps are bundled: without a DLL or map file every import by ordinal is listed and stays unresolved.
+    assert data["summary"]["resolved"] == 0 and data["sources"] == []
+    assert all(row["status"] == "unresolved" for row in data["imports"]["items"])
     exports = call(registry, "list_exports", path=os.path.join(SYSTEM32, "notepad.exe"))
     assert exports["ok"] is True and exports["data"]["present"] is False  # an executable exports nothing
     assert call(registry, "parse_map", path=os.path.join(SYSTEM32, "notepad.exe"))["error"]["code"] == "unsupported_binary"
+    assert call(registry, "resolve_ordinals", path=os.path.join(SYSTEM32, "notepad.exe"))["error"]["code"] == \
+        "unsupported_binary"
 
 
 @requires_real_binaries
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows system binaries")
-def test_real_cmd_resolves_its_delay_loaded_wldp_ordinals(plugin_registry):
+def test_real_cmd_resolves_its_delay_loaded_wldp_ordinals_with_the_dll(plugin_registry):
     registry = plugin_registry(PLUGIN, allowed_roots=(SYSTEM32,))
-    result = call(registry, "resolve_imports", path=os.path.join(SYSTEM32, "cmd.exe"), limit=1000)
+    result = call(registry, "resolve_imports", path=os.path.join(SYSTEM32, "cmd.exe"),
+                  dll_path=os.path.join(SYSTEM32, "wldp.dll"), limit=1000)
     assert result["ok"] is True, result["error"]
     rows = [row for row in result["data"]["imports"]["items"] if row["module"] == "wldp"]
-    for row in rows:  # cmd.exe delay-loads wldp.dll by ordinal; the bundled map names every such import Wldp*
-        assert row["delayed"] is True and row["status"] == "resolved" and row["new_name"].startswith("Wldp")
-    with_dll = call(registry, "resolve_imports", path=os.path.join(SYSTEM32, "cmd.exe"),
-                    dll_path=os.path.join(SYSTEM32, "wldp.dll"), limit=1000)
-    assert with_dll["ok"] is True, with_dll["error"]
-    by_dll = {row["placeholder"]: row["new_name"] for row in with_dll["data"]["imports"]["items"]
-              if row["module"] == "wldp"}
-    assert by_dll == {row["placeholder"]: row["new_name"] for row in rows}  # the DLL's exports agree with the map
+    for row in rows:  # cmd.exe delay-loads wldp.dll by ordinal; the DLL's own export table names the imports
+        assert row["delayed"] is True
+        if row["status"] == "resolved":
+            assert row["origin"] == "wldp.dll" and row["new_name"].startswith("Wldp")
+    assert result["data"]["sources"][0]["kind"] == "dll" and result["data"]["sources"][0]["name"] == "wldp.dll"
 
 
 @requires_real_binaries
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows system binaries")
-def test_real_ws2_32_exports_agree_with_the_bundled_map(plugin_registry):
+def test_real_ws2_32_exports_name_its_ordinals(plugin_registry):
     registry = plugin_registry(PLUGIN, allowed_roots=(SYSTEM32,))
     result = call(registry, "list_exports", path=os.path.join(SYSTEM32, "ws2_32.dll"), limit=5000)
     assert result["ok"] is True, result["error"]

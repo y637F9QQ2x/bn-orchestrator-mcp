@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import bisect
 import re
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from ..errors import AnalysisError, InputError
 from .base import (
@@ -116,14 +116,16 @@ class _Section:
     __slots__ = ("name", "rva", "virtual_size", "raw_size", "raw_offset", "characteristics", "data")
 
     def __init__(self, name: str, rva: int, virtual_size: int, raw_size: int, raw_offset: int,
-                 characteristics: int, data: bytes) -> None:
+                 characteristics: int, data: Union[bytes, memoryview]) -> None:
         self.name = name
         self.rva = rva
         self.virtual_size = virtual_size
         self.raw_size = raw_size
         self.raw_offset = raw_offset
         self.characteristics = characteristics
-        self.data = data  # the section's initialised bytes present in the file
+        # The section's initialised bytes present in the file: a zero-copy view of the file (sections may all
+        # point at the same large raw range), turned into bytes only at the bounded use sites.
+        self.data = data
 
     @property
     def executable(self) -> bool:
@@ -163,6 +165,7 @@ class _PeImage:
             raise AnalysisError(f"{name} has a PE signature but its section table is truncated")
         self.sections: List[_Section] = []
         self.clipped: List[str] = []
+        view = memoryview(data)
         for index in range(count):
             at = table + 40 * index
             raw_name = data[at:at + 8].split(b"\0", 1)[0]
@@ -170,7 +173,7 @@ class _PeImage:
             virtual_size, rva, raw_size, raw_offset = (_u(data, at + 8 + 4 * k, 4) or 0 for k in range(4))
             characteristics = _u(data, at + 36, 4) or 0
             length = raw_size if not virtual_size else min(raw_size, virtual_size)
-            content = data[raw_offset:raw_offset + length] if raw_offset < len(data) else b""
+            content = view[raw_offset:raw_offset + length] if raw_offset < len(data) else b""
             if len(content) < length:
                 self.clipped.append(label)
             self.sections.append(_Section(label, rva, virtual_size, raw_size, raw_offset, characteristics, content))
@@ -205,7 +208,7 @@ class _PeImage:
         section = self._section_at(rva)
         if section is not None:
             start = rva - section.rva
-            return section.data[start:start + size]
+            return bytes(section.data[start:start + size])
         if rva < self.headers_size:
             return self.data[rva:min(rva + size, self.headers_size)]
         return b""
@@ -348,7 +351,7 @@ def _find_kmdf(ctx: CallContext, image: _PeImage, wdf: Any, errors: Any) -> Tupl
     total = 0
     for section in image.sections:
         ctx.check()
-        blob = section.data[:WDF_REGION_BYTES]
+        blob = bytes(section.data[:WDF_REGION_BYTES])
         if total + len(blob) > WDF_TOTAL_BYTES:
             ctx.mark_truncated(f"the KMDF search stopped after {WDF_TOTAL_BYTES} bytes of section data")
             break
@@ -578,7 +581,7 @@ def _find_ioctl_tables(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
                      "scanned.")
             continue
         ctx.check()
-        blob = section.data[:TABLE_REGION_BYTES]
+        blob = bytes(section.data[:TABLE_REGION_BYTES])
         if total + len(blob) > TABLE_TOTAL_BYTES:
             ctx.mark_truncated(f"the table scan stopped after {TABLE_TOTAL_BYTES} bytes of data sections")
             break

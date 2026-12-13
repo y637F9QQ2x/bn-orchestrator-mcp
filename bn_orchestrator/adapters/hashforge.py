@@ -6,28 +6,24 @@ Six tools over the pure-stdlib core ``hashforge.core``:
   (``algorithms.BUILTIN_ALGORITHMS``, ``Algorithm.hash``, ``config.parse_custom_algorithms``).
 * ``hashforge.identify`` (none): find the algorithm, XOR/additive key or rotation behind known
   ``name = hash`` samples (``solver.identify``).
-* ``hashforge.resolve_hashes`` (none): look 32-bit values up in the export-name corpus
-  (``bundled.load_bundled_exports``, ``corpus.CorpusBuilder``, ``resolver.Resolver``).
+* ``hashforge.resolve_hashes`` (none): look 32-bit values up in the export-name corpus the caller supplies
+  (``corpus.merge_exports``, ``corpus.CorpusBuilder``, ``resolver.Resolver``).
 * ``hashforge.find_tables`` (raw_bytes): find tables of known API hashes in a file's bytes
   (``scanner.scan_tables_with`` with ``Resolver.resolve_word``, exactly as the plugin scans segments).
 * ``hashforge.list_exports`` (raw_bytes): list (and optionally hash) the names a PE image exports
-  (``pe_exports.parse_pe_exports``), the input the plugin uses to extend its corpus.
+  (``pe_exports.parse_pe_exports``), the input the plugin builds its corpus from.
 * ``hashforge.resolve_constants`` (bn_analysis): resolve the integer constants of functions that the
   caller obtained from Binary Ninja (``annotate.resolve_refs``, ``annotate.comment_line``,
   ``annotate.inline_label``), as the plugin's "resolve API hashes" command does with disassembly
   and MLIL constants.
 
-The resolution corpus (``resolve_hashes``, ``find_tables``) is the export-name corpus hashed with every
-selected algorithm.  Building it takes seconds and about 150 MB of short-lived memory (one entry per name and
-algorithm, about half a million with the bundled corpus and all 22 built-in algorithms); the finished lookup
-is an immutable index of about 11 MB.  So:
-
-* builds are serialized by ``_BUILD_LOCK`` (held with ``ctx.hold``): concurrent calls never pile up
-  several builds at once;
-* the lookup of the bundled corpus under built-in algorithms only -- a pure function of the plugin's bundled
-  data and the algorithm names -- is kept for the next call (one entry, replaced as a whole when other
-  algorithms are selected), so only the first call pays for it.  A corpus with caller-supplied exports or
-  custom algorithms is built for its call alone.
+The resolution corpus (``resolve_hashes``, ``find_tables``, ``resolve_constants``) is the export names the
+caller supplies (``exports``, for example from ``hashforge.list_exports`` on the DLLs a sample resolves from)
+hashed with every selected algorithm.  Since plugin 1.0.1 HashForge bundles no export names: it builds its
+corpus only from DLLs the user supplies, so the orchestrator has no corpus of its own either.  A build of the
+largest corpus a call accepts (``MAX_EXTRA_NAMES`` names under all 22 built-in algorithms) takes seconds and
+short-lived memory, so builds are serialized by ``_BUILD_LOCK`` (held with ``ctx.hold``): concurrent calls
+never pile up several builds at once.  Each call builds the corpus of its own arguments.
 """
 
 from __future__ import annotations
@@ -37,7 +33,7 @@ import re
 import threading
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from ..errors import AnalysisError, InputError, LimitExceededError, PluginUnavailableError, UnsupportedBinaryError
+from ..errors import AnalysisError, InputError, LimitExceededError, UnsupportedBinaryError
 from .base import (
     BN_ANALYSIS,
     NONE,
@@ -99,9 +95,6 @@ class _Built(NamedTuple):
 
 #: Held while a resolution corpus is built (see the module documentation).
 _BUILD_LOCK = threading.Lock()
-#: ``(bundled module, algorithm names, corpus)`` of the bundled corpus under built-in algorithms, or None.  Read
-#: without the lock and replaced as a whole (a single reference assignment), never changed in place.
-_memo: Optional[Tuple[Any, Tuple[str, ...], _Built]] = None
 
 # ---------------------------------------------------------------------------
 # argument schemas
@@ -161,13 +154,13 @@ def resolution_properties() -> Dict[str, Dict[str, Any]]:
         "xor_key": u32_schema("32-bit XOR key applied to every value before lookup (default 0: none)."),
         "min_value": {"type": "integer", "minimum": 0, "maximum": MASK32,
                       "description": "Values below this are never reported (default: the plugin's 0x10000)."},
-        "use_bundled": {"type": "boolean", "default": True,
-                        "description": "Use the plugin's bundled corpus of Windows export names (default true)."},
         "exports": {
             "type": "array",
+            "minItems": 1,
             "maxItems": MAX_EXTRA_MODULES,
-            "description": "Additional export names to resolve against, for example from hashforge.list_exports or "
-            f"Binary Ninja's list_exports (at most {MAX_EXTRA_NAMES} names in all).",
+            "description": "The export names to resolve against, per module: for example from hashforge.list_exports "
+            "on the DLLs the code resolves from, or Binary Ninja's list_exports (at most "
+            f"{MAX_EXTRA_NAMES} names in all). HashForge bundles no export names, so this is the whole corpus.",
             "items": object_schema(
                 {
                     "module": {"type": "string", "minLength": 1, "maxLength": MAX_MODULE_CHARS,
@@ -217,9 +210,8 @@ MATCH = {
 MATCHES = {"type": "array", "maxItems": MAX_MATCHES, "items": MATCH}
 CORPUS = {
     "type": "object",
-    "required": ["bundled", "modules", "names", "algorithms", "entries", "xor_key", "min_value"],
+    "required": ["modules", "names", "algorithms", "entries", "xor_key", "min_value"],
     "properties": {
-        "bundled": {"type": "boolean"},
         "modules": {"type": "integer", "minimum": 0},
         "names": {"type": "integer", "minimum": 1},
         "algorithms": {"type": "array", "maxItems": MAX_ALGORITHM_NAMES + MAX_CUSTOM_CORPUS,
@@ -498,24 +490,16 @@ def _extra_exports(ctx: CallContext, args: Dict[str, Any]) -> List[Tuple[str, Li
     return groups
 
 
-def _build(ctx: CallContext, args: Dict[str, Any], selected: List[Any], extra: List[Tuple[str, List[str]]]) -> _Built:
-    """Hash the export-name corpus of these arguments with the ``selected`` algorithms (the expensive part)."""
+def _build(ctx: CallContext, selected: List[Any], extra: List[Tuple[str, List[str]]]) -> _Built:
+    """Hash the supplied export-name corpus with the ``selected`` algorithms (the expensive part)."""
     algorithms_module = _core(ctx, "algorithms")
-    bundled = _core(ctx, "bundled")
     corpus = _core(ctx, "corpus")
     errors = _core(ctx, "errors")
     algorithms = [_deadline_checked(ctx, algorithms_module, algorithm) for algorithm in selected]
-    groups: List[Any] = []
-    if args["use_bundled"]:
-        try:
-            groups.append(bundled.load_bundled_exports())
-        except (errors.HashForgeError, OSError) as exc:
-            raise PluginUnavailableError(PLUGIN_ID, f"its bundled export corpus cannot be read ({exc})") from None
-    if extra:
-        groups.append(extra)
-    modules = corpus.merge_exports(*groups)
+    modules = corpus.merge_exports(extra)
     if not modules:
-        raise InputError("the export-name corpus is empty: set use_bundled to true or supply exports")
+        raise InputError("the export-name corpus is empty: supply export names in exports (HashForge bundles none; "
+                         "hashforge.list_exports lists the names of a DLL)")
     ctx.check()
     try:
         builder = corpus.CorpusBuilder(modules, algorithms)
@@ -527,29 +511,10 @@ def _build(ctx: CallContext, args: Dict[str, Any], selected: List[Any], extra: L
                   names=sum(len(names) for _, names in modules))
 
 
-def _corpus(ctx: CallContext, args: Dict[str, Any], selected: List[Any], extra: List[Tuple[str, List[str]]]) -> _Built:
-    """The resolution corpus of these arguments: the kept one when it fits, else a new one (see the module docs)."""
-    global _memo
-    key: Optional[Tuple[Any, Tuple[str, ...]]] = None
-    if args["use_bundled"] and not extra and all(algorithm.builtin for algorithm in selected):
-        key = (_core(ctx, "bundled"), tuple(algorithm.name for algorithm in selected))
-
-    def kept() -> Optional[_Built]:
-        current = _memo
-        if key is not None and current is not None and current[0] is key[0] and current[1] == key[1]:
-            return current[2]
-        return None
-
-    found = kept()
-    if found is not None:
-        return found
+def _corpus(ctx: CallContext, selected: List[Any], extra: List[Tuple[str, List[str]]]) -> _Built:
+    """The resolution corpus of these arguments, built while no other call builds one (see the module docs)."""
     with ctx.hold(_BUILD_LOCK):
-        found = kept()  # built by the call this one waited for
-        if found is None:
-            found = _build(ctx, args, selected, extra)
-            if key is not None:
-                _memo = (key[0], key[1], found)
-    return found
+        return _build(ctx, selected, extra)
 
 
 def _resolver(ctx: CallContext, args: Dict[str, Any]) -> Tuple[Any, Dict[str, Any]]:
@@ -558,13 +523,12 @@ def _resolver(ctx: CallContext, args: Dict[str, Any]) -> Tuple[Any, Dict[str, An
     resolver_module = _core(ctx, "resolver")
     xor_key = _u32(ctx, args["xor_key"], "XOR key") if "xor_key" in args else 0
     min_value = args.get("min_value", resolver_module.DEFAULT_MIN_VALUE)
-    built = _corpus(ctx, args, selected, _extra_exports(ctx, args))
+    built = _corpus(ctx, selected, _extra_exports(ctx, args))
     for name, count in built.hash_errors:
         ctx.warn(f"{name}: {count} export name(s) could not be hashed (the program's step limit) and are not "
                  "resolvable with it")
     resolver = resolver_module.Resolver(built.lookup, xor_key=xor_key, min_value=min_value, max_matches=MAX_MATCHES)
     summary = {
-        "bundled": bool(args["use_bundled"]),
         "modules": built.modules,
         "names": built.names,
         "algorithms": list(built.algorithms),
@@ -700,8 +664,8 @@ def _resolve_hashes(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
             "comment": annotate.comment_line(observed, matches, resolver.xor_key) if matches else None,
         })
     if counts["unknown"]:
-        ctx.warn("values reported as unknown are not in the corpus under the selected algorithms and XOR key; "
-                 "try hashforge.identify with known samples, or supply more export names")
+        ctx.warn("values reported as unknown are not in the supplied corpus under the selected algorithms and XOR "
+                 "key; try hashforge.identify with known samples, or supply more export names")
     return {
         "corpus": corpus_summary,
         "summary": {"values": len(values), **counts},
@@ -737,26 +701,36 @@ def _find_tables(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
 
     hits: List[Any] = []
     capped = False
+    entries_capped = False
+    # Plugin 1.0.1 stops one scan after this many table entries (a run longer than its MAX_TABLE_ENTRIES is
+    # reported as consecutive tables); older cores have no such cap.
+    entry_cap: Optional[int] = getattr(scanner, "DEFAULT_MAX_ENTRIES", None)
     for word_size in word_sizes:
         ctx.check()
         remaining = max_tables - len(hits)
         # One table more than still fits is asked for, so the cap is reported only when a table was really left
         # out (exactly max_tables tables is a complete result).
         try:
+            caps = {} if entry_cap is None else {"max_entries": entry_cap}
             found = scanner.scan_tables_with(binary.data, word_size, resolve, min_run=args["min_run"],
                                              big_endian=args["big_endian"], step=1 if args["unaligned"] else None,
-                                             max_hits=remaining + 1)
+                                             max_hits=remaining + 1, **caps)
         except _ScanStopped:
             ctx.check()
             raise
         if len(found) > remaining:
             capped = True
             found = found[:remaining]
+        if entry_cap is not None and sum(hit.count for hit in found) >= entry_cap:
+            entries_capped = True  # the core stops a scan once it has reported this many table entries
         hits.extend(found)
         if capped:
             break
     if capped:
         ctx.mark_truncated(f"the scan stopped at max_tables={max_tables} tables; more tables may follow")
+    if entries_capped:
+        ctx.mark_truncated(f"a scan stopped after {entry_cap} table entries (the plugin's cap per scan); more tables "
+                           "may follow")
     hits.sort(key=lambda hit: (hit.offset, hit.word_size))
     tables = []
     for hit in hits:
@@ -1058,10 +1032,11 @@ TOOLS = [
         name="hashforge.resolve_hashes",
         title="Resolve API hashes to names",
         description=(
-            "Resolve 32-bit hash values to module!export names offline, by hashing HashForge's bundled corpus of "
-            "Windows export names (plus any names you supply) with the selected algorithms, optionally under an "
-            "XOR key. Returns, per value, its status (resolved, unknown, below_min_value, ignored_value, "
-            "not_32bit), every match, and the comment and inline label the plugin would write."
+            "Resolve 32-bit hash values to module!export names offline, by hashing the export names you supply "
+            "(exports; HashForge bundles none, hashforge.list_exports lists a DLL's names) with the selected "
+            "algorithms, optionally under an XOR key. Returns, per value, its status (resolved, unknown, "
+            "below_min_value, ignored_value, not_32bit), every match, and the comment and inline label the plugin "
+            "would write."
         ),
         requirement=NONE,
         input_schema=object_schema(
@@ -1072,7 +1047,7 @@ TOOLS = [
                 "offset": offset_schema("Index of the first result to return."),
                 "limit": limit_schema(100, 1000, "Most results to return."),
             }),
-            ["values"],
+            ["values", "exports"],
         ),
         impl=_resolve_hashes,
         data_schema=RESOLVE_DATA,
@@ -1083,7 +1058,8 @@ TOOLS = [
         description=(
             "Scan the bytes of any file (PE, ELF, shellcode, memory dump) for tables of known API hashes: runs of "
             "at least min_run consecutive 32-bit words (or 64-bit slots with a zero upper half) that resolve in "
-            "HashForge's export-name corpus. Returns each table's file offset, size, algorithms and entries."
+            "the export names you supply (exports; HashForge bundles none). Returns each table's file offset, "
+            "size, algorithms and entries."
         ),
         requirement=RAW_BYTES,
         input_schema=object_schema(
@@ -1103,7 +1079,7 @@ TOOLS = [
                 "offset": offset_schema("Index of the first table to return."),
                 "limit": limit_schema(50, 500, "Most tables to return."),
             }),
-            ["path"],
+            ["path", "exports"],
         ),
         impl=_find_tables,
         data_schema=TABLES_DATA,
@@ -1113,8 +1089,9 @@ TOOLS = [
         title="List a PE image's export names, optionally with their hashes",
         description=(
             "List the names a PE image (DLL or EXE) exports, read from its export directory, optionally with their "
-            "hashes under chosen algorithms (module-dependent ones use the image's DLL name). Use the names to "
-            "extend hashforge.resolve_hashes with a DLL the bundled corpus lacks."
+            "hashes under chosen algorithms (module-dependent ones use the image's DLL name). Pass the names as "
+            "exports to hashforge.resolve_hashes, find_tables and resolve_constants: they are the corpus those "
+            "tools resolve against."
         ),
         requirement=RAW_BYTES,
         input_schema=object_schema(
@@ -1136,7 +1113,8 @@ TOOLS = [
         title="Resolve hashed constants in functions",
         description=(
             "Resolve the integer constants of functions, supplied from Binary Ninja's disassembly or IL, to the "
-            "API names they hash (as HashForge's 'resolve API hashes' command does inside Binary Ninja). Returns "
+            "API names they hash among the export names you supply (exports; HashForge bundles none), as "
+            "HashForge's 'resolve API hashes' command does inside Binary Ninja. Returns "
             "each resolved constant with its address, function, matches, and the comment and inline label the "
             "plugin would write."
         ),
@@ -1149,7 +1127,7 @@ TOOLS = [
                 "offset": offset_schema("Index of the first resolved constant to return."),
                 "limit": limit_schema(100, 1000, "Most resolved constants to return."),
             }),
-            ["analysis"],
+            ["analysis", "exports"],
         ),
         impl=_resolve_constants,
         data_schema=CONSTANTS_DATA,

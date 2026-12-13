@@ -152,7 +152,7 @@ def test_manifest_matches_the_tools():
     expected = [{"name": t.name, "requirement": t.requirement, "bn_sources": list(t.bn_sources)}
                 for t in struct_merge.TOOLS]
     assert document["tools"] == expected
-    assert document["source"] == {"repo": "y637F9QQ2x/struct-merge", "ref": "1.0.0"}
+    assert document["source"] == {"repo": "y637F9QQ2x/struct-merge", "ref": "1.0.1"}
 
 
 def test_inline_schema_depth_is_bounded():

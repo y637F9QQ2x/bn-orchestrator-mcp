@@ -711,22 +711,6 @@ def _packed(tool: str, value: Any, agg: _Aggregate) -> None:
     verdicts[tool] = bool(value)
 
 
-def _x_identify_packer(tool: str, data: Mapping[str, Any], agg: _Aggregate) -> None:
-    _packed(tool, data.get("packed"), agg)
-    _detections(tool, data.get("detections"), agg)
-    formats = _mapping(data.get("formats"))
-    for key, label in (("upx", "UPX"), ("mpress", "MPRESS"), ("pecompact", "PECompact")):
-        entry = _mapping(formats.get(key))
-        if entry.get("detected"):
-            version = entry.get("version")
-            agg.add(tool, "packer", label, detail=f"{label} {version}" if version else None)
-    go = _mapping(formats.get("go"))
-    if go.get("detected"):
-        agg.add(tool, "toolchain", "Go", detail=go.get("version"))
-    if _mapping(formats.get("dotnet")).get("detected"):
-        agg.add(tool, "toolchain", ".NET", detail="managed (CLR) image")
-
-
 def _x_imports(tool: str, data: Mapping[str, Any], agg: _Aggregate) -> None:
     agg.facts["imports"] = {
         "dlls": data.get("dll_count"),
@@ -890,7 +874,6 @@ BATTERY: Tuple[Probe, ...] = (
     Probe("entry-finder.parse_header", "entry", _EXECUTABLES, _x_header),
     Probe("entry-finder.identify_runtimes", "entry", _NON_EMPTY, _x_runtimes),
     Probe("pe-triage.scan", "triage", frozenset({FORMAT_PE}), _x_pe_triage),
-    Probe("pe-triage.identify_packer", "pe", frozenset({FORMAT_PE}), _x_identify_packer),
     Probe("pe-triage.list_imports", "pe", frozenset({FORMAT_PE}), _x_imports),
     Probe("pe-triage.parse_rich_header", "pe", frozenset({FORMAT_PE, FORMAT_MZ}), _x_rich),
     Probe("driver-triage.scan", "pe", frozenset({FORMAT_PE}), _x_driver, limit=10),
@@ -990,10 +973,9 @@ def _summary_lines(binary: LoadedBinary, agg: _Aggregate, records: Sequence[Dict
         lines.append(f"Packed or protected: {_names(packers)} (reported by {', '.join(sources)}).")
     elif any(verdicts.values()):
         lines.append("The file looks packed, but no known packer was identified.")
-    elif "pe-triage.identify_packer" in verdicts:
-        lines.append("No packer or protector was detected.")
     elif verdicts:
-        lines.append("No UPX packing was detected (the other packer checks apply to PE files only).")
+        lines.append("No UPX packing was detected; other packers are not identified by signature (see the anomalies "
+                     "for signs of packing).")
     installers = agg.of_kind("installer")
     if installers:
         lines.append(f"Installer: {_names(installers)}.")
@@ -1231,7 +1213,7 @@ ANALYZE_TOOL = define_tool(
     description=(
         "Give a file a first, complete look in one call: run a curated battery of read-only raw_bytes tools "
         "(format and container identification, entropy regions, debug identity, entry point and runtimes, PE "
-        "triage, packer detection, imports, Rich header, driver triage, exception handling, UPX, Go, library "
+        "triage with its detections, imports, Rich header, driver triage, exception handling, UPX, Go, library "
         "fingerprints, anti-analysis signatures, system-call stubs, COM GUIDs, structured strings and IoCs) on "
         "one shared read of the file. Tools that do not apply to the file's format are skipped. Returns the file "
         "identity, a short synthesis (summary sentences, key facts, suggested next tools), deduplicated findings "

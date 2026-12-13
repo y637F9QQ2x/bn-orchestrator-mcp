@@ -407,3 +407,33 @@ def test_process_wide_manager(tmp_path, monkeypatch):
     assert not [name for name in sys.modules if name.startswith(created.namespace + ".")]
     with pytest.raises(PluginUnavailableError):
         plugins.import_core("ioc-harvester", "ioc_harvester")
+
+
+def test_waiting_for_a_core_import_is_bounded(tmp_path):
+    """A core import another thread holds (or that hangs) never blocks a caller past its timeout."""
+    make_plugin(str(tmp_path), "hashforge", core={"__init__.py": "VALUE = 'ok'\n"})
+    manager = PluginManager([str(tmp_path)])
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with manager._plugin_lock("hashforge"):
+            held.set()
+            release.wait(30)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert held.wait(30)
+        with pytest.raises(plugins.PluginBusyError, match="still being imported by another call"):
+            manager.import_core("hashforge", "hashforge", timeout=0.05)
+        with plugins.lock_wait_limit(0.05), pytest.raises(plugins.PluginBusyError):
+            manager.import_core("hashforge", "hashforge")
+        busy = manager.status("hashforge", probe=True)
+        assert busy.state == plugins.STATE_NOT_PROBED and busy.reason == "its core is still being imported"
+    finally:
+        release.set()
+        holder.join(30)
+    # the refusal was not remembered as a failure of the plugin
+    assert manager.import_core("hashforge", "hashforge", timeout=5).VALUE == "ok"
+    assert manager.status("hashforge", probe=True).state == plugins.STATE_AVAILABLE
+    assert isinstance(plugins.PluginBusyError("hashforge"), PluginUnavailableError)

@@ -592,16 +592,70 @@ def test_requirement_listing_has_a_byte_budget(devkit):
 def test_identify_license(devkit):
     data = ok(devkit.dispatch(LICENSE_TOOL, {"license_name": "GPL v3", "license_text": MIT}))
     assert (data["family"], data["family_label"], data["version"]) == ("gpl", "GPL", "3")
-    assert data["spdx_expression"] is False and data["text_compared"] is True
+    assert data["spdx_syntax_valid"] is False and data["text_compared"] is True
     assert [item["code"] for item in data["issues"]] == ["license-name-not-spdx", "license-name-mismatch"]
     assert "GPL-3.0-only" in data["issues"][0]["message"]
     matching = ok(devkit.dispatch(LICENSE_TOOL, {"license_name": "GPL-3.0-only", "license_text": GPL3_HEADER}))
-    assert matching["issues"] == [] and matching["spdx_expression"] is True
+    assert matching["issues"] == [] and matching["spdx_syntax_valid"] is True
     mit = ok(devkit.dispatch(LICENSE_TOOL, {"license_name": "MIT"}))
     assert mit["family"] == "mit" and mit["version"] is None and mit["text_compared"] is False
     unknown = ok(devkit.dispatch(LICENSE_TOOL, {"license_name": "My Own Terms", "license_text": MIT}))
-    assert unknown["family"] is None and unknown["text_compared"] is False and unknown["spdx_list_version"]
+    assert unknown["family"] is None and unknown["text_compared"] is False and unknown["spdx_syntax_valid"] is False
+    assert [item["code"] for item in unknown["issues"]] == ["license-name-not-spdx"]
+    assert set(unknown) == set(adapter.LICENSE_DATA_SCHEMA["required"])  # no SPDX License List version any more
     assert devkit.dispatch(LICENSE_TOOL, {"license_name": "   "})["error"]["code"] == "invalid_input"
+
+
+@pytest.mark.parametrize(
+    "name, valid",
+    [
+        ("MIT", True),
+        ("  MIT  ", True),  # the plugin judges the stripped name
+        ("mit or apache-2.0", True),  # operators in any case
+        ("(MIT OR Apache-2.0) AND BSD-3-Clause", True),
+        ("GPL-2.0+ WITH Classpath-exception-2.0", True),
+        ("LicenseRef-Custom", True),
+        ("DocumentRef-spdx-tool-1.2:LicenseRef-MIT-Style-2", True),
+        ("Not-A-Listed-License-9.9", True),  # syntax only: no SPDX License List is consulted
+        ("GPL-2.0", True),  # deprecated on the SPDX list, but of valid form and no longer reported
+        ("MIT OR", False),
+        ("MIT AND (Apache-2.0", False),
+        ("MIT)", False),
+        ("Apache-2.0 WITH", False),
+        ("(MIT) WITH Classpath-exception-2.0", False),  # WITH follows a single identifier only
+        ("MIT Apache-2.0", False),
+        ("GPL v3", False),
+        ("MIT/X11", False),
+        ("---", False),
+    ],
+)
+def test_identify_license_checks_spdx_syntax_only(devkit, name, valid):
+    """spdx_syntax_valid is the plugin's form check, and license-name-not-spdx is reported exactly when it fails."""
+    licenses = plugins.import_core("plugin-devkit", "plugin_devkit", "licenses")
+    data = ok(devkit.dispatch(LICENSE_TOOL, {"license_name": name}))
+    assert data["spdx_syntax_valid"] is valid
+    assert data["spdx_syntax_valid"] is licenses.is_spdx_expression(name.strip())
+    assert ("license-name-not-spdx" in [item["code"] for item in data["issues"]]) is (not valid)
+    assert "license-name-spdx-deprecated" not in [item["code"] for item in data["issues"]]
+
+
+def test_identify_license_reports_exactly_the_plugin_findings(devkit):
+    """The findings are core.licenses.license_name_issues, unchanged, for named and unnamed families alike."""
+    licenses = plugins.import_core("plugin-devkit", "plugin_devkit", "licenses")
+    bsd3 = "Redistribution and use in source and binary forms ... may be used to endorse or promote products"
+    for name, text in (("GPL v3", MIT), ("GPL-2.0-only", GPL3_HEADER), ("BSD 2-Clause", bsd3), ("New BSD", bsd3),
+                       ("Apache 2", MIT), ("Custom", None), ("LicenseRef-Mine", MIT)):
+        arguments = {"license_name": name} if text is None else {"license_name": name, "license_text": text}
+        data = ok(devkit.dispatch(LICENSE_TOOL, arguments))
+        expected = [
+            {"severity": issue.severity, "code": issue.code or None, "field": issue.field, "line": issue.line,
+             "message": issue.message}
+            for issue in licenses.license_name_issues(name, text)
+        ]
+        assert data["issues"] == expected, name
+    looks_like = ok(devkit.dispatch(LICENSE_TOOL, {"license_name": "BSD 2-Clause", "license_text": bsd3}))
+    assert looks_like["version"] == "2" and looks_like["spdx_syntax_valid"] is False
+    assert "3-clause text" in looks_like["issues"][-1]["message"]
 
 
 @pytest.mark.parametrize(

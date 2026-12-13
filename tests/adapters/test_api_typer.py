@@ -746,15 +746,18 @@ def test_resolve_ordinals(api):
                  ordinal_tables=[{"module": "MFC42.DLL", "entries": [{"ordinal": 5, "name": "AfxFive"}]}])
     assert result["ok"] is True, result["error"]
     rows = result["data"]["results"]
-    assert rows[0] == {"module": "WS2_32.dll", "canonical_module": "ws2_32", "ordinal": 115, "name": "WSAStartup",
-                       "source": "builtin", "placeholder": "Ordinal_ws2_32_115"}
+    # the plugin bundles no ordinal tables: a well-known ordinal without a supplied table has no name
+    assert rows[0] == {"module": "WS2_32.dll", "canonical_module": "ws2_32", "ordinal": 115, "name": None,
+                       "source": None, "placeholder": "Ordinal_ws2_32_115"}
     assert rows[1]["name"] == "AfxFive" and rows[1]["source"] == "supplied"
     assert rows[2]["name"] is None and rows[2]["source"] is None and rows[2]["placeholder"] == "Ordinal_nothing_3"
-    assert "ws2_32" in result["data"]["builtin_modules"]
-    assert any("no known name" in item for item in result["warnings"])
+    assert set(result["data"]) == {"results"}
+    assert any("no known name" in item and "bundles no ordinal tables" in item for item in result["warnings"])
     assert error_of(api("resolve_ordinals", items=[{"module": "a", "ordinal": 0}]))["code"] == "invalid_input"
-    known = api("resolve_ordinals", items=[{"module": "oleaut32", "ordinal": 2}])
+    known = api("resolve_ordinals", items=[{"module": "oleaut32", "ordinal": 2}],
+                ordinal_tables=[{"module": "OLEAUT32.dll", "entries": [{"ordinal": 2, "name": "SysAllocString"}]}])
     assert known["data"]["results"][0]["name"] == "SysAllocString" and known["warnings"] == []
+    assert known["data"]["results"][0]["source"] == "supplied"
 
 
 def test_classify_names(api):

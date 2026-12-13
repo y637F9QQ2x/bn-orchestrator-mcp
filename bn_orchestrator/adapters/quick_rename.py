@@ -404,6 +404,7 @@ def _signature_file(core: SimpleNamespace, ctx: CallContext, path: str) -> Tuple
         )
     _require_text(binary)
     result = _read_signatures(core, binary)
+    _require_a_prototype(binary, result)
     if result.error_count:
         first = "; ".join(str(issue) for issue in result.errors[:3])
         ctx.warn(f"the signature file {binary.name} has {result.error_count} malformed prototype(s), which were "
@@ -411,9 +412,22 @@ def _signature_file(core: SimpleNamespace, ctx: CallContext, path: str) -> Tuple
     return result.signatures, len(result.signatures)
 
 
+def _require_a_prototype(binary: Any, result: Any) -> None:
+    """Refuse a signature file the core read no prototype from although it found problems (every prototype is
+    malformed, or the file holds more tokens than the core reads before the first complete one)."""
+    if result.error_count and not result.signatures:
+        first = "; ".join(str(issue) for issue in result.errors[:3])
+        raise AnalysisError(
+            f"no prototype could be read from {binary.name}: {result.error_count} problem(s), first: {first}",
+            details={"problems": result.error_count},
+        )
+
+
 def _read_signatures(core: SimpleNamespace, binary: Any) -> Any:
-    """``core.signatures.parse_signatures`` of a file: lenient about malformed prototypes, but a file beyond the
-    core's hard caps (tokens, signatures) raises its ParseError, which is the file's problem, not a defect."""
+    """``core.signatures.parse_signatures`` of a file, lenient as the plugin reads it: malformed prototypes are
+    reported and skipped, and beyond the core's token cap the prototypes completed before it are used and the
+    rest is reported.  A ParseError the core still raises (input it cannot decode at all) is the file's problem,
+    not a defect."""
     try:
         return core.signatures.parse_signatures(binary.data)
     except core.errors.ParseError as exc:
@@ -749,13 +763,8 @@ def _parse_signatures(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         )
     _require_text(binary)
     core = _core(ctx)
-    result = _read_signatures(core, binary)  # lenient: malformed prototypes are reported, hard caps raise
-    if result.error_count and not result.signatures:
-        first = "; ".join(str(issue) for issue in result.errors[:3])
-        raise AnalysisError(
-            f"no prototype could be read from {binary.name}: {result.error_count} problem(s), first: {first}",
-            details={"problems": result.error_count},
-        )
+    result = _read_signatures(core, binary)  # lenient: problems are reported, the readable prototypes kept
+    _require_a_prototype(binary, result)
     builtin = core.builtin.BUILTIN_SIGNATURES
     rows = [{"signature": _signature_json(signature), "overrides_builtin": builtin.get(signature.name) is not None}
             for signature in result.signatures]

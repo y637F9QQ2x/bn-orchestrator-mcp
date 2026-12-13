@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "pe-rebuilder",
   "package": "pe_rebuilder",
-  "source": {"repo": "y637F9QQ2x/pe-rebuilder", "ref": "1.0.0"},
+  "source": {"repo": "y637F9QQ2x/pe-rebuilder", "ref": "1.0.1"},
   "tools": [
     {"name": "pe-rebuilder.parse_headers", "requirement": "raw_bytes", "bn_sources": []},
     {"name": "pe-rebuilder.list_imports", "requirement": "raw_bytes", "bn_sources": []},

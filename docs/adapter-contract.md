@@ -54,7 +54,7 @@ An adapter is done when every box holds:
 - [ ] No file writes, no subprocess, no network, no `eval`/`exec`, no core function that takes a path
       (section 13).
 - [ ] `bn_orchestrator/manifest/<plugin-id>.json` lists exactly the tools (section 14).
-- [ ] `tests/test_adapter_<plugin_module>.py`; the adapter module has at least 90 % line+branch
+- [ ] `tests/adapters/test_<plugin_module>.py`; the adapter module has at least 90 % line+branch
       coverage on its own; the whole suite passes on the CI matrix (section 15).
 
 ## 2. Where an adapter sits
@@ -83,10 +83,12 @@ For a plugin with id `<plugin-id>` and package `<pkg>` (see `bn_orchestrator.plu
 |------|---------|
 | `bn_orchestrator/adapters/<plugin_module>.py` | the adapter; `<plugin_module>` is the **plugin id** with `-` replaced by `_` (`il-rewrite-rules` -> `il_rewrite_rules.py`, not the package name `il_rewrite`) *(enforced: a module may only define tools of the plugin it is named after)* |
 | `bn_orchestrator/manifest/<plugin-id>.json` | the manifest fragment (section 14) *(enforced: must match the adapter exactly)* |
-| `tests/test_adapter_<plugin_module>.py` | the adapter's tests (section 15) |
+| `tests/adapters/test_<plugin_module>.py` | the adapter's tests (section 15) |
 
-Nothing else changes: the registry discovers adapter modules automatically, and the server lists their
-tools. Modules named `base` or starting with `_` are not adapters (use `_<name>.py` for private helpers
+The registry discovers adapter modules automatically, and the server lists their tools. For a plugin
+already in `KNOWN_PLUGINS`, also add its README catalog rows and update the section-18 table and the
+README counts (`tests/test_readme.py` checks them). A plugin new to the suite also needs a `KNOWN_PLUGINS`
+entry, an `<plugin-id>@<tag>` entry in the README clone loop, and every "40" count updated. Modules named `base` or starting with `_` are not adapters (use `_<name>.py` for private helpers
 shared by adapters, if ever needed). The one exception is `_orchestrator.py`: it holds the orchestration
 meta-tools (`orchestrator.list_capabilities`, `orchestrator.analyze`, `orchestrator.run_pipeline`), which
 the registry imports with the built-in tools; it may define only `orchestrator.*` tools *(enforced)*.
@@ -336,9 +338,11 @@ stateless: no module-level mutable state, no caches shared between calls. The on
 immutable result of an expensive, pure precomputation over the plugin's bundled data, which every call
 would otherwise repeat: keep at most one, build it while holding a module-level lock with `ctx.hold(...)`
 (which also keeps concurrent calls from building several copies at once), replace it as a whole (a single
-reference assignment, so readers need no lock), and key it by the core module object it came from
-(`hashforge` keeps its corpus lookup this way: building it takes seconds and about 150 MB of short-lived
-memory, the result about 11 MB). If a core keeps mutable
+reference assignment, so readers need no lock), and key it by the core module object it came from. No
+shipped adapter needs one today: the hashforge adapter kept its bundled corpus lookup this way until
+hashforge 1.0.1 dropped the bundled corpus; it now builds each call's corpus from the supplied export
+names and only serializes the builds with a module-level lock held with `ctx.hold(...)`, so that
+concurrent calls never hold several builds' memory at once. If a core keeps mutable
 module-level state (a cache, a registry it fills lazily), serialize the calls that touch it with a
 module-level `threading.Lock` in the adapter, held with `ctx.hold(...)` -- never a bare `with lock:`.
 A call abandoned at the hard time limit keeps running and may keep the lock; `ctx.hold` waits no longer
@@ -554,12 +558,11 @@ precise.
   `mmap`, `importlib`, `runpy`, `pkgutil`, `asyncio` or `signal`, and never call `open()` *(enforced for
   every `bn_orchestrator/adapters/*.py` except `base.py` by `tests/test_repo_hygiene.py`)*: everything
   they need from the file system, the plugins and the configuration comes through `ctx`.
-- Files are read only through `ctx.binary` / `ctx.load`. Never call core functions that take a file
-  path or write files -- examples from the cores: `flirt_loader.core.fileio.read_file_capped`,
-  `hashforge.core.fileio.read_capped`/`atomic_write`, `ordinal_resolver.core.ordinal_map.load_map_file`,
-  `byte_atlas.core.fileio.write_atomic`, `com_guid.core.jsonio.write_file_atomic`,
-  `plugin_devkit.core.fsutil.write_tree`, `log_timeline.core.importers.read_file`, and anything in
-  `autosave.core.rotation`. Use the byte-level counterpart (`parse_*`, `load_*` from bytes, `*_from_json`).
+- Files are read only through `ctx.binary` / `ctx.load`. Never call plugin code that takes a file path or
+  writes files. Since the plugins' hardening releases (the pinned tags) most file I/O lives outside the
+  cores, in modules the adapters cannot import (`autosave.storage`, `ordinal_resolver.map_files`); what is
+  left in a core, such as `plugin_devkit.core.fsutil.write_tree`, is off limits too. Use the byte-level
+  counterpart (`parse_*`, `decode_*`, `load_*` from bytes, `*_from_json`).
 - Treat file content and supplied analysis as untrusted: they reach cores that bounds-check, but your own
   code must not trust sizes, counts or offsets from them either.
 - Bound user-controlled work in the schema (`maxItems`, `maximum`) and with cooperative cancellation.
@@ -569,7 +572,8 @@ precise.
   through `ctx.require_document(binary, what)` (`BN_ORCH_MAX_DOCUMENT_BYTES`). JSON text read from a file,
   compressed or not, is checked with `check_json_density(text, what, max_containers)` before a core parses
   it (a few kilobytes of gzip can hold 64 MiB of empty brackets); decompress gzip yourself with
-  `gunzip_capped` so the check sees the text the core will parse.
+  `gunzip_capped` so the check sees the text the core will parse (it refuses data of more than
+  `MAX_GZIP_MEMBERS` = 64 gzip members).
 - No single C-level call may run long on caller-controlled data: Python's regex engine, `Counter(data)` and
   similar calls hold the GIL throughout and freeze the whole server, event loop included. Feed them bounded
   slices (see `deep_search.regex_scan_limits` and `byte_atlas._shannon_entropy`). A scan inside a core that
@@ -605,7 +609,7 @@ precise.
 
 ## 15. Tests, coverage and CI
 
-Put the tests in `tests/test_adapter_<plugin_module>.py` and get the registry from the `plugin_registry`
+Put the tests in `tests/adapters/test_<plugin_module>.py` and get the registry from the `plugin_registry`
 fixture (`tests/conftest.py`):
 
 ```python
@@ -790,7 +794,7 @@ not passed).
 
 `bn_orchestrator/manifest/pe-triage.json`: as in section 14.
 
-`tests/test_adapter_pe_triage.py`:
+`tests/adapters/test_pe_triage.py`:
 
 ```python
 """pe-triage adapter tests (need a pe-triage checkout: see the plugin_registry fixture)."""
@@ -1072,7 +1076,7 @@ two endpoint addresses. Because the server cannot see the binary, it never adds 
 }
 ```
 
-`tests/test_adapter_call_paths.py`:
+`tests/adapters/test_call_paths.py`:
 
 ```python
 """call-paths adapter tests (need a call-paths checkout: see the plugin_registry fixture)."""
@@ -1241,10 +1245,10 @@ against, with a note on what the adapter covers and what it leaves out.
 | log-timeline | log_timeline | 2 | 0 | 0 | 2 |
 | magic-strings | magic_strings | 1 | 2 | 0 | 3 |
 | nt-types | nt_types | 4 | 1 | 4 | 9 |
-| ordinal-resolver | ordinal_resolver | 3 | 1 | 1 | 5 |
+| ordinal-resolver | ordinal_resolver | 4 | 1 | 0 | 5 |
 | patch-ledger | patch_ledger | 4 | 0 | 1 | 5 |
 | pe-rebuilder | pe_rebuilder | 4 | 2 | 0 | 6 |
-| pe-triage | pe_triage | 6 | 0 | 0 | 6 |
+| pe-triage | pe_triage | 5 | 0 | 0 | 5 |
 | plugin-devkit | plugin_devkit | 1 | 0 | 6 | 7 |
 | quick-actions | quick_actions | 1 | 1 | 4 | 6 |
 | quick-rename | quick_rename | 1 | 2 | 1 | 4 |
@@ -1252,11 +1256,11 @@ against, with a note on what the adapter covers and what it leaves out.
 | string-recognizers | string_recognizers | 5 | 1 | 1 | 7 |
 | struct-merge | struct_merge | 0 | 3 | 0 | 3 |
 | symbol-exporter | symbol_exporter | 3 | 1 | 1 | 5 |
-| syscall-resolver | syscall_resolver | 2 | 1 | 2 | 5 |
+| syscall-resolver | syscall_resolver | 4 | 1 | 0 | 5 |
 | upx-unpacker | upx_unpacker | 2 | 0 | 0 | 2 |
 | work-list | work_list | 0 | 0 | 4 | 4 |
 | xref-inspector | xref_inspector | 0 | 3 | 0 | 3 |
-| **all 40** | | **80** | **47** | **55** | **182** |
+| **all 40** | | **82** | **47** | **52** | **181** |
 
 Before the adapters existed, this section held a survey of each core's public API as a starting point;
 the shipped adapters supersede it (for example `autosave` and `quick-actions`, once expected to offer

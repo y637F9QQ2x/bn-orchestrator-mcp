@@ -8,9 +8,6 @@ the same bytes:
 
 * ``pe-triage.scan``: ``report.triage`` (optionally with a user signature file
   parsed by ``userdb.parse_user_database``, as the plugin's signature setting does);
-* ``pe-triage.identify_packer``: ``pe_parser.parse_pe`` plus
-  ``signatures.detect_packer_compiler`` and the format probes ``upx_info``,
-  ``go_version``, ``mpress_version`` and ``pecompact_build``;
 * ``pe-triage.list_imports``: ``parse_pe`` imports and delay imports, with
   ``imphash.compute_imphash`` and the ``ordinals.ORDINAL_TABLES`` names;
 * ``pe-triage.list_exports``: the export directory of ``parse_pe``;
@@ -18,8 +15,16 @@ the same bytes:
   ``resources.parse_version_info``, ``resources.manifest_execution_level``,
   ``entropy.range_entropies`` (as report.triage computes resource entropy) and
   ``overlay.find_embedded_pe``;
-* ``pe-triage.parse_rich_header``: ``rich_header.parse_rich_header`` with the
-  ``richdb`` product names and Visual Studio releases.
+* ``pe-triage.parse_rich_header``: ``rich_header.parse_rich_header``; product ids
+  are reported as numbers.
+
+There is no packer identification tool.  The plugin no longer bundles packer or
+protector byte signatures, decodes UPX's pack header or probes MPRESS and
+PECompact versions, and it dropped its table of Rich header product names (all
+for licence reasons), so an ``identify_packer`` tool would have no data source.
+What the plugin still detects (toolchains, installers, bundlers, UPX by its
+section names and ``UPX!`` magic, and matches of a user signature file) is in
+the detections of ``pe-triage.scan``.
 """
 
 from __future__ import annotations
@@ -185,30 +190,6 @@ SCAN_SCHEMA = _closed({
     "user_signatures": NULLABLE_STRING,
 })
 
-IDENTIFY_SCHEMA = _closed({
-    "file": _closed({"name": {"type": "string"}, "size": COUNT, "sha256": SHA}),
-    "packed": {"type": "boolean"},
-    "detections": DETECTIONS,
-    "formats": _closed({
-        "upx": _closed({
-            "detected": {"type": "boolean"},
-            "stub": {"type": "boolean"},
-            "sections": {"type": "boolean"},
-            "pack_header": {"type": "boolean"},
-            "pack_header_valid": {"type": "boolean"},
-            "version": NULLABLE_STRING,
-            "method": NULLABLE_STRING,
-            "format": NULLABLE_STRING,
-            "modified": NULLABLE_STRING,
-        }),
-        "go": _closed({"detected": {"type": "boolean"}, "version": NULLABLE_STRING}),
-        "mpress": _closed({"detected": {"type": "boolean"}, "version": NULLABLE_STRING}),
-        "pecompact": _closed({"detected": {"type": "boolean"}, "build": NULLABLE_INT, "version": NULLABLE_STRING}),
-        "dotnet": _closed({"detected": {"type": "boolean"}}),
-    }),
-    "user_signatures": NULLABLE_STRING,
-})
-
 IMPORT = _closed({
     "dll": {"type": "string"},
     "name": NULLABLE_STRING,
@@ -265,15 +246,7 @@ RESOURCES_SCHEMA = _closed({
     "resources": _page_schema(RESOURCE),
 })
 
-RICH_ENTRY = _closed({
-    "tool_id": COUNT,
-    "product": {"type": "string"},
-    "kind": NULLABLE_STRING,
-    "build": COUNT,
-    "count": COUNT,
-    "comp_id": HEX,
-    "visual_studio": NULLABLE_STRING,
-})
+RICH_ENTRY = _closed({"tool_id": COUNT, "build": COUNT, "count": COUNT, "comp_id": HEX})
 RICH_SCHEMA = _closed({
     "found": {"type": "boolean"},
     "file_offset": NULLABLE_INT,
@@ -508,56 +481,6 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
 
 
 # ---------------------------------------------------------------------------
-# pe-triage.identify_packer
-# ---------------------------------------------------------------------------
-
-def _identify_packer(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
-    binary = ctx.binary
-    pe = _parse_pe(ctx)
-    signatures = _core(ctx, "signatures")
-    database = _user_signatures(args, ctx)
-    ctx.check()
-    detections = signatures.detect_packer_compiler(pe, binary.data, user_signatures=database)
-    ctx.check()
-    upx = signatures.upx_info(pe, binary.data)
-    go = signatures.go_version(pe, binary.data)
-    mpress = signatures.mpress_version(binary.data)
-    build = signatures.pecompact_build(pe, binary.data)
-    names = {item.name for item in detections}
-    packer_categories = (signatures.CATEGORY_PACKER, signatures.CATEGORY_PROTECTOR)
-    for warning in pe.warnings:
-        ctx.warn(warning)
-    return {
-        "file": {"name": binary.name, "size": binary.size, "sha256": binary.sha256},
-        "packed": any(item.category in packer_categories for item in detections),
-        "detections": _detections(ctx, detections),
-        "formats": {
-            "upx": {
-                "detected": bool(names & {"UPX", "UPX (modified)"}),
-                "stub": upx.stub,
-                "sections": upx.sections,
-                "pack_header": upx.header,
-                "pack_header_valid": upx.header_valid,
-                "version": _text(upx.version),
-                "method": _text(upx.method),
-                "format": _text(upx.format),
-                "modified": _text(upx.modified),
-            },
-            "go": {"detected": bool(go) or "Go" in names, "version": _text(go)},
-            # the marker probes give the version; the detections also hold the section-name and entry-stub evidence
-            "mpress": {"detected": mpress is not None or "MPRESS" in names, "version": _text(mpress)},
-            "pecompact": {
-                "detected": build is not None or "PECompact" in names,
-                "build": build,
-                "version": signatures.pecompact_version(build) if build is not None else None,
-            },
-            "dotnet": {"detected": bool(pe.is_dotnet)},
-        },
-        "user_signatures": database.summary if database is not None else None,
-    }
-
-
-# ---------------------------------------------------------------------------
 # pe-triage.list_imports
 # ---------------------------------------------------------------------------
 
@@ -730,7 +653,6 @@ def _parse_rich_header(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]
     binary = ctx.binary
     binary.require_format("pe", "mz")  # the Rich header lives in the DOS stub area: a DOS header is enough
     rich_header = _core(ctx, "rich_header")
-    richdb = _core(ctx, "richdb")
     errors = _core(ctx, "errors")
     try:
         header = rich_header.parse_rich_header(binary.data)
@@ -741,16 +663,8 @@ def _parse_rich_header(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]
                  "wiped)")
         return {"found": False, "file_offset": None, "end_offset": None, "key": None, "computed_checksum": None,
                 "checksum_valid": None, "padding_valid": None, "richhash": None, "entries": []}
-    entries = [
-        {
-            "tool_id": entry.tool_id,
-            "product": richdb.product_name(entry.tool_id),
-            "kind": _text(richdb.tool_kind(entry.tool_id)),
-            "build": entry.version,
-            "count": entry.count,
-            "comp_id": hex_address(entry.comp_id),
-            "visual_studio": _text(richdb.msvc_release_for_build(entry.tool_id, entry.version)),
-        }
+    entries = [  # numbers only, as the plugin shows them: it bundles no table of product names
+        {"tool_id": entry.tool_id, "build": entry.version, "count": entry.count, "comp_id": hex_address(entry.comp_id)}
         for entry in header.entries  # capped by the core at MAX_RICH_ENTRIES
     ]
     if not header.checksum_valid:
@@ -787,9 +701,10 @@ TOOLS = [
         description=(
             "Triage a Windows PE file from its bytes, as the PE Triage plugin does: hashes and imphash, header facts "
             "(machine, subsystem, entry point and its jump chain, timestamp, checksum, flags, PDB path, .NET), "
-            "packer/protector/compiler/installer detections with evidence, structural anomalies with a 0-100 score, "
-            "sections with entropy, TLS callbacks, Rich header summary, overlay, version information, the largest "
-            "resources and certificates. Anomalies are paginated."
+            "compiler/installer/bundler detections with evidence (no packer byte signatures are built in: UPX only "
+            "by its section names and UPX! magic, other packers only via signature_path), structural anomalies with "
+            "a 0-100 score, sections with entropy, TLS callbacks, Rich header summary, overlay, version information, "
+            "the largest resources and certificates. Anomalies are paginated."
         ),
         requirement=RAW_BYTES,
         input_schema=object_schema(
@@ -815,24 +730,6 @@ TOOLS = [
         ),
         impl=_scan,
         data_schema=SCAN_SCHEMA,
-    ),
-    define_tool(
-        name="pe-triage.identify_packer",
-        title="Identify the packer and compiler of a PE file",
-        description=(
-            "Identify the packer, protector, compiler, installer or bundler of a Windows PE file from its bytes "
-            "(entry-point and section signatures, imports, Rich header, markers, overlay). Returns the detections "
-            "with confidence and evidence, whether the file is packed, and explicit verdicts for UPX (with the pack "
-            "header's version, method and modification hints), Go (with the version), MPRESS, PECompact and .NET; a "
-            "false verdict means the format's evidence was not found."
-        ),
-        requirement=RAW_BYTES,
-        input_schema=object_schema(
-            {"path": dict(PATH_SCHEMA), "signature_path": SIGNATURE_PATH_SCHEMA},
-            ["path"],
-        ),
-        impl=_identify_packer,
-        data_schema=IDENTIFY_SCHEMA,
     ),
     define_tool(
         name="pe-triage.list_imports",
@@ -889,10 +786,10 @@ TOOLS = [
         name="pe-triage.parse_rich_header",
         title="Decode the Rich header of a PE file",
         description=(
-            "Decode the Rich header that Microsoft's linker writes after the DOS stub: every tool record (product "
-            "id and name, tool kind, build, object count, Visual Studio release) plus the XOR key, checksum validity "
-            "and the Rich header hash (richhash, as pefile and VirusTotal compute it). A file without a Rich header "
-            "answers found: false."
+            "Decode the Rich header that Microsoft's linker writes after the DOS stub: every tool record (numeric "
+            "product id, build, object count and the packed comp.id; product ids are not named, as no public table "
+            "of their names exists) plus the XOR key, checksum validity and the Rich header hash (richhash, as "
+            "pefile and VirusTotal compute it). A file without a Rich header answers found: false."
         ),
         requirement=RAW_BYTES,
         input_schema=object_schema({"path": dict(PATH_SCHEMA)}, ["path"]),
