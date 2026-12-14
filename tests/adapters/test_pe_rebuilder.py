@@ -213,7 +213,7 @@ def test_tool_specs_are_valid_and_match_the_manifest():
         else:
             assert spec.requirement == "raw_bytes" and spec.bn_sources == ()
     fragment = next(item for item in manifest.load_fragments() if item["plugin_id"] == PLUGIN)
-    assert fragment["package"] == PKG and fragment["source"]["ref"] == "1.0.1"
+    assert fragment["package"] == PKG and fragment["source"]["ref"] == "1.0.3"
     assert fragment["tools"] == [
         {"name": spec.name, "requirement": spec.requirement, "bn_sources": list(spec.bn_sources)}
         for spec in adapter.TOOLS

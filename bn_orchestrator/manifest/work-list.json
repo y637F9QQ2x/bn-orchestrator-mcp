@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "work-list",
   "package": "work_list",
-  "source": {"repo": "y637F9QQ2x/work-list", "ref": "1.0.1"},
+  "source": {"repo": "y637F9QQ2x/work-list", "ref": "1.0.2"},
   "tools": [
     {"name": "work-list.parse_list", "requirement": "none", "bn_sources": []},
     {"name": "work-list.find_items", "requirement": "none", "bn_sources": []},

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "quick-rename",
   "package": "quick_rename",
-  "source": {"repo": "y637F9QQ2x/quick-rename", "ref": "1.0.1"},
+  "source": {"repo": "y637F9QQ2x/quick-rename", "ref": "1.0.2"},
   "tools": [
     {"name": "quick-rename.propose_names", "requirement": "bn_analysis", "bn_sources": ["get_il", "decompile_function", "bn_stack_frame", "bn_var_refs", "bn_functions", "function_at", "list_imports", "get_type_info"]},
     {"name": "quick-rename.classify_variables", "requirement": "bn_analysis", "bn_sources": ["bn_stack_frame", "bn_var_refs", "get_il", "bn_functions"]},

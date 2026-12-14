@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "container-pack",
   "package": "container_pack",
-  "source": {"repo": "y637F9QQ2x/container-pack", "ref": "1.0.1"},
+  "source": {"repo": "y637F9QQ2x/container-pack", "ref": "1.0.2"},
   "tools": [
     {"name": "container-pack.identify", "requirement": "raw_bytes", "bn_sources": []},
     {"name": "container-pack.list_entries", "requirement": "raw_bytes", "bn_sources": []},

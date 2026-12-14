@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "exception-flow",
   "package": "exception_flow",
-  "source": {"repo": "y637F9QQ2x/exception-flow", "ref": "1.1.1"},
+  "source": {"repo": "y637F9QQ2x/exception-flow", "ref": "1.1.2"},
   "tools": [
     {"name": "exception-flow.scan", "requirement": "raw_bytes", "bn_sources": []},
     {"name": "exception-flow.list_runtime_functions", "requirement": "raw_bytes", "bn_sources": []},

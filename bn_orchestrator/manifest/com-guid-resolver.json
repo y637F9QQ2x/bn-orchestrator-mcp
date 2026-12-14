@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "com-guid-resolver",
   "package": "com_guid",
-  "source": {"repo": "y637F9QQ2x/com-guid-resolver", "ref": "1.0.1"},
+  "source": {"repo": "y637F9QQ2x/com-guid-resolver", "ref": "1.0.2"},
   "tools": [
     {"name": "com-guid-resolver.find_guids", "requirement": "raw_bytes", "bn_sources": []},
     {"name": "com-guid-resolver.resolve_guids", "requirement": "none", "bn_sources": []},

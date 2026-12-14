@@ -146,7 +146,7 @@ def test_tool_specs_are_valid_and_match_the_manifest():
     assert b"\r" not in raw
     fragment = json.loads(raw.decode("utf-8"))
     assert fragment["plugin_id"] == ms.PLUGIN_ID and fragment["package"] == ms.PACKAGE
-    assert fragment["source"] == {"repo": "y637F9QQ2x/magic-strings", "ref": "1.0.1"}
+    assert fragment["source"] == {"repo": "y637F9QQ2x/magic-strings", "ref": "1.0.3"}
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in ms.TOOLS}
 

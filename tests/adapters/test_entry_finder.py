@@ -197,7 +197,7 @@ def test_tool_specs_are_valid_and_match_the_manifest():
     fragment = next(item for item in load_fragments() if item["plugin_id"] == PLUGIN)
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in entry_finder.TOOLS}
-    assert fragment["package"] == entry_finder.PACKAGE and fragment["source"]["ref"] == "1.0.1"
+    assert fragment["package"] == entry_finder.PACKAGE and fragment["source"]["ref"] == "1.0.2"
     for spec in entry_finder.TOOLS:
         assert TOOL_NAME_PATTERN.match(spec.name) and len(spec.name) <= 40
         StrictValidator.check_schema(spec.input_schema)

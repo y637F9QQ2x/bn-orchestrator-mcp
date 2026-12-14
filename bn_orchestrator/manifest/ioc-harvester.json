@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "ioc-harvester",
   "package": "ioc_harvester",
-  "source": {"repo": "y637F9QQ2x/ioc-harvester", "ref": "1.0.1"},
+  "source": {"repo": "y637F9QQ2x/ioc-harvester", "ref": "1.0.2"},
   "tools": [
     {"name": "ioc-harvester.scan", "requirement": "raw_bytes", "bn_sources": []},
     {

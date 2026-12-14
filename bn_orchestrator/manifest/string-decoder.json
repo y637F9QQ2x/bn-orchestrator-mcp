@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "string-decoder",
   "package": "string_decoder",
-  "source": {"repo": "y637F9QQ2x/string-decoder", "ref": "1.0.1"},
+  "source": {"repo": "y637F9QQ2x/string-decoder", "ref": "1.0.2"},
   "tools": [
     {"name": "string-decoder.decode_bytes", "requirement": "none", "bn_sources": []},
     {"name": "string-decoder.decode_at", "requirement": "raw_bytes", "bn_sources": []},

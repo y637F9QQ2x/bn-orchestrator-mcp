@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "byte-atlas",
   "package": "byte_atlas",
-  "source": {"repo": "y637F9QQ2x/byte-atlas", "ref": "1.0.1"},
+  "source": {"repo": "y637F9QQ2x/byte-atlas", "ref": "1.0.2"},
   "tools": [
     {"name": "byte-atlas.find_regions", "requirement": "raw_bytes", "bn_sources": []},
     {"name": "byte-atlas.compute_entropy", "requirement": "raw_bytes", "bn_sources": []},

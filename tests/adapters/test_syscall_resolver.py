@@ -264,7 +264,7 @@ def test_manifest_fragment_matches_the_adapter():
     fragment = validate_fragment(json.loads(raw.decode("utf-8")), "syscall-resolver.json")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS}
-    assert fragment["package"] == adapter.PACKAGE and fragment["source"]["ref"] == "1.0.1"
+    assert fragment["package"] == adapter.PACKAGE and fragment["source"]["ref"] == "1.0.2"
 
 
 def test_missing_plugin_still_lists_the_tools(tmp_path):

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "lib-fingerprint",
   "package": "lib_fingerprint",
-  "source": {"repo": "y637F9QQ2x/lib-fingerprint", "ref": "1.2.1"},
+  "source": {"repo": "y637F9QQ2x/lib-fingerprint", "ref": "1.2.2"},
   "tools": [
     {"name": "lib-fingerprint.scan", "requirement": "raw_bytes", "bn_sources": []},
     {

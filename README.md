@@ -40,7 +40,7 @@ At a glance:
          '-- runs the 40 plugin cores from the checkouts under BN_EXTENSIONS_PATH
 ```
 
-> **Status:** 1.1.0. The server, the requirement model, the secure file loader, the plugin importer, the
+> **Status:** 1.1.1. The server, the requirement model, the secure file loader, the plugin importer, the
 > registry, the result envelope, the built-in tools, the orchestration meta-tools and adapters for all 40
 > plugins of the suite are implemented and tested. New tools follow
 > [docs/adapter-contract.md](docs/adapter-contract.md).
@@ -64,22 +64,22 @@ directory named after its plugin id:
 
 ```sh
 mkdir -p ~/bn-extensions && cd ~/bn-extensions
-for spec in anti-analysis-seeker@1.0.2 api-typer@1.0.1 autosave@1.0.1 boilerplate-hider@1.0.1 \
-    byte-atlas@1.0.1 call-paths@1.0.1 com-guid-resolver@1.0.1 container-pack@1.0.1 \
-    coverage-explorer@1.0.1 dataflow-labels@1.0.1 deep-search@1.0.1 driver-triage@1.0.1 \
-    entry-finder@1.0.1 exception-flow@1.1.1 flirt-loader@1.0.1 go-recover@1.2.0 hashforge@1.0.1 \
-    heap-lens@1.0.1 il-rewrite-rules@1.0.1 ioc-harvester@1.0.1 legacy-demangler@1.0.1 \
-    lib-fingerprint@1.2.1 log-timeline@1.0.1 magic-strings@1.0.1 nt-types@1.1.1 ordinal-resolver@1.0.2 \
-    patch-ledger@1.0.1 pe-rebuilder@1.0.1 pe-triage@1.1.1 plugin-devkit@1.1.0 quick-actions@1.0.1 \
-    quick-rename@1.0.1 string-decoder@1.0.1 string-recognizers@1.0.1 struct-merge@1.0.1 \
-    symbol-exporter@1.0.1 syscall-resolver@1.0.1 upx-unpacker@1.0.1 work-list@1.0.1 xref-inspector@1.1.1; do
+for spec in anti-analysis-seeker@1.0.3 api-typer@1.0.2 autosave@1.0.2 boilerplate-hider@1.0.2 \
+    byte-atlas@1.0.2 call-paths@1.0.1 com-guid-resolver@1.0.2 container-pack@1.0.2 \
+    coverage-explorer@1.0.3 dataflow-labels@1.0.2 deep-search@1.0.1 driver-triage@1.0.1 \
+    entry-finder@1.0.2 exception-flow@1.1.2 flirt-loader@1.0.2 go-recover@1.2.1 hashforge@1.0.3 \
+    heap-lens@1.0.2 il-rewrite-rules@1.0.2 ioc-harvester@1.0.2 legacy-demangler@1.0.2 \
+    lib-fingerprint@1.2.2 log-timeline@1.0.2 magic-strings@1.0.3 nt-types@1.1.2 ordinal-resolver@1.0.3 \
+    patch-ledger@1.0.2 pe-rebuilder@1.0.3 pe-triage@1.1.2 plugin-devkit@1.1.0 quick-actions@1.0.2 \
+    quick-rename@1.0.2 string-decoder@1.0.2 string-recognizers@1.0.2 struct-merge@1.0.2 \
+    symbol-exporter@1.0.1 syscall-resolver@1.0.2 upx-unpacker@1.0.2 work-list@1.0.2 xref-inspector@1.1.2; do
   id=${spec%@*}; ref=${spec#*@}
   git clone --quiet --depth 1 --branch "$ref" "https://github.com/y637F9QQ2x/$id.git" "$id"
 done
 ```
 
 On Windows (PowerShell), the same loop is
-`foreach ($spec in "anti-analysis-seeker@1.0.2", "api-typer@1.0.1", ...) { $id, $ref = $spec.Split("@"); git clone --quiet --depth 1 --branch $ref "https://github.com/y637F9QQ2x/$id.git" $id }`.
+`foreach ($spec in "anti-analysis-seeker@1.0.3", "api-typer@1.0.2", ...) { $id, $ref = $spec.Split("@"); git clone --quiet --depth 1 --branch $ref "https://github.com/y637F9QQ2x/$id.git" $id }`.
 
 The directory that holds the checkouts (`~/bn-extensions` above) is what `BN_EXTENSIONS_PATH` names.
 Plugins installed through Binary Ninja's Extension Manager live in directories named
@@ -231,9 +231,12 @@ or, running the module with a particular Python (useful when the console script 
 
 The 47 `bn_analysis` tools need data that only Binary Ninja has: functions, call graphs, cross-references,
 IL, decompiler output, strings. Run a Binary Ninja MCP server next to this one and let the model fetch the
-data there and hand it over in the `analysis` argument. Every `bn_analysis` tool names the Binary Ninja
-MCP tools that provide its data (its `bn_sources`, shown in its description and by
-`orchestrator.catalog`), and every field of its `analysis` argument says how to fill it.
+data there and hand it over in the `analysis` argument. Every `bn_analysis` tool names Binary Ninja MCP
+tools that provide its data (its `bn_sources`, shown in its description and by `orchestrator.catalog`),
+and every field of its `analysis` argument says how to fill it. Tool names differ from one Binary Ninja
+MCP server to another, so read the `bn_sources` as the kind of data to fetch: when your server uses other
+names, use its tool that returns the same data (for example `list_methods` or `search_functions_by_name`
+for functions, `list_strings` or `list_all_strings` for strings, `get_il` for IL).
 
 ```json
 {
@@ -253,10 +256,12 @@ MCP tools that provide its data (its `bn_sources`, shown in its description and 
 }
 ```
 
-A worked example: which call chains lead from `main` to `CreateFileW`? `call-paths.find_paths` names
-`bn_functions`, `bn_callees`, `bn_callers` and `list_imports` as its sources. The model lists the
-functions with `bn_functions` and the imports with `list_imports`, asks `bn_callees` for the callees of
-each function, and passes what it got -- nothing it made up:
+A worked example: which call chains lead from `main` to `CreateFileW`? `call-paths.find_paths` needs the
+calls between functions (`edges`) and, to name the nodes of its result, the functions and imports
+(`functions`). The tool names below are examples; use the ones your Binary Ninja MCP server offers. The
+model lists the functions with `list_methods` and the imports with `list_imports`, collects the calls of
+each function (from a callees tool such as `bn_callees` where the server has one, or from the call
+instructions that `get_il` shows), and passes only what it got, nothing it made up:
 
 ```json
 {

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "hashforge",
   "package": "hashforge",
-  "source": {"repo": "y637F9QQ2x/hashforge", "ref": "1.0.1"},
+  "source": {"repo": "y637F9QQ2x/hashforge", "ref": "1.0.3"},
   "tools": [
     {"name": "hashforge.compute_hash", "requirement": "none", "bn_sources": []},
     {"name": "hashforge.identify", "requirement": "none", "bn_sources": []},

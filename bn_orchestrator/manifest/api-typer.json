@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "plugin_id": "api-typer",
   "package": "api_typer",
-  "source": {"repo": "y637F9QQ2x/api-typer", "ref": "1.0.1"},
+  "source": {"repo": "y637F9QQ2x/api-typer", "ref": "1.0.2"},
   "tools": [
     {
       "name": "api-typer.resolve_calls",
