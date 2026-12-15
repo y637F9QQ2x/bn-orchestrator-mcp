@@ -34,9 +34,9 @@ MAGIC = b"SQLite format 3\x00"
 # fixtures
 # ---------------------------------------------------------------------------
 
-def _registry(extension_paths, allowed_roots):
+def _registry(extension_paths, allowed_roots, **options):
     plugins.configure(extension_paths)
-    config = Config(extension_paths=extension_paths, allowed_roots=allowed_roots, include_timing=False)
+    config = Config(extension_paths=extension_paths, allowed_roots=allowed_roots, include_timing=False, **options)
     return Registry(builtin_tools() + list(autosave.TOOLS), config)
 
 
@@ -140,7 +140,7 @@ def test_manifest_fragment_matches_the_adapter():
     fragment = next(item for item in load_fragments() if item["plugin_id"] == "autosave")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in autosave.TOOLS}
-    assert fragment["source"] == {"repo": "y637F9QQ2x/autosave", "ref": "1.0.2"}
+    assert fragment["source"] == {"repo": "y637F9QQ2x/autosave", "ref": "1.0.3"}
     path = os.path.join(os.path.dirname(autosave.__file__), "..", "manifest", "autosave.json")
     with open(path, "rb") as handle:
         raw = handle.read()
@@ -461,6 +461,88 @@ def test_retention_largest_input_stays_within_the_response_limit(autosave_regist
     assert result["data"]["pages"]["delete"]["returned"] == autosave.DEFAULT_RETENTION_LIMIT
     assert result["data"]["ignored_count"] == 200 and len(result["data"]["ignored"]) == autosave.MAX_IGNORED_SHOWN
     assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) < 1024 * 1024
+
+
+def test_retention_pages_are_shortened_to_the_response_limit(autosave_registry):
+    autosave_registry()  # skips without a checkout
+    limit = 64 * 1024  # the lowest response limit the server accepts
+    registry = _registry(PLUGIN_ROOTS, (FIXTURES_DIR,), max_response_bytes=limit)
+    stamps = [f"202611{day:02d}T{hour:02d}{minute:02d}00.000Z"
+              for day in range(1, 22) for hour in range(24) for minute in (0, 30)]
+    supplied = [backup(stamp) for stamp in stamps[:1000]]
+    arguments = dict(backups=supplied, max_backups=500, keep_hourly=0, keep_daily=0, max_backup_mib=0)
+    result = retention(registry, **arguments)  # 500 kept and 500 deleted at the default limit: over 64 KiB
+    assert result["ok"] is True, result["error"]
+    assert result["meta"]["truncated"] is True
+    assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) <= limit
+    pages = result["data"]["pages"]
+    assert 0 < pages["keep"]["returned"] < 500 and 0 < pages["delete"]["returned"] < 500
+    assert pages["keep"]["next_offset"] == pages["keep"]["returned"]
+    assert pages["delete"]["next_offset"] == pages["delete"]["returned"]
+    assert len(result["data"]["keep"]) == pages["keep"]["returned"]
+    assert result["data"]["matched"]["kept"] == 500 and result["data"]["matched"]["deleted"] == 500
+    assert any("response size limit" in item for item in result["warnings"])
+    # The pages are shortened together: both lists return the same count and share one next_offset.
+    assert pages["keep"]["returned"] == pages["delete"]["returned"]
+    # Paging with next_offset walks the whole kept AND deleted lists in order, with no gap at a boundary.
+    whole = retention(autosave_registry(), limit=500, **arguments)["data"]
+    kept, deleted, offset = [], [], 0
+    while offset is not None:
+        page = retention(registry, offset=offset, **arguments)
+        assert page["ok"] is True, page["error"]
+        assert len(json.dumps(page, ensure_ascii=False).encode("utf-8")) <= limit
+        info = page["data"]["pages"]
+        assert info["keep"]["returned"] == info["delete"]["returned"]
+        assert info["keep"]["next_offset"] == info["delete"]["next_offset"]
+        kept += names(page["data"]["keep"])
+        deleted += names(page["data"]["delete"])
+        offset = info["keep"]["next_offset"]
+    assert kept == names(whole["keep"])
+    assert deleted == names(whole["delete"])
+
+
+class _Checks:
+    def check(self):
+        pass
+
+
+def test_budgeted_pages_take_both_lists_index_by_index():
+    describe = lambda name: {"name": name}  # noqa: E731
+    item = autosave._json_size({"name": "k0"}) + 1  # every name below has the same length
+    keep = [f"k{index}" for index in range(3)]
+    delete = [f"d{index}" for index in range(8)]
+    # Room for two and a half pairs: the third pair is left out whole, not split.
+    kept, deleted, shortened = autosave._budgeted_pages(keep, delete, describe, 5 * item, _Checks())
+    assert names(kept) == ["k0", "k1"] and names(deleted) == ["d0", "d1"] and shortened is True
+    # Once keep runs out, delete goes on alone up to the budget.
+    kept, deleted, shortened = autosave._budgeted_pages(keep, delete, describe, 8 * item, _Checks())
+    assert names(kept) == keep and names(deleted) == ["d0", "d1", "d2", "d3", "d4"] and shortened is True
+    # Everything fits.
+    kept, deleted, shortened = autosave._budgeted_pages(keep, delete, describe, 11 * item, _Checks())
+    assert names(kept) == keep and names(deleted) == delete and shortened is False
+    # A budget too small for anything still returns the first item of each non-empty list.
+    kept, deleted, shortened = autosave._budgeted_pages(keep, delete, describe, 0, _Checks())
+    assert names(kept) == ["k0"] and names(deleted) == ["d0"] and shortened is True
+    kept, deleted, shortened = autosave._budgeted_pages([], delete, describe, 0, _Checks())
+    assert kept == [] and names(deleted) == ["d0"] and shortened is True
+    assert autosave._budgeted_pages([], [], describe, 0, _Checks()) == ([], [], False)
+
+
+def test_retention_rejects_sizes_whose_total_is_not_json_safe(autosave_registry):
+    registry = autosave_registry()
+    huge = [backup("20261129T173045.123Z", size=autosave.MAX_SIZE),
+            backup("20261129T173046.123Z", size=autosave.MAX_SIZE)]
+    result = retention(registry, backups=huge, max_backup_mib=0)
+    assert result["ok"] is False and result["error"]["code"] == "invalid_input"
+    assert "add up to" in result["error"]["message"]
+    # Deleted sizes count as well.
+    result = retention(registry, backups=huge + [backup("20261129T173047.123Z", size=1)], max_backups=1,
+                       keep_hourly=0, keep_daily=0, max_backup_mib=0, protect_newest=False)
+    assert result["error"]["code"] == "invalid_input"
+    # A total of exactly MAX_SIZE is still reported.
+    fits = [backup("20261129T173045.123Z", size=autosave.MAX_SIZE - 1), backup("20261129T173046.123Z", size=1)]
+    data = retention(registry, backups=fits, max_backup_mib=0)["data"]
+    assert data["matched"]["total_bytes"] == autosave.MAX_SIZE
 
 
 def test_retention_matches_the_plugins_prune_path(autosave_registry, tmp_path):

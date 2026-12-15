@@ -446,15 +446,16 @@ def _budget(ctx: CallContext) -> int:
 
 
 def _fit_page(ctx: CallContext, items: Sequence[Any], args: Dict[str, Any], what: str,
-              convert: Optional[Callable[[Any], Any]] = None) -> Dict[str, Any]:
+              convert: Optional[Callable[[Any], Any]] = None, budget: Optional[int] = None) -> Dict[str, Any]:
     """``ctx.page`` of ``items``, cut short (truncated, next_offset) when its JSON would not fit the response limit.
 
     A page of long strings (up to MAX_VALUE_CHARS each) could otherwise exceed max_response_bytes and turn the
     whole call into a ``limit_exceeded`` failure.  The first item of a page is always kept.  ``convert`` turns a
-    selected item into its output form (only the items of the page are converted).
+    selected item into its output form (only the items of the page are converted).  ``budget`` overrides the
+    page budget (default :func:`_budget`).
     """
     selected = ctx.page(items if isinstance(items, (list, tuple)) else list(items), args["offset"], args["limit"])
-    budget = _budget(ctx)
+    budget = _budget(ctx) if budget is None else budget
     kept: List[Any] = []
     used = 0
     for raw in selected["items"]:
@@ -750,12 +751,21 @@ def _scan_ranges(image: _Image, include_code: bool) -> List[Tuple[int, int]]:
 
 
 def _scan_image(scanner: Any, image: _Image, config: Any, ranges: Sequence[Tuple[int, int]],
-                ctx: CallContext) -> Tuple[List[Any], int, bool]:
-    """bn_adapter.scan_view over the mapping: window by window, each result kept by the window it starts in."""
+                ctx: CallContext) -> Tuple[List[Any], int, bool, bool]:
+    """bn_adapter.scan_view over the mapping: window by window, each result kept by the window it starts in.
+
+    Like scan_view, the sweep stops (capped) once it kept more than twice ``max_results`` results or more than
+    ``scanner.MAX_SCAN_CHARS`` characters of text, so memory and the final overlap resolution stay bounded by
+    the result cap instead of growing with the file size.  Returns the results, the bytes scanned, whether the
+    result list was capped, and whether some window reached its budget for reads behind pointers or for
+    rejected text (``follow_limited`` / ``work_limited``: results may be missing although none was dropped).
+    """
     bounds = (max(image.start, 1), image.end)
     found: List[Any] = []
+    chars = 0
     done = 0
-    capped = False
+    capped = limited = False
+    full = False
     for start, end in ranges:
         position = start
         while position < end:
@@ -768,15 +778,28 @@ def _scan_image(scanner: Any, image: _Image, config: Any, ranges: Sequence[Tuple
                                    should_cancel=ctx.should_stop, pointer_range=bounds)
             if outcome.cancelled:
                 ctx.check()  # raises the precise error: timeout or cancelled
-            found.extend(item for item in outcome.results if position <= scanner.result_origin(item) < keep_end)
-            capped = capped or outcome.truncated
+            own = [item for item in outcome.results if position <= scanner.result_origin(item) < keep_end]
+            found.extend(own)
+            chars += sum(len(item.value) for item in own)
+            window_capped = bool(getattr(outcome, "capped", False))
+            window_limited = bool(getattr(outcome, "follow_limited", False) or getattr(outcome, "work_limited", False))
+            if outcome.truncated and not window_capped and not window_limited:
+                window_capped = True  # truncated for a reason this adapter does not know: treat it as a cap
+            capped = capped or window_capped
+            limited = limited or window_limited
             done += keep_end - position
             position = keep_end
+            if len(found) > 2 * config.max_results or chars > scanner.MAX_SCAN_CHARS:
+                capped = full = True
+                break
+        if full:
+            break
+    ctx.check()
     results = scanner.resolve_overlaps(found)
     if len(results) > config.max_results:
         results = results[:config.max_results]
         capped = True
-    return results, done, capped
+    return results, done, capped, limited
 
 
 def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
@@ -788,10 +811,10 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     scanning = any(kind in _SCAN_FLAGS for kind in kinds)
     results: List[Any] = []
     scanned = 0
-    capped = False
+    capped = limited = False
     if scanning:
         ranges = _scan_ranges(image, include_code)
-        results, scanned, capped = _scan_image(scanner, image, config, ranges, ctx)
+        results, scanned, capped, limited = _scan_image(scanner, image, config, ranges, ctx)
     if "string_tables" in kinds:
         if image.mode == "image":
             pe = ctx.import_core(PLUGIN_ID, PACKAGE, "pe")
@@ -805,6 +828,9 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
             ctx.warn("string_tables needs a PE image (mapping 'image'); the string tables were not read")
     if capped:
         ctx.mark_truncated(f"more than {config.max_results} strings were found; later strings were dropped")
+    if limited:
+        ctx.mark_truncated("some windows reached the scanner's budget for reads behind pointers or for rejected "
+                           "text, so strings found through later pointers or structures there may be missing")
     if image.mode == "file" and any(kind in kinds for kind in ("windows_structs", "delphi_rtti", "std_strings")):
         ctx.warn(f"with mapping 'file' the pointers inside structures resolve only when they point into the file "
                  f"mapped at {image.base:#x}; UNICODE_STRING, std::string and RTTI names stored elsewhere are missed")
@@ -824,6 +850,7 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         "executable": segment.executable,
         "scanned": scanning and _scanned(segment, include_code),
     } for segment in image.segments]
+    segments = _fit_segments(ctx, segments)
     settings.update({"kinds": kinds, "include_code": include_code})
     if not config.std_strings:
         settings["std_compiler"] = None
@@ -834,10 +861,26 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         "settings": settings,
         "scanned_bytes": scanned,
         "kind_counts": dict(sorted(counts.items())),
-        "complete": not capped,
-        "strings": _fit_page(ctx, results, args, "string", lambda item: _string(item, image)),
+        "complete": not (capped or limited),
     }
+    # The page of strings gets what the rest of the result leaves of the response budget.
+    budget = max(1024, _budget(ctx) - _json_size(data))
+    data["strings"] = _fit_page(ctx, results, args, "string", lambda item: _string(item, image), budget=budget)
     return ToolResult(data)
+
+
+def _fit_segments(ctx: CallContext, segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The segment list cut to half the page budget, so that a PE with very many sections cannot push the whole
+    scan result over max_response_bytes (which no offset/limit could avoid).  The first segment is always kept."""
+    budget = _budget(ctx) // 2
+    used = 0
+    for index, segment in enumerate(segments):
+        used += _json_size(segment)
+        if index and used > budget:
+            ctx.mark_truncated(f"only the first {index} of {len(segments)} segments are listed (response size "
+                               "limit); the strings of every segment were scanned")
+            return segments[:index]
+    return segments
 
 
 # ---------------------------------------------------------------------------

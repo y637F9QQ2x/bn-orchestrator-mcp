@@ -29,10 +29,12 @@ the detections of ``pe-triage.scan``.
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from ..errors import AnalysisError, InputError
+from ..errors import AnalysisError, InputError, LimitExceededError
 from .base import (
     PATH_SCHEMA,
     RAW_BYTES,
@@ -70,6 +72,13 @@ MAX_FLAG_NAMES = 32  # a 16-bit flags word has at most 16 names plus one hex rem
 # 512 characters: listing them all can exceed the response limit, so the overview is cut (its functions stay
 # reachable through the paginated functions list and the dll filter).  Real images import far fewer DLLs.
 MAX_LISTED_DLLS = 1024
+# Shares of the server's response limit (Config.max_response_bytes) the unpaged lists may fill as JSON.  Paging
+# cannot shrink them, so at a low limit (BN_ORCH_MAX_RESPONSE_BYTES, down to 64 KiB) a crafted file with many
+# sections, long names or many user-signature detections would otherwise fail every call with limit_exceeded;
+# they are cut instead (meta.truncated, with a warning).
+SECTIONS_BUDGET_SHARE = 0.4
+DETECTIONS_BUDGET_SHARE = 0.15
+DLLS_BUDGET_SHARE = 0.4
 VERSION_INFO_BYTES = 0x10000  # bytes of a VERSION or MANIFEST resource decoded, as report.triage does
 EMBEDDED_PE_SCAN = 0x200  # bytes at the start of a resource searched for an embedded PE, as report.triage does
 
@@ -281,6 +290,25 @@ def _capped(ctx: CallContext, items: Sequence[Any], cap: int, what: str) -> List
     return list(items)
 
 
+def _json_size(value: Any) -> int:
+    """Bytes of ``value`` as the server's JSON (control characters escaped, UTF-8)."""
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _fitted(ctx: CallContext, items: List[Any], share: float, total: int, what: str) -> List[Any]:
+    """The first of the rendered ``items`` whose JSON fits ``share`` of the response limit (``total``: the count
+    before any earlier cut); a cut marks the data truncated with a warning naming it."""
+    budget = int(ctx.config.limits().max_response_bytes * share)
+    used = 0
+    for count, item in enumerate(items):
+        used += _json_size(item) + 1
+        if used > budget:
+            ctx.mark_truncated(f"only the first {count} of {total} {what} are listed (response size limit, "
+                               "BN_ORCH_MAX_RESPONSE_BYTES)")
+            return items[:count]
+    return items
+
+
 def _parse_pe(ctx: CallContext) -> Any:
     """The ``PEInfo`` of the loaded file: unsupported_binary for non-PE files, analysis_failed for damaged ones."""
     binary = ctx.binary
@@ -293,6 +321,28 @@ def _parse_pe(ctx: CallContext) -> Any:
         raise AnalysisError(f"{binary.name} has a PE signature but its headers cannot be parsed: {exc}") from None
 
 
+class _SignatureFileConfig:
+    """``ctx.config`` while the signature file is read: the loader's size limit lowered to the plugin's
+    (``MAX_USER_DATABASE_BYTES``), so a larger file is refused from its size before any byte of it is read."""
+
+    def __init__(self, config: Any) -> None:
+        self._config = config
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._config, name)
+
+    def load_policy(self) -> Any:
+        policy = self._config.load_policy()
+        return dataclasses.replace(policy, max_bytes=min(policy.max_bytes, MAX_USER_DATABASE_BYTES))
+
+
+def _signature_file_too_large(name: str, size: int) -> LimitExceededError:
+    return LimitExceededError(
+        f"the signature file {name} is {size} bytes; signature files may hold at most {MAX_USER_DATABASE_BYTES} bytes",
+        details={"size": size, "max_bytes": MAX_USER_DATABASE_BYTES},
+    )
+
+
 def _user_signatures(args: Dict[str, Any], ctx: CallContext) -> Any:
     """The user signature database named by ``signature_path`` (None when the argument is absent)."""
     path = args.get("signature_path")
@@ -300,10 +350,19 @@ def _user_signatures(args: Dict[str, Any], ctx: CallContext) -> Any:
         return None
     userdb = _core(ctx, "userdb")
     errors = _core(ctx, "errors")
-    signature_file = ctx.load(path)
-    if signature_file.size > MAX_USER_DATABASE_BYTES:
-        raise InputError(f"the signature file {signature_file.name} is {signature_file.size} bytes; signature files "
-                         f"may hold at most {MAX_USER_DATABASE_BYTES} bytes")
+    config = ctx.config
+    ctx.config = _SignatureFileConfig(config)  # the loader refuses an oversize file from its size, before reading it
+    try:
+        signature_file = ctx.load(path)
+    except LimitExceededError as exc:
+        size = exc.details.get("size")
+        if size is None or size > config.max_file_bytes:
+            raise  # not this cap (too many files), or the server's own file size limit
+        raise _signature_file_too_large(path, size) from None
+    finally:
+        ctx.config = config
+    if signature_file.size > MAX_USER_DATABASE_BYTES:  # a file preloaded by an orchestration meta-tool
+        raise _signature_file_too_large(signature_file.name, signature_file.size)
     try:
         database = userdb.parse_user_database(signature_file.data, signature_file.name)
     except errors.ParseError as exc:
@@ -323,7 +382,7 @@ def _detections(ctx: CallContext, detections: Sequence[Any]) -> List[Dict[str, A
             evidence = evidence[:MAX_EVIDENCE]
         out.append({"name": item.name, "category": item.category, "confidence": float(item.confidence),
                     "evidence": evidence})
-    return out
+    return _fitted(ctx, out, DETECTIONS_BUDGET_SHARE, len(detections), "detections")
 
 
 def _version_strings(pairs: Sequence[Any]) -> List[Dict[str, str]]:
@@ -463,12 +522,12 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         "score": report.score,
         "detections": _detections(ctx, report.detections),
         "anomalies": ctx.page(anomalies, args["offset"], args["limit"]),  # grows with the input: paginated
-        "sections": [  # capped by the core at MAX_SECTIONS
+        "sections": _fitted(ctx, [  # capped by the core at MAX_SECTIONS; unpaged, so cut to the response limit
             {"index": item.index, "name": item.name, "virtual_address": hex_address(item.virtual_address),
              "virtual_size": item.virtual_size, "raw_offset": item.raw_offset, "raw_size": item.raw_size,
              "characteristics": hex_address(item.characteristics), "flags": item.flags, "entropy": item.entropy}
             for item in report.sections
-        ],
+        ], SECTIONS_BUDGET_SHARE, len(report.sections), "sections"),
         "tls_callbacks": [hex_address(value) for value in report.tls_callbacks],  # capped at MAX_TLS_CALLBACKS
         "reference_time": now,
         "entropy_threshold": report.entropy_threshold,
@@ -514,7 +573,10 @@ def _list_imports(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
         "function_count": pe.import_count,
         "delay_dll_count": len(pe.delay_imports),
         "delay_function_count": pe.delay_import_count,
-        "dlls": _capped(ctx, dlls, MAX_LISTED_DLLS, "importing DLL descriptors (functions and the dll filter cover all)"),
+        "dlls": _fitted(ctx, _capped(ctx, dlls, MAX_LISTED_DLLS,
+                                     "importing DLL descriptors (functions and the dll filter cover all)"),
+                        DLLS_BUDGET_SHARE, len(dlls),
+                        "importing DLL descriptors (functions and the dll filter cover all)"),
         "dll_filter": wanted,
         "functions": ctx.page(functions, args["offset"], args["limit"]),
     }

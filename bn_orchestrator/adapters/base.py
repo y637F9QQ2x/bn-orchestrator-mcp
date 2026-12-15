@@ -249,7 +249,11 @@ def object_schema(
 
 
 def _json_path(parts: Sequence[Any]) -> str:
-    """``$.a[0]["b c"]`` -- the same notation as ``meta.truncations`` paths."""
+    """``$.a[0]["b c"]`` -- the same notation as ``meta.truncations`` paths.
+
+    This must stay in step with ``envelope._child_path``: the registry looks truncation records up by this
+    path, so the two formatters have to write every key the same way.
+    """
     text = "$"
     for part in parts:
         if isinstance(part, int):
@@ -258,6 +262,27 @@ def _json_path(parts: Sequence[Any]) -> str:
             text += f".{part}"
         else:
             text += f"[{json.dumps(clip_text(str(part), 64))}]"
+    return text
+
+
+def _argument_path(parts: Sequence[Any]) -> str:
+    """The path of a client-supplied argument, in the notation of :func:`_json_path`, for error reports.
+
+    Keys come from the client and the path is copied into error messages and ``details.path``, so every key
+    is shortened to 64 characters, and only a key that is wholly an identifier (no trailing newline) is
+    written in the dotted form. Apart from a key ending in a newline, a key of 64 characters or fewer comes out
+    exactly as :func:`_json_path` writes it.
+    """
+    text = "$"
+    for part in parts:
+        if isinstance(part, int):
+            text += f"[{part}]"
+            continue
+        key = clip_text(str(part), 64)
+        if _IDENTIFIER.fullmatch(key):
+            text += f".{key}"
+        else:
+            text += f"[{json.dumps(key)}]"
     return text
 
 
@@ -312,7 +337,7 @@ def _crumb_path(crumb: Any) -> str:
     while crumb is not None:
         key, crumb = crumb
         parts.append(key)
-    return _json_path(list(reversed(parts)))
+    return _argument_path(list(reversed(parts)))
 
 
 def _check_argument_scalar(item: Any, crumb: Any) -> None:
@@ -684,14 +709,14 @@ class ToolSpec:
         errors = itertools.islice(self._validator.iter_errors(arguments), _MAX_VALIDATION_ERRORS)
         error = best_match(errors)
         if error is not None:
-            location = _json_path(list(error.absolute_path))
+            location = _argument_path(list(error.absolute_path))
             raise InputError(
                 f"invalid arguments at {location}: {clip_text(error.message, 500)}",
                 details={"path": location, "keyword": str(error.validator)},
             )
         odd = _odd_hex_bytes(self.input_schema, arguments) if self._hex_bytes else None
         if odd is not None:
-            location = _json_path(odd)
+            location = _argument_path(odd)
             raise InputError(
                 f"invalid arguments at {location}: hex digits must come in pairs, two per byte",
                 details={"path": location, "keyword": "pattern"},

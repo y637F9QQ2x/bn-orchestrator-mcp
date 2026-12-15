@@ -121,7 +121,10 @@ _STATUS_NOT_APPLICABLE = "not_applicable"
 _STATUS_SKIPPED = "skipped"
 _ANALYZE_STATUSES = (_STATUS_OK, _STATUS_FAILED, _STATUS_NOT_APPLICABLE, _STATUS_SKIPPED)
 _PIPELINE_STATUSES = (_STATUS_OK, _STATUS_FAILED, _STATUS_SKIPPED)
-_NAME_KEY = re.compile(r"[^a-z0-9]+")
+#: Runs of separators (punctuation, spaces, underscores) folded to one space in a finding's dedup key.  They are
+#: kept as a boundary, not deleted, so 1.2.3.45 and 12.3.4.5 stay distinct; letters are Unicode-aware, so a name
+#: written only in non-ASCII letters keeps a key.
+_NAME_KEY = re.compile(r"[\W_]+")
 
 LIST_CAPABILITIES = "orchestrator.list_capabilities"
 ANALYZE = "orchestrator.analyze"
@@ -258,11 +261,15 @@ def _compact(envelope: Mapping[str, Any], level: str) -> Dict[str, Any]:
     }
 
 
+_FIT_LEVELS = ("summary", "omitted", "dropped")
+
+
 def _fit_steps(records: List[Dict[str, Any]], report_size: int, budget: int) -> Tuple[int, int]:
     """Compact the step envelopes of ``records``, largest first, until the report fits ``budget``.
 
     Levels: the data becomes a summary, then it is omitted, then the envelope
-    is dropped (the record keeps the status and error).  Returns the new
+    is dropped (the record keeps the status and error).  A record an earlier
+    call already compacted is only taken to a further level.  Returns the new
     report size and how many records were compacted.
     """
     if report_size <= budget:
@@ -270,13 +277,16 @@ def _fit_steps(records: List[Dict[str, Any]], report_size: int, budget: int) -> 
     sizes = [_size(record) for record in records]
     order = sorted(range(len(records)), key=lambda index: (-sizes[index], index))
     touched = set()
-    for level in ("summary", "omitted", "dropped"):
+    for rank, level in enumerate(_FIT_LEVELS):
         for index in order:
             if report_size <= budget:
                 return report_size, len(touched)
             record = records[index]
             envelope = record.get("envelope")
             if envelope is None:
+                continue
+            done = record.get("compacted")
+            if done in _FIT_LEVELS and _FIT_LEVELS.index(done) >= rank:
                 continue
             record["envelope"] = None if level == "dropped" else _compact(envelope, level)
             record["compacted"] = level
@@ -365,8 +375,10 @@ def _capabilities(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         rows_by_plugin[spec.plugin] = rows_by_plugin.get(spec.plugin, 0) + 1
     plugin_rows = []
     states: Dict[str, str] = {}
-    for status in plugins.default_manager().statuses(probe=args["probe_plugins"]):
-        ctx.check()
+    manager = plugins.default_manager()
+    for plugin_id in sorted(plugins.KNOWN_PLUGINS):
+        ctx.check()  # before each probe: importing a core can be slow, so cancellation takes effect between them
+        status = manager.status(plugin_id, probe=args["probe_plugins"])
         states[status.plugin_id] = status.state
         plugin_rows.append({
             "plugin_id": status.plugin_id,
@@ -622,7 +634,7 @@ class _Aggregate:
         confidence: Any = None,
     ) -> None:
         text = clip_text(str(name).strip(), 300) if name is not None else ""
-        key = _NAME_KEY.sub("", text.lower())
+        key = _NAME_KEY.sub(" ", text.casefold()).strip()
         if not key:
             return
         entry = self.findings.get((kind, key))
@@ -1302,7 +1314,9 @@ def _pipeline(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     binary = ctx.load(args["binary_path"]) if "binary_path" in args else None
     preloaded = {binary.path: binary} if binary is not None else None
     limits = _step_limits(ctx)
+    budget = _budget(ctx)
     records: List[Dict[str, Any]] = []
+    held = 0  # bytes of the step records kept so far; compacted as it goes so memory stays near the budget
     stopped: Optional[str] = None
     out_of_time = 0
     for index, step in enumerate(args["steps"]):
@@ -1330,6 +1344,10 @@ def _pipeline(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
                                           preloaded=preloaded, limits=limits)
                 records.append(_pipeline_record(index, name, _STATUS_OK if envelope["ok"] else _STATUS_FAILED,
                                                 envelope=envelope))
+                del envelope
+        held += _size(records[-1])
+        if held > budget:
+            held, _ = _fit_steps(records, held, budget)
         if records[-1]["status"] == _STATUS_FAILED and args["stop_on_error"]:
             stopped = f"step {index} ({name}) failed and stop_on_error is set"
     if out_of_time:
@@ -1346,7 +1364,8 @@ def _pipeline(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         "summary": dict(steps=len(records), **counts),
         "steps": records,
     }
-    _, compacted = _fit_steps(records, _size(data), _budget(ctx))
+    _fit_steps(records, _size(data), budget)
+    compacted = sum(1 for record in records if "compacted" in record)
     if compacted:
         ctx.mark_truncated(f"the results of {_plural(compacted, 'step')} were compacted to fit the response limit "
                            "(BN_ORCH_MAX_RESPONSE_BYTES); run them alone for their full results")

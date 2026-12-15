@@ -256,6 +256,34 @@ async def test_a_broken_stdout_does_not_hang(raw_registry):
         await anyio.sleep(0.2)
 
 
+async def test_a_blocked_stdout_write_does_not_outlast_the_drain_timeout(monkeypatch):
+    # A client that closed stdin and stopped reading stdout: the write blocks on the full pipe.
+    monkeypatch.setattr(transport, "_DRAIN_TIMEOUT_S", 0.2)
+    release = threading.Event()
+    watchdog = threading.Timer(10.0, release.set)  # so the test ends even when the transport hangs
+
+    class BlockedSink:
+        def write(self, data: bytes) -> int:
+            release.wait()
+            return len(data)
+
+        def flush(self) -> None:
+            pass
+
+    watchdog.start()
+    try:
+        started = anyio.current_time()
+        async with stdio_transport(io.BytesIO(b""), BlockedSink()) as (read_stream, write_stream):
+            answer = types.JSONRPCResponse(jsonrpc="2.0", id=1, result={})
+            await write_stream.send(SessionMessage(types.JSONRPCMessage(answer)))
+            await anyio.sleep(0.1)
+        elapsed = anyio.current_time() - started
+    finally:
+        release.set()
+        watchdog.cancel()
+    assert elapsed < 5.0, f"the transport waited {elapsed:.1f} s for a blocked write"
+
+
 async def test_reader_stops_when_the_session_is_gone():
     pipe = Pipe()
     collector = Collector()
@@ -519,6 +547,15 @@ def test_peek_id():
     assert transport._peek_id(b'{"id":"\x01"}') is None  # not valid JSON text
     assert transport._peek_id(b"[1, 2]") is None and transport._peek_id(b"no object") is None
     assert transport._peek_id(b" " * 5000 + b'{"id":1}') is None  # beyond the searched start
+
+
+def test_peek_id_ignores_a_key_that_ends_in_an_escaped_quote_and_id():
+    # The key x\"id ends in '"id"' too: its value 7 is not the request's id.
+    line = b'{"jsonrpc":"2.0","x\\"id":7,"id":1,"method":"tools/call","params":{"a":[0,0]}}'
+    assert transport._peek_id(line) == 1
+    assert transport._peek_id(b'{"x\\"id":7,"method":"x"}') is None
+    refusal = json.loads(transport._structure_error(line, 0, transport.MAX_MESSAGE_SEPARATORS + 1))
+    assert refusal["id"] == 1 and refusal["error"]["code"] == types.INVALID_REQUEST
 
 
 # ---------------------------------------------------------------------------

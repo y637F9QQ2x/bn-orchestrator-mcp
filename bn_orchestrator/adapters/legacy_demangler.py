@@ -62,6 +62,11 @@ MAX_TOTAL_NAME_CHARS = 4 << 20
 #: page is shortened (with next_offset) rather than failing the whole call with limit_exceeded.
 CLASSES_BUDGET_SHARE = 0.2
 PAGE_BUDGET_SHARE = 0.75
+#: Share of the server's response size limit the interpretations of one demangle answer may fill together; a
+#: result that does not fit its part is clipped (see _fit) rather than failing the call with limit_exceeded.
+DEMANGLE_BUDGET_SHARE = 0.75
+#: Fewest characters a clipped string keeps (with the "..." that marks the cut).
+MIN_CLIPPED_CHARS = 64
 #: Proven class names listed at most (the per-symbol results are the paginated list).
 MAX_CLASSES = 1000
 #: Names checked between cancellation checks of the adapter's own loops.
@@ -348,6 +353,44 @@ def _result(detector: Any, declarator: Any, result: Any) -> Dict[str, Any]:
     }
 
 
+#: String fields of a rendered result (and of its signature) that _fit may clip; the rest are short enums.
+_CLIPPABLE = ("mangled", "full", "name", "parameters", "defines_class")
+_CLIPPABLE_SIGNATURE = ("owner", "this_cv", "scope", "result")
+
+
+def _clip_fields(mapping: Dict[str, Any], keys: Tuple[str, ...], cap: int) -> None:
+    for key in keys:
+        value = mapping.get(key)
+        if isinstance(value, str) and len(value) > cap:
+            mapping[key] = value[: cap - 3] + "..."
+
+
+def _fit(item: Dict[str, Any], budget: int) -> bool:
+    """Shrink a rendered result in place until its JSON fits within ``budget`` bytes; True when it was cut.
+
+    A legal 16 KiB name can demangle to tens of kilobytes repeated across ``full``, ``parameters``,
+    ``components`` and ``signature.parameters``.  The lists only repeat what ``name`` and ``full`` say, so they
+    go first; then every long string is clipped to a shrinking length (ending in "...") until the result fits
+    or reaches MIN_CLIPPED_CHARS.
+    """
+    if _json_size(item) <= budget:
+        return False
+    item["components"] = []
+    signature = item.get("signature")
+    if isinstance(signature, dict):
+        signature["parameters"] = []
+    strings = [item.get(key) for key in _CLIPPABLE]
+    if isinstance(signature, dict):
+        strings += [signature.get(key) for key in _CLIPPABLE_SIGNATURE]
+    cap = max([len(value) for value in strings if isinstance(value, str)] + [MIN_CLIPPED_CHARS])
+    while _json_size(item) > budget and cap > MIN_CLIPPED_CHARS:
+        cap = max(MIN_CLIPPED_CHARS, cap // 2)
+        _clip_fields(item, _CLIPPABLE, cap)
+        if isinstance(signature, dict):
+            _clip_fields(signature, _CLIPPABLE_SIGNATURE, cap)
+    return True
+
+
 def _families(mapping: Any) -> Dict[str, Optional[str]]:
     return {"borland": mapping.get("borland")}
 
@@ -415,15 +458,28 @@ def _demangle(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
                 "without the rest of the binary this may be a plain C identifier that merely looks mangled; the "
                 "plugin's automatic demangler would not claim it (demangle_symbols decides with binary context)"
             )
+    rendered = None if chosen is None else _result(detector, declarator, chosen)
+    candidates = [_result(detector, declarator, item) for item in found]
+    results = candidates if rendered is None else [rendered] + candidates
+    if results:
+        # The chosen interpretation is listed twice (chosen and candidates[0]); every result gets an equal part.
+        total = int(ctx.config.limits().max_response_bytes * DEMANGLE_BUDGET_SHARE) - _json_size(text)
+        budget = max(total // len(results), 1)
+        clipped = [_fit(item, budget) for item in results]
+        if any(clipped):
+            ctx.mark_truncated(
+                "the demangled results were shortened to stay within the server's response size limit: their "
+                "components and signature parameter lists were dropped and long strings end in '...'"
+            )
     return ToolResult(
         {
             "input": text,
             "platform": platform,
             "strip_underscore": bool(options.strip_underscore),
             "mangled": chosen is not None,
-            "chosen": None if chosen is None else _result(detector, declarator, chosen),
+            "chosen": rendered,
             "chosen_by": chosen_by,
-            "candidates": [_result(detector, declarator, item) for item in found],
+            "candidates": candidates,
         },
         warnings=warnings,
     )
@@ -460,7 +516,8 @@ def _page_rows(
     """One page of results, rendered only for the page and shortened to stay within ``budget`` bytes.
 
     A shortened page keeps its requested ``limit`` and reports the next page in ``next_offset``; it always holds
-    at least one item.  Without this a page of long names fails as a whole with ``limit_exceeded``.
+    at least one item, clipped (see _fit) when it alone exceeds ``budget``.  Without this a page of long names,
+    or one very long name, fails as a whole with ``limit_exceeded``.
     """
     offset = args["offset"]
     page = ctx.page(rows, offset, args["limit"])
@@ -469,6 +526,12 @@ def _page_rows(
     for address, result in page["items"]:
         item = {"address": None if address is None else hex_address(address)}
         item.update(_result(detector, declarator, result))
+        if not items and _fit(item, budget - 1):
+            ctx.mark_truncated(
+                f"the result at offset {offset} ({item['address'] or 'no address'}) was shortened to stay within the "
+                "server's response size limit: its components and signature parameter lists were dropped and long "
+                "strings end in '...'"
+            )
         used += _json_size(item) + 1
         if used > budget and items:
             end = offset + len(items)

@@ -52,10 +52,14 @@ def test_valid_fragments():
         (changed(manifest_version=2), "call-paths.json", "manifest_version"),
         (changed(manifest_version=True), "call-paths.json", "manifest_version"),
         (changed(plugin_id="nope"), "nope.json", "unknown plugin id"),
+        (changed(plugin_id=["x"]), "call-paths.json", "unknown plugin id"),
+        (changed(plugin_id={}), "call-paths.json", "unknown plugin id"),
         (VALID, "pe-triage.json", "must be named call-paths.json"),
         (changed(package="call-paths"), "call-paths.json", "package must be 'call_paths'"),
         (changed(source={"repo": "no-slash", "ref": "1.0"}), "call-paths.json", "source must be"),
         (changed(source={"repo": "a/b", "ref": "bad ref"}), "call-paths.json", "source must be"),
+        (changed(source={"repo": "a/b\n", "ref": "1.0.0"}), "call-paths.json", "source must be"),
+        (changed(source={"repo": "a/b", "ref": "1.0.0\n"}), "call-paths.json", "source must be"),
         (changed(source={"repo": "a/b"}), "call-paths.json", "source must be"),
         (changed(source=["a/b"]), "call-paths.json", "source must be"),
         (changed(note=5), "call-paths.json", "note must be"),
@@ -112,7 +116,13 @@ def test_load_fragments_reads_and_validates(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "content, fragment",
-    [(b"{broken", "not valid UTF-8 JSON"), (b"\xff\xfe", "not valid UTF-8 JSON"), (b" " * (256 * 1024 + 1), "larger than")],
+    [
+        (b"{broken", "not valid UTF-8 JSON"),
+        (b"\xff\xfe", "not valid UTF-8 JSON"),
+        (b" " * (256 * 1024 + 1), "larger than"),
+        # Deep nesting under the size cap: json raises RecursionError, which must surface as RegistrationError.
+        (b"[" * 200000, "not valid UTF-8 JSON"),
+    ],
 )
 def test_load_fragments_rejects_bad_files(tmp_path, monkeypatch, content, fragment):
     (tmp_path / "call-paths.json").write_bytes(content)

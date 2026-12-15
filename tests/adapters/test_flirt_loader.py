@@ -470,6 +470,67 @@ def test_reference_targets_are_capped_per_site(flirt, pat_file):
     assert [item["confidence"] for item in result["data"]["renames"]["items"]] == [0.625]
 
 
+def test_reading_many_targets_of_one_site_keeps_only_the_followed_ones():
+    # the resolver never follows more than MAX_REFERENCE_TARGETS distinct targets per site, so the rest are not
+    # kept (100,000 targets of one site once cost a quadratic duplicate check before any cancellation check)
+    count = 4 * adapter.MAX_REFERENCE_TARGETS
+    references = [{"from": "0x1000", "to": hex(0x100000 + index), "length": 5} for index in range(count)]
+    references.insert(1, dict(references[0]))
+    starts, sites = adapter._read_sites({"references": references})
+    assert starts == [0x1000] and len(sites) == 1
+    assert sites[0].targets == [0x100000 + index for index in range(adapter.MAX_REFERENCE_TARGETS)]
+
+
+def test_reading_many_names_of_one_symbol_address_is_capped():
+    capped = set()
+    count = 4 * adapter.MAX_NAMES_PER_ADDRESS
+    symbols = [{"address": "0x2000", "name": f"_n{index}"} for index in range(count)]
+    symbols.insert(1, dict(symbols[0]))
+    symbols.append({"address": "0x3000", "name": "_only"})
+    table = adapter._read_symbols({"symbols": symbols}, [], lambda name: False, capped)
+    assert table[0x2000] == ([f"_n{index}" for index in range(adapter.MAX_NAMES_PER_ADDRESS)], True)
+    assert table[0x3000] == (["_only"], True)
+    assert capped == {0x2000}
+    assert adapter.MAX_NAMES_PER_ADDRESS >= 4  # the plugin's _names_at yields 3 names plus a planned one
+
+
+def test_resolver_answers_each_address_once(monkeypatch):
+    from types import SimpleNamespace
+
+    site = adapter._Site(0x1006, 0x100B)
+    site.targets = [0x2000]
+    job = SimpleNamespace(symbols={0x2000: (["_helper"], True)}, site_starts=[0x1006], sites=[site],
+                          consulted=set(), address_size=4, big_endian=False, rel32=False,
+                          matcher_module=SimpleNamespace(RefTarget=lambda names, trusted: (names, trusted)))
+    calls = []
+    real_names_at = adapter._Resolver.names_at
+
+    def names_at(self, address):
+        calls.append(address)
+        return real_names_at(self, address)
+
+    monkeypatch.setattr(adapter._Resolver, "names_at", names_at)
+    resolver = adapter._Resolver(job, adapter._Function(0x1000, "sub_1000", None, b"\x90" * 16), {})
+    first = resolver(6)
+    assert first == (("_helper",), True)
+    assert resolver(6) is first and resolver(7) == first
+    assert calls == [0x2000, 0x2000] and resolver.used and job.consulted == {0x2000}
+
+
+def test_identify_warns_about_capped_symbol_names(flirt, pat_file):
+    # the verifying name past the per-address cap is not used; within the cap it verifies the reference
+    filler = [{"address": hex(HELPER_AT), "name": f"_filler{index}"} for index in range(adapter.MAX_NAMES_PER_ADDRESS)]
+    references = [{"from": hex(WRAPPER_AT + 6), "to": hex(HELPER_AT), "length": 5}]
+    late = filler + [{"address": hex(HELPER_AT), "name": "_helper"}]
+    result = identify(flirt, pat_file, wrapper_analysis(references=references, symbols=late), min_confidence=0.1)
+    assert result["data"]["summary"]["matched"] == 0
+    assert any("more than" in item and "distinct names" in item for item in result["warnings"])
+    early = [{"address": hex(HELPER_AT), "name": "_helper"}] + filler
+    result = identify(flirt, pat_file, wrapper_analysis(references=references, symbols=early), min_confidence=0.1)
+    assert [item["confidence"] for item in result["data"]["renames"]["items"]] == [0.625]
+    assert any("distinct names" in item for item in result["warnings"])
+
+
 def test_generated_symbol_names_cannot_reject(flirt, pat_file):
     analysis = wrapper_analysis(references=[{"from": hex(WRAPPER_AT + 6), "to": hex(HELPER_AT), "length": 5}],
                                 symbols=[{"address": hex(HELPER_AT), "name": "_other", "authoritative": False}])

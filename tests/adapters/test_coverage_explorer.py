@@ -11,6 +11,7 @@ import json
 import os
 import struct
 import sys
+import threading
 
 import pytest
 from realbin import requires_real_binaries  # tests/realbin.py (tests/ is on sys.path through its conftest)
@@ -666,6 +667,68 @@ def test_compute_set_names_the_failing_set(registry_ce, two_sets, tmp_path):
     other = write(tmp_path, "other.txt", "elsewhere.dll+10\n")
     result = registry_ce.dispatch(SET, {"analysis": analysis(), "expression": "A | B", "a_path": a, "b_path": other})
     assert code(result) == "invalid_input" and "set B (other.txt)" in result["error"]["message"]
+
+
+# ---------------------------------------------------------------------------
+# cancellation and JSON-safe totals
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "tool, module, attribute",
+    [
+        (PARSE, "parsers", "parse_coverage"),
+        (REPORT, "index", "ViewIndex.function_rows"),
+        (FRONTIER, "index", "ViewIndex.frontier"),
+        (SET, "algebra", "evaluate"),
+    ],
+)
+def test_long_core_calls_stop_when_the_call_is_cancelled(registry_ce, monkeypatch, log_path, tool, module, attribute):
+    """The core's cancelled hook is wired to the call: a cancel stops the core, and is not reported as bad input."""
+    owner = plugins.import_core("coverage-explorer", "coverage_explorer", module)
+    *path, name = attribute.split(".")
+    for part in path:
+        owner = getattr(owner, part)
+    real = getattr(owner, name)
+    event = threading.Event()
+    hooks, outcomes = [], []
+
+    def cancel_on_entry(*args, **kwargs):
+        hooks.append(kwargs.get("cancelled"))
+        event.set()  # the call is cancelled while this core function runs
+        try:
+            value = real(*args, **kwargs)
+        except BaseException:
+            outcomes.append("stopped")
+            raise
+        outcomes.append("finished")
+        return value
+
+    monkeypatch.setattr(owner, name, cancel_on_entry)
+    arguments = {
+        PARSE: {"path": log_path},
+        REPORT: {"analysis": analysis(), "path": log_path},
+        FRONTIER: {"analysis": analysis(), "path": log_path},
+        SET: {"analysis": analysis(), "expression": "A | ~A", "a_path": log_path},
+    }[tool]
+    result = registry_ce.dispatch(tool, arguments, cancel_event=event)
+    assert code(result) == "cancelled", result["error"]
+    assert len(hooks) == 1 and callable(hooks[0]) and hooks[0]() is True
+    assert outcomes == ["stopped"]
+
+
+def test_byte_totals_beyond_json_numbers_are_null(registry_ce, monkeypatch, log_path):
+    """Text drcov sizes reach 2**32-1, so a large file can sum past 2**53-1; such a total is null, not a crash."""
+    monkeypatch.setattr(coverage_explorer, "MAX_SAFE_INTEGER", 40)  # stands in for 2**53-1 (a real file needs ~50 MiB)
+    result = registry_ce.dispatch(PARSE, {"path": log_path})
+    assert ok(result)["records"]["bytes"] is None and ok(result)["records"]["total"] == 5
+    assert any("record byte total exceeds 2**53-1" in warning for warning in result["warnings"])
+    records = [{"address": hex(BASE + 0x1000), "size": 48}, {"address": hex(BASE + 0x9000), "size": 64}]
+    result = registry_ce.dispatch(REPORT, {"analysis": analysis(), "records": records})
+    summary = ok(result)["coverage"]
+    assert summary["profile"]["bytes"] is None and summary["outside"]["bytes"] is None
+    assert summary["outside"]["ranges"] == 1
+    assert sum("byte total exceeds 2**53-1" in warning for warning in result["warnings"]) == 2
 
 
 # ---------------------------------------------------------------------------

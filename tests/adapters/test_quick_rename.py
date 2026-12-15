@@ -216,6 +216,21 @@ def test_learned_parameter_names_flow_to_callers(qr):
     assert plain["data"]["functions"]["items"][0]["learned_signature"] is None
 
 
+@pytest.mark.parametrize("object_name", ["this", "This", "self", "_this"])
+def test_learned_signature_drops_object_pointer_names(qr, object_name):
+    # as the plugin's _learned_signature: this/self name the object, never a caller's argument
+    method = {"name": "Reader::load", "arch": "x86_64",
+              "vars": [{"name": object_name, "auto": False}, {"name": "arg2"}], "params": [object_name, "arg2"],
+              "stmts": [call("fopen", var("arg2"), {"k": "str", "value": "r"})]}
+    caller = {"name": "main_loop", "arch": "x86_64", "vars": [{"name": "rcx_1"}, {"name": "rdx_1"}],
+              "stmts": [call("Reader::load", var("rcx_1"), var("rdx_1"))]}
+    result = propose(qr, [method, caller])
+    assert result["ok"] is True, result["error"]
+    learned = result["data"]["functions"]["items"][0]["learned_signature"]
+    assert learned == {"name": "Reader::load", "params": [None, "pathname"]}
+    assert renames(result, 1) == {"rdx_1": "pathname"}  # rcx_1 is not named after the object pointer
+
+
 def test_callee_prototypes_supply_parameter_names(qr):
     function = {"name": "worker", "arch": "x86_64", "vars": [{"name": "rax"}, {"name": "rbx"}],
                 "stmts": [call("DeviceOpen", var("rax"), var("rbx"))]}
@@ -496,6 +511,21 @@ def test_classify_improve_auto_names_and_paging(qr):
     assert strict["data"]["variables"]["next_offset"] == 1 and strict["meta"]["truncated"] is True
     loose = qr.dispatch(CLASSIFY, {"analysis": {"variables": variables}, "improve_auto_names": True})
     assert [item["renamable"] for item in loose["data"]["variables"]["items"]] == [True, True]
+
+
+def test_classify_improve_auto_names_without_source_is_reported(qr):
+    # the core decides by the name alone without a source, so the option cannot apply: say so
+    variables = [{"name": "hMod", "user_defined": False}, {"name": "counter", "source": "stack",
+                                                           "user_defined": False}]
+    result = qr.dispatch(CLASSIFY, {"analysis": {"variables": variables}, "improve_auto_names": True})
+    assert result["ok"] is True, result["error"]
+    verdicts = {item["name"]: item["renamable"] for item in result["data"]["variables"]["items"]}
+    assert verdicts == {"hMod": False, "counter": True}
+    assert len(result["warnings"]) == 1
+    assert "source" in result["warnings"][0] and "hMod" in result["warnings"][0]
+    assert "counter" not in result["warnings"][0]
+    quiet = qr.dispatch(CLASSIFY, {"analysis": {"variables": variables}})  # option off: nothing to report
+    assert quiet["warnings"] == []
 
 
 def test_classify_rejects_empty_input(qr):

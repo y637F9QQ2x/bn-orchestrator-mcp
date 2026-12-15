@@ -515,6 +515,44 @@ def with_stand_in(monkeypatch, module_name, **replaced):
     return real_import(PLUGIN, "string_recognizers", module_name)
 
 
+def test_scan_stops_early_once_the_result_cap_is_far_exceeded(sr, tmp_path, monkeypatch):
+    # Like the plugin's scan_view, the sweep stops once it holds more than twice max_results results instead
+    # of collecting every window of the file (memory would grow with the file size, not with the cap).
+    monkeypatch.setattr(adapter, "MAX_RESULTS", 20)
+    monkeypatch.setattr(adapter, "CHUNK_BYTES", 0x40)
+    calls = []
+
+    def scan(data, **kwargs):
+        calls.append(kwargs["base"])
+        return real.scan(data, **kwargs)
+
+    real = with_stand_in(monkeypatch, "scanner", scan=scan)
+    blob = b"\x04abcd" * 0x400
+    result = sr("scan", path=write(tmp_path, "short.bin", blob), kinds=["short_strings"], limit=1)
+    data = ok(result)
+    windows = -(-len(blob) // 0x40)
+    assert 0 < len(calls) <= 5 < windows
+    assert data["scanned_bytes"] < len(blob) and data["complete"] is False
+    assert data["strings"]["total"] == 20 and result["meta"]["truncated"] is True
+    assert any("more than 20 strings" in item for item in result["warnings"])
+
+
+def test_scan_reports_a_pointer_budget_honestly(sr, pe_path, monkeypatch):
+    # A window that reached its budget for reads behind pointers is truncated (results may be missing) but did
+    # not drop results: the envelope must not claim the result cap was exceeded.
+    def scan(data, **kwargs):
+        outcome = real.scan(data, **kwargs)
+        return real.ScanOutcome(outcome.results, True, False, False, True)
+
+    real = with_stand_in(monkeypatch, "scanner", scan=scan)
+    result = sr("scan", path=pe_path, kinds=["delphi", "windows_structs"])
+    data = ok(result)
+    assert data["complete"] is False and result["meta"]["truncated"] is True
+    assert data["strings"]["total"] > 0
+    assert not any("strings were found; later strings were dropped" in item for item in result["warnings"])
+    assert any("budget for reads behind pointers" in item for item in result["warnings"])
+
+
 def test_core_cancellation_becomes_a_timeout(sr, pe_path, monkeypatch):
     def scan(data, *, should_cancel, **kwargs):
         while not should_cancel():
@@ -931,6 +969,18 @@ def test_resolve_pointers_omits_strings_beyond_the_response_limit(plugin_registr
     assert data["pointers"][0]["strings"][0]["value"].startswith("0000")
     assert data["resolved"] == 60 and result["meta"]["truncated"] is True
     assert any(f"addresses[{first}:]" in item for item in result["warnings"])
+
+
+def test_scan_segments_fit_the_response_limit(plugin_registry, tmp_path):
+    # 1024 one-byte sections: the segment list alone would exceed a 64 KiB response, whatever offset/limit is.
+    call = small_responses(plugin_registry)
+    sections = [section(b".s%d" % index, 0x1000 * (index + 1), 1, 0, 0, 0x40000040) for index in range(1024)]
+    path = write(tmp_path, "many.exe", build_pe(sections, resource_dir=(0, 0)))
+    result = call("scan", path=path, kinds=["delphi"], limit=1)
+    data = ok(result)
+    assert 1 <= len(data["segments"]) < 1025 and data["segments"][0]["name"] == "headers"
+    assert result["meta"]["truncated"] is True
+    assert any("of 1025 segments are listed" in item for item in result["warnings"])
 
 
 def test_identify_string_keeps_the_best_interpretations_that_fit(sr, pe_path, monkeypatch):

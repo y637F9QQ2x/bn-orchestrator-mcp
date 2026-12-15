@@ -197,7 +197,7 @@ def test_tool_specs_are_valid_and_match_the_manifest():
     fragment = next(item for item in load_fragments() if item["plugin_id"] == PLUGIN)
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in entry_finder.TOOLS}
-    assert fragment["package"] == entry_finder.PACKAGE and fragment["source"]["ref"] == "1.0.2"
+    assert fragment["package"] == entry_finder.PACKAGE and fragment["source"]["ref"] == "1.0.3"
     for spec in entry_finder.TOOLS:
         assert TOOL_NAME_PATTERN.match(spec.name) and len(spec.name) <= 40
         StrictValidator.check_schema(spec.input_schema)
@@ -781,6 +781,45 @@ def test_a_walk_cut_short_by_the_deadline_is_a_timeout(plugin_registry, monkeypa
     result = registry.dispatch("entry-finder.find_entry_points", {"analysis": ANALYSIS},
                                deadline=time.monotonic() + 0.2)
     assert result["error"]["code"] == "timeout" and asked == [None]
+
+
+@pytest.mark.parametrize("module, function, tool, image", [
+    ("gopclntab", "find_tables", "entry-finder.find_go_functions", "go"),
+    ("gopclntab", "lookup", "entry-finder.find_go_functions", "go"),
+    ("gopclntab", "moduledata_text", "entry-finder.find_go_functions", "go"),
+    ("runtimes", "find_markers", "entry-finder.identify_runtimes", "plain"),
+])
+def test_core_scans_get_the_calls_stop_callback(plugin_registry, monkeypatch, tmp_path, module, function, tool,
+                                                image):
+    # A crafted pclntab can make one lookup walk millions of records: every core scan must poll the deadline.
+    registry = plugin_registry(PLUGIN)
+    data = go_elf() if image == "go" else build_elf([TEXT], interp=b"/lib64/ld-linux-x86-64.so.2\x00")
+    path = write(tmp_path, image, data)
+    real_import = plugins.import_core
+    real = real_import(PLUGIN, "entry_finder", module)
+    for name in ("errors", "reader", "binfmt", "gopclntab", "runtimes"):
+        real_import(PLUGIN, "entry_finder", name)  # imported before the deadline starts to run
+    seen = []
+
+    class Probe:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    def scan(*args, **kwargs):
+        seen.append(kwargs.get("cancelled"))
+        time.sleep(0.3)  # past the call's deadline: the real scan must stop at its first poll
+        return getattr(real, function)(*args, **kwargs)
+
+    probe = Probe()
+    setattr(probe, function, scan)
+
+    def import_core(plugin_id, pkg, name=""):
+        return probe if name == module else real_import(plugin_id, pkg, name)
+
+    monkeypatch.setattr(plugins, "import_core", import_core)
+    result = registry.dispatch(tool, {"path": path}, deadline=time.monotonic() + 0.2)
+    assert result["error"]["code"] == "timeout", result
+    assert seen and all(callable(stop) for stop in seen), seen
 
 
 def test_overlong_notes_are_capped_and_flagged(plugin_registry, monkeypatch):

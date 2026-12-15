@@ -833,6 +833,63 @@ def test_mapping_is_sliced_and_bounded(reg, files, monkeypatch):
     assert result["error"]["details"] == {"patches": 3, "segments": 2, "max_steps": 5}
 
 
+def test_mapping_bounds_the_pieces_patches_split_into(reg, files, monkeypatch):
+    # 64 one-byte segments at file offsets 0, 2, 4, ... with unrelated addresses: the core cuts a 128-byte
+    # patch at file offset 0 into 128 pieces, so 4 such patches become 512 (few patches, many pieces)
+    segments = [{"address": hex(0x10000 * index), "file_offset": 2 * index, "size": 1} for index in range(64)]
+    content = ledger(*({"id": f"p{index}", "addr": None, "file_offset": 0, "original": "00" * 128,
+                        "patched": "90" * 128} for index in range(4)))
+    arguments = {"path": files("s.json", content), "target_format": "json", "segments": segments}
+    monkeypatch.setattr(patch_ledger, "MAX_RESOLVED_PATCHES", 512)
+    assert ok(reg.dispatch("patch-ledger.convert_patch_file", arguments))["patches"] == 512
+
+    plugin_core = plugins.import_core(PLUGIN, patch_ledger.PACKAGE)
+    monkeypatch.setattr(plugin_core, "resolve", lambda patches, segments: pytest.fail("the core mapping was run"))
+    monkeypatch.setattr(patch_ledger, "MAX_RESOLVED_PATCHES", 511)
+    result = reg.dispatch("patch-ledger.convert_patch_file", arguments)
+    assert "could split them into 512 pieces" in error(result, "limit_exceeded")
+    assert result["error"]["details"] == {"patches": 4, "segments": 64, "pieces": 512, "max_pieces": 511}
+
+    # 4 x 64 patch x segment steps pass the first check; 512 pieces x 65 steps do not
+    monkeypatch.setattr(patch_ledger, "MAX_RESOLVED_PATCHES", 512)
+    monkeypatch.setattr(patch_ledger, "MAX_RESOLVE_WORK", 1000)
+    result = reg.dispatch("patch-ledger.convert_patch_file", arguments)
+    assert "piece x segment steps" in error(result, "limit_exceeded")
+    assert result["error"]["details"] == {"patches": 4, "segments": 64, "steps": 512 * 65, "max_steps": 1000}
+
+
+def test_verify_reconciles_in_one_call_as_the_plugin(reg, files, monkeypatch):
+    # The plugin's reconcile shares one flag-search budget across all overlap clusters of the call.  The first
+    # cluster (0x200) matches no assignment and spends 4 candidates x 4; the second (0x300, both layers undone)
+    # needs 4 candidates but only 4 units (1 candidate) are left, so the plugin keeps both flags: drifted.
+    plugin_core = plugins.import_core(PLUGIN, patch_ledger.PACKAGE)
+    manager = plugins.import_core(PLUGIN, patch_ledger.PACKAGE, "manager")
+    monkeypatch.setattr(manager, "_SEARCH_BUDGET", 20)
+    monkeypatch.setattr(patch_ledger, "LAYER_BATCH_WORK", 1)  # every overlap cluster in its own batch
+    entries = [
+        {"id": "a-low", "addr": None, "file_offset": 0x200, "original": "31c0", "patched": "9090"},
+        {"id": "a-top", "addr": None, "file_offset": 0x201, "original": "90", "patched": "cc"},
+        {"id": "b-low", "addr": None, "file_offset": 0x300, "original": "0000", "patched": "aaaa"},
+        {"id": "b-top", "addr": None, "file_offset": 0x301, "original": "aa", "patched": "bb"},
+    ]
+    binary = bytearray(ORIGINAL)
+    binary[0x200:0x202] = b"\x55\x55"
+    assert binary[0x300:0x302] == b"\x00\x00"
+    data = ok(reg.dispatch("patch-ledger.verify_patches",
+                           {"path": files("t.bin", bytes(binary)), "patch_path": files("l.json", ledger(*entries))}))
+
+    patches = [plugin_core.Patch(plugin_core.UNMAPPED, entry["file_offset"], bytes.fromhex(entry["original"]),
+                                 bytes.fromhex(entry["patched"]), patch_id=entry["id"]) for entry in entries]
+
+    def read(patch):
+        return bytes(binary[patch.file_offset:patch.file_offset + patch.size])
+
+    expected = plugin_core.PatchManager(patches).reconcile(read)
+    assert sorted(expected.drifted) == ["a-low", "a-top", "b-low", "b-top"]
+    assert [item["state"] for item in data["patches"]["items"]] == ["modified"] * 4
+    assert data["counts"] == {"applied": 0, "original": 0, "modified": 4, "unreadable": 0}
+
+
 def test_long_loops_stop_when_the_call_is_cancelled(reg):
     from bn_orchestrator.errors import CallCancelledError
 

@@ -228,6 +228,8 @@ def test_constants_match_the_core(plugin_registry):
     pe = plugins.import_core(PLUGIN, "nt_types", "pe")
     assert (nt_types.MAX_SECTIONS, nt_types.MAX_IMPORT_MODULES, nt_types.MAX_TLS_CALLBACKS) == (
         pe.MAX_SECTIONS, pe.MAX_IMPORT_DESCRIPTORS, pe.MAX_TLS_CALLBACKS)
+    assert nt_types.MAX_SECTIONS == 0xFFFF and nt_types.MAX_EXCEPTION_ENTRIES == pe.MAX_EXCEPTION_ENTRIES
+    assert pe._UNSORTED_SECTIONS < nt_types.MAX_LISTED_SECTIONS < nt_types.MAX_SECTIONS
     assert (nt_types.MAX_DEBUG_ENTRIES, nt_types.MAX_BOUND_IMPORTS, nt_types.MAX_CERTIFICATES) == (
         pe.MAX_DEBUG_ENTRIES, pe.MAX_BOUND_IMPORTS, pe.MAX_CERTIFICATES)
     assert nt_types.MAX_LOAD_CONFIG_FIELDS == len(pe._LOAD_CONFIG_FIELDS)
@@ -335,6 +337,84 @@ def test_parse_pe_without_optional_directories(nt, write):
     assert data["tls"] is None and data["load_config"] is None and data["relocations"] is None
     assert data["resources"] is None and data["clr"] is None and data["exception_entries"] is None
     assert data["certificates"] == []
+
+
+def _with_sections(extra: int, *, sorted_: bool) -> bytes:
+    """build_pe's image with ``extra`` more section headers after .text (the section data moves to 0x20000).
+
+    Sorted extra sections follow .text at consecutive 0x1000-byte RVAs with no file data; unsorted ones
+    all repeat the .text mapping (overlapping sections, which the loader rejects).
+    """
+    raw_offset = 0x20000
+    image = bytearray(build_pe(raw_offset=raw_offset))
+    table = 0x40 + 24 + 0xF0
+    struct.pack_into("<H", image, 0x40 + 6, 1 + extra)
+    for index in range(extra):
+        if sorted_:
+            header = struct.pack("<8sIIIIIIHHI", b".s%d" % index, 0x1000, 0x2000 + 0x1000 * index, 0, 0,
+                                 0, 0, 0, 0, 0x40000040)
+        else:
+            header = struct.pack("<8sIIIIIIHHI", b".o%d" % index, SECTION_SIZE, SECTION_RVA, SECTION_SIZE,
+                                 raw_offset, 0, 0, 0, 0, 0x60000020)
+        image[table + 40 * (1 + index):table + 40 * (2 + index)] = header
+    assert table + 40 * (1 + extra) <= raw_offset
+    return bytes(image)
+
+
+def test_parse_pe_lists_at_most_max_listed_sections(nt, write):
+    # more sections than the old core cap of 96: the core parses every one (NumberOfSections is a WORD)
+    result = nt("parse_pe", path=write("many.dll", _with_sections(1999, sorted_=True)))
+    data = ok(result)
+    assert data["headers"]["number_of_sections"] == 2000
+    assert len(data["sections"]) == nt_types.MAX_LISTED_SECTIONS == 1024
+    assert data["sections"][0]["name"] == ".text" and data["sections"][1] == {
+        "name": ".s0", "virtual_address": "0x2000", "virtual_size": 0x1000, "raw_offset": 0, "raw_size": 0,
+        "characteristics": "0x40000040", "flags": "R--"}
+    assert data["sections"][-1]["name"] == ".s1022" and data["sections"][-1]["virtual_address"] == "0x400000"
+    assert result["meta"]["truncated"] is True
+    assert "sections lists the first 1024 of 2000 sections" in result["warnings"]
+    # the directories inside .text still resolve through the sorted (bisected) section table
+    assert data["exports"]["dll_name"] == "synth.dll" and data["exception_entries"] == 1
+    assert data["malformed"] == []
+
+
+def test_parse_pe_sorted_sections_below_the_listing_cap(nt, write):
+    result = nt("parse_pe", path=write("some.dll", _with_sections(199, sorted_=True)))
+    data = ok(result)
+    assert data["headers"]["number_of_sections"] == 200 and len(data["sections"]) == 200
+    assert result["meta"]["truncated"] is False and data["exports"]["listed"] == 5
+
+
+def test_parse_pe_unsorted_sections_above_the_core_limit_fail(nt, write):
+    # up to 96 overlapping sections are still accepted (each RVA lookup scans them)
+    data = ok(nt("parse_pe", path=write("overlap.dll", _with_sections(95, sorted_=False))))
+    assert data["headers"]["number_of_sections"] == 96 and len(data["sections"]) == 96
+    assert data["exports"]["dll_name"] == "synth.dll"
+    # 97 overlapping sections: the core refuses the headers
+    path = write("overlap97.dll", _with_sections(96, sorted_=False))
+    for tool in ("parse_pe", "list_exports", "list_imports", "find_syscall_stubs"):
+        result = nt(tool, path=path)
+        assert code(result) == "analysis_failed", tool
+        assert "headers cannot be parsed" in result["error"]["message"]
+        assert "97 sections that are not sorted by RVA without overlaps" in result["error"]["message"]
+
+
+def test_parse_pe_exception_table_is_capped_by_the_core(nt, write, monkeypatch):
+    path = write("pdata.dll", build_pe(directories={3: (0x1D80, 3 * 12)}))
+    result = nt("parse_pe", path=path)
+    assert ok(result)["exception_entries"] == 3 and result["meta"]["truncated"] is False
+    pe = plugins.import_core(PLUGIN, "nt_types", "pe")
+    monkeypatch.setattr(pe, "MAX_EXCEPTION_ENTRIES", 2)
+    result = nt("parse_pe", path=path)
+    data = ok(result)
+    assert data["exception_entries"] == 2 and data["malformed"] == []
+    assert result["meta"]["truncated"] is True
+    assert "the exception directory holds more than 2 entries; exception_entries counts the first 2" in \
+        result["warnings"]
+    # exactly at the cap is complete, not truncated
+    monkeypatch.setattr(pe, "MAX_EXCEPTION_ENTRIES", 3)
+    result = nt("parse_pe", path=path)
+    assert ok(result)["exception_entries"] == 3 and result["meta"]["truncated"] is False
 
 
 @pytest.mark.parametrize("name, content", [
@@ -457,6 +537,88 @@ def test_budgeted_reader_polls_the_call_and_reads_like_the_core(plugin_registry,
     assert probe.bytes_at(2, 2) == b"\x90\x00" and probe.cstring(4, 8) == b"abc"
     with pytest.raises(plugins.import_core(PLUGIN, "nt_types", "errors").ParseError):
         probe.u32(14)
+
+
+def test_budgeted_reader_serves_accessors_a_newer_core_adds():
+    """A ByteReader accessor the adapter does not name (readable() in a newer core) is served from the
+    buffer and counted, and a SourceReader-only method reads the buffer through its page callback."""
+
+    class ByteReader:
+        def __init__(self, data):
+            self.data = data
+            self.size = len(data)
+
+        def has(self, offset, length):
+            return 0 <= offset and 0 <= length and offset <= self.size - length
+
+        def require(self, offset, length, what="field"):
+            if not self.has(offset, length):
+                raise ValueError(what)
+
+        def u8(self, offset, what="u8"):
+            self.require(offset, 1, what)
+            return self.data[offset]
+
+        u16 = u32 = i32 = u64 = u8
+
+        def uint(self, offset, size, what="integer"):
+            return self.u8(offset, what)
+
+        def bytes_at(self, offset, length, what="bytes"):
+            self.require(offset, length, what)
+            return self.data[offset:offset + length]
+
+        def cstring(self, offset, max_len, what="string"):
+            return self.data[offset:self.data.index(b"\x00", offset)]
+
+        def readable(self, offset, length):  # not overridden by name in the adapter
+            if offset < 0 or length <= 0 or offset >= self.size:
+                return 0
+            return min(length, self.size - offset)
+
+    class SourceReader(ByteReader):
+        def __init__(self, read, size):
+            super().__init__(b"")
+            self.size = size
+            self._read = read
+            self._pages = {}
+
+        def _page(self, index):
+            if index not in self._pages:
+                self._pages[index] = bytes(self._read(index * 4, min(4, self.size - index * 4)))
+            return self._pages[index]
+
+        def readable(self, offset, length):  # the paged path the adapter must never reach with no callback
+            return len(self._page(offset // 4)[offset % 4:offset % 4 + length])
+
+        def head(self, length):  # SourceReader-only: served through the page callback
+            return self._page(0)[:length]
+
+    class Context:
+        def check(self):
+            pass
+
+    fake = type(sys)("fake_reader")
+    fake.ByteReader, fake.SourceReader = ByteReader, SourceReader
+    source = nt_types._source_class(fake)(b"0123456789", Context(), "probe")
+    assert source.readable(2, 100) == 8 and source.readable(20, 4) == 0
+    assert source.ops == 2  # each counted against the read budget
+    assert source.head(3) == b"012" and source.spent == 4 and source.ops == 3
+    assert source.u8(1) == ord("1")
+
+
+def test_budgeted_reader_covers_every_core_accessor(plugin_registry):
+    plugin_registry(PLUGIN)  # configures the plugin roots; skips without a checkout
+    reader = plugins.import_core(PLUGIN, "nt_types", "reader")
+    source_class = nt_types._source_class(reader)
+    public = [name for name in dir(reader.ByteReader)
+              if not name.startswith("_") and callable(getattr(reader.ByteReader, name))]
+    for name in public:  # none falls through to SourceReader's paged callback path
+        assert getattr(source_class, name) is not getattr(reader.SourceReader, name), name
+    if hasattr(reader.ByteReader, "readable"):
+        data = bytes(range(32))
+        source = source_class(data, type("Context", (), {"check": lambda self: None})(), "probe")
+        assert source.readable(4, 100) == reader.ByteReader(data).readable(4, 100) == 28
 
 
 def test_large_load_config_count_is_hex(nt, write):

@@ -759,6 +759,49 @@ def test_json_path_formatting():
     assert base._json_path(["a", 0, "b c", 2]) == '$.a[0]["b c"][2]'
 
 
+def test_argument_path_shortens_identifier_keys_and_quotes_a_trailing_newline():
+    long_key = "k" * 1_000_000
+    path = base._argument_path([long_key, 0])
+    assert len(path) < 100
+    assert path.startswith('$["kkk') and path.endswith(' [...]"][0]')
+    assert base._argument_path(["k" * 64]) == "$." + "k" * 64  # a key that fits is unchanged
+    assert base._argument_path(["abc\n", "x"]) == '$["abc\\n"].x'
+    for parts in (["a", 0, "b c", 2], ["data", "x" * 64, "q\"k"]):
+        assert base._argument_path(parts) == base._json_path(parts)
+    with pytest.raises(InputError) as caught:
+        check_argument_bounds({long_key: 1 << 60})
+    assert len(caught.value.details["path"]) < 100
+    assert len(caught.value.message) < 1000
+
+
+def test_argument_path_bounds_schema_error_paths_under_client_keys():
+    spec = ToolSpec(
+        **spec_kwargs(
+            input_schema=object_schema(
+                {
+                    "path": dict(PATH_SCHEMA),
+                    "m": {"type": "object", "description": "m", "additionalProperties": {"type": "integer"}},
+                },
+                ["path"],
+            )
+        )
+    )
+    with pytest.raises(InputError) as caught:
+        spec.validate({"path": "/x", "m": {"k" * 100_000: "x"}})
+    assert caught.value.details["keyword"] == "type"
+    assert len(caught.value.details["path"]) < 100
+    assert caught.value.details["path"].startswith('$.m["kkk')
+
+
+@pytest.mark.parametrize("key", ["K" * 100, "abc\n", "short", "b c", "_ZN3foo3barEv" * 10, 'q"k'])
+def test_json_path_matches_the_envelope_truncation_paths(key):
+    # registry.py looks meta.truncations records up by _json_path, so it must agree with envelope._child_path.
+    from bn_orchestrator import envelope
+
+    expected = envelope._child_path(envelope._child_path("$", "data"), key)
+    assert base._json_path(["data", key]) == expected
+
+
 def test_requirement_help_covers_every_requirement():
     assert set(base.REQUIREMENT_HELP) == set(base.REQUIREMENTS)
     assert all(text.strip() for text in base.REQUIREMENT_HELP.values())

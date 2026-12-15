@@ -685,8 +685,11 @@ def _symbol_records(
     """``(address, names)`` for ``Scanner.add_symbols``; collects version functions (``bn_adapter._run``).
 
     Checks for cancellation and the time limit every :data:`SYMBOL_CHECK_INTERVAL` symbols (the core's
-    ``add_symbols`` takes no stop callback).
+    ``add_symbols`` takes no stop callback). A version function supplied more than once (bn_functions and
+    list_exports overlap) is listed once; matches beyond :data:`MAX_VERSION_SYMBOLS` are counted in
+    ``counters["dropped_version_functions"]``.
     """
+    seen: set = set()
     for index, item in enumerate(items):
         if index % SYMBOL_CHECK_INTERVAL == 0:
             ctx.check()
@@ -701,8 +704,12 @@ def _symbol_records(
             if name and name not in names:
                 names.append(name)
         matched = scanner.match_version_symbol(names) if scanner.version_symbol_names else None
-        if matched is not None and len(wanted) < MAX_VERSION_SYMBOLS:
-            wanted.append((address, matched, kind))
+        if matched is not None and (address, matched) not in seen:
+            seen.add((address, matched))
+            if len(wanted) < MAX_VERSION_SYMBOLS:
+                wanted.append((address, matched, kind))
+            else:
+                counters["dropped_version_functions"] = counters.get("dropped_version_functions", 0) + 1
         yield address, tuple(names)
 
 
@@ -767,6 +774,11 @@ def _scan_symbols(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         }
         for address, name, kind in wanted
     ]
+    if counters.get("dropped_version_functions"):
+        ctx.mark_truncated(
+            f"only the first {MAX_VERSION_SYMBOLS} version functions are listed in data.version_functions; "
+            f"{counters['dropped_version_functions']} more matched a version symbol"
+        )
     pending = [item for item in version_functions if not item["value_supplied"]]
     if pending:
         ctx.warn(

@@ -137,6 +137,25 @@ def test_windows_syntax_rejects(path, fragment):
         validate_path_syntax(path, windows=True)
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["nul .txt", "con .txt", "com1 .log", "lpt1 .x", "aux .x", "conin$ .x", "PRN  .a.b", "nul .", "con ", "com1.."],
+)
+def test_windows_device_names_with_spaces_before_the_extension_are_rejected(name):
+    """Win32 name parsing strips trailing spaces from the base name, so "nul .txt" is the NUL device."""
+    with pytest.raises(InvalidPathError):
+        validate_path_syntax("C:\\a\\" + name, windows=True)
+    if name[-1] not in ". ":
+        with pytest.raises(InvalidPathError, match="reserved Windows device"):
+            validate_path_syntax("C:\\a\\" + name + "\\b", windows=True)
+
+
+@pytest.mark.parametrize("name", ["nul1 .txt", "a con .txt", "com10 .log", "conx .y"])
+def test_windows_names_that_only_resemble_devices_are_accepted(name):
+    path = "C:\\a\\" + name
+    assert validate_path_syntax(path, windows=True) == path
+
+
 def test_default_rules_follow_the_running_os():
     if IS_WINDOWS:
         with pytest.raises(InvalidPathError):
@@ -383,6 +402,134 @@ def test_a_path_leading_outside_after_the_open_is_denied(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize(
+    "outside_name, outside_data",
+    [
+        # lstat and open reach an outside file above the size limit: its size must not be reported
+        ("a.bin", b"s" * 5000),
+        # the outside directory has no such file: its absence must not be reported
+        ("other.bin", b"s"),
+    ],
+)
+def test_a_swapped_directory_reveals_nothing_about_the_outside_file(tmp_path, monkeypatch, outside_name, outside_data):
+    """A directory swapped for a link after the containment check, before lstat (a symlink, or a junction)."""
+    root = tmp_path / "root"
+    secret = tmp_path / "secret"
+    (root / "dir").mkdir(parents=True)
+    secret.mkdir()
+    path = write(root / "dir" / "a.bin", b"inside")
+    write(secret / outside_name, outside_data)
+    policy = policy_for(str(root), max_bytes=1000)
+    real_lstat = loader._lstat
+
+    def swap_then_continue(target):
+        os.rename(root / "dir", root / "old")
+        _directory_link_or_skip(str(secret), str(root / "dir"))
+        return real_lstat(target)
+
+    monkeypatch.setattr(loader, "_lstat", swap_then_continue)
+    with pytest.raises(AccessDeniedError, match="now leads outside") as caught:
+        load_binary(path, policy)
+    assert caught.value.details == {}
+
+
+def _leads_outside_after_the_check(monkeypatch, tmp_path, opened_like=None):
+    """The first resolution (the containment check) is real; every later one leads outside the roots."""
+    real_realpath = os.path.realpath
+    calls = []
+
+    def resolve(value, *args, **kwargs):
+        calls.append(value)
+        return real_realpath(value) if len(calls) == 1 else str(tmp_path / "elsewhere" / "x.bin")
+
+    monkeypatch.setattr(loader.os.path, "realpath", resolve)
+    if opened_like is not None:
+        monkeypatch.setattr(loader.os, "stat", lambda value, *args, **kwargs: os.lstat(opened_like))
+    return calls
+
+
+def test_a_file_above_the_limit_reached_outside_the_roots_is_denied_not_measured(tmp_path, monkeypatch):
+    """Platform-independent twin: the containment re-check runs before the size check."""
+    inside = tmp_path / "inside"
+    inside.mkdir()
+    path = write(inside / "big.bin", b"b" * 5000)
+    policy = policy_for(str(inside), max_bytes=1000)
+    _leads_outside_after_the_check(monkeypatch, tmp_path, opened_like=path)
+    with pytest.raises(AccessDeniedError, match="now leads outside"):
+        load_binary(path, policy)
+
+
+def test_a_file_with_hard_links_reached_outside_the_roots_is_denied_not_counted(tmp_path, monkeypatch):
+    inside = tmp_path / "inside"
+    inside.mkdir()
+    path = write(inside / "a.bin", b"a")
+    try:
+        os.link(path, str(inside / "alias.bin"))
+    except (OSError, NotImplementedError) as exc:  # pragma: no cover - a file system without hard links
+        pytest.skip(f"cannot create hard links here: {exc}")
+    roots = (normalize_root(str(inside)),)
+    _leads_outside_after_the_check(monkeypatch, tmp_path, opened_like=path)
+    with pytest.raises(AccessDeniedError, match="now leads outside"):
+        load_binary(path, LoadPolicy(allowed_roots=roots, refuse_hard_links=True))
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory", "lstat-denied", "open-failed"])
+def test_errors_describing_a_file_outside_the_roots_become_denials(tmp_path, monkeypatch, kind):
+    """lstat/open errors and file-type errors are reported only while the path still leads inside the roots."""
+    inside = tmp_path / "inside"
+    inside.mkdir()
+    policy = policy_for(str(inside))
+    real_realpath = os.path.realpath
+    if kind == "missing":
+        path = str(inside / "missing.bin")
+    elif kind == "directory":
+        (inside / "d").mkdir()
+        path = str(inside / "d")
+    elif kind == "lstat-denied":
+        path = write(inside / "a.bin", b"a")
+        denied = PermissionError(errno.EACCES, "no")
+        monkeypatch.setattr(loader.os, "lstat", lambda value: (_ for _ in ()).throw(denied))
+    else:
+        path = write(inside / "a.bin", b"a")
+        monkeypatch.setattr(loader.os, "open", lambda *a, **k: (_ for _ in ()).throw(OSError(errno.EIO, "I/O")))
+    calls = _leads_outside_after_the_check(monkeypatch, tmp_path)
+    with pytest.raises(AccessDeniedError, match="now leads outside"):
+        load_binary(path, policy)
+    assert len(calls) == 2
+    # without a change of the path the specific error is reported as before
+    monkeypatch.setattr(loader.os.path, "realpath", real_realpath)
+    with pytest.raises((MissingFileError, InvalidPathError, AccessDeniedError)) as caught:
+        load_binary(path, policy)
+    assert "now leads outside" not in str(caught.value)
+
+
+def test_unrestricted_errors_are_reported_without_a_second_resolution(tmp_path, monkeypatch):
+    calls = []
+    real_realpath = os.path.realpath
+    monkeypatch.setattr(loader.os.path, "realpath", lambda value, *a, **k: calls.append(value) or real_realpath(value))
+    with pytest.raises(MissingFileError):
+        load_binary(str(tmp_path / "missing.bin"), LoadPolicy(allow_any_path=True))
+    assert len(calls) == 1
+
+
+def test_an_unresolvable_path_after_an_error_keeps_the_specific_error(tmp_path, monkeypatch):
+    inside = tmp_path / "inside"
+    inside.mkdir()
+    policy = policy_for(str(inside))
+    real_realpath = os.path.realpath
+    calls = []
+
+    def resolve(value, *args, **kwargs):
+        calls.append(value)
+        if len(calls) == 1:
+            return real_realpath(value)
+        raise OSError(errno.ELOOP, "loop")
+
+    monkeypatch.setattr(loader.os.path, "realpath", resolve)
+    with pytest.raises(MissingFileError):
+        load_binary(str(inside / "missing.bin"), policy)
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX-only")
 def test_fifo_is_rejected_without_blocking(tmp_path):
     fifo = str(tmp_path / "pipe")
@@ -569,6 +716,29 @@ def test_read_exact_detects_a_shrinking_file():
 def test_read_exact_detects_a_growing_file():
     with pytest.raises(InputError, match="grew"):
         loader._read_exact(_Reads([b"abcd", b"e"]), 4)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "exc, expected, fragment",
+    [
+        # a byte-range lock held by another process fails the read with ERROR_LOCK_VIOLATION on Windows
+        (PermissionError(errno.EACCES, "Permission denied"), AccessDeniedError, "denied reading"),
+        (OSError(errno.EIO, "Input/output error"), InputError, "could not be read: Input/output error"),
+    ],
+)
+def test_os_errors_while_reading_are_mapped(tmp_path, monkeypatch, exc, expected, fragment):
+    path = write(tmp_path / "x.bin", b"data")
+    handles = []
+
+    def fail(handle, size):
+        handles.append(handle)
+        raise exc
+
+    monkeypatch.setattr(loader, "_read_exact", fail)
+    with pytest.raises(expected, match=fragment) as caught:
+        load_binary(path, policy_for(str(tmp_path)))
+    assert type(caught.value) is expected
+    assert handles and handles[0].closed, "the handle must be closed on failure"
 
 
 def test_tiny_pe_round_trip(tiny_pe):

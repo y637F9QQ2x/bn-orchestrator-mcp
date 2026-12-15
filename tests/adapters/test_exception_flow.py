@@ -1366,3 +1366,118 @@ def test_windowed_scans_stop_at_the_deadline():
         next(adapter._lookahead_matches(adapter._CALL_REL32, b"\xe8" * 64, adapter._CALL_REL32_REACH, clock))
     with pytest.raises(DeadlineExceededError):
         next(adapter._find_all(b"\xe8" * 64, b"\xe8", clock))
+
+
+# ---------------------------------------------------------------------------
+# regressions: hostile section names, address-space ends, silent caps, deadlines, mapped-size limit
+# ---------------------------------------------------------------------------
+
+
+def test_section_names_with_non_ascii_digits_keep_their_label(ef):
+    core, _ctx = images(ef)
+    data = b"\x00" * 8 + b".eh_frame\x00"
+    # Latin-1 superscripts pass str.isdigit() but int() refuses them: the raw label stays, nothing raises
+    assert adapter._section_name(core, data, b"/\xb2\x00\x00\x00\x00\x00\x00", 8) == "/\xb2"
+    assert adapter._section_name(core, data, b"/\xb9\xb3", 8) == "/\xb9\xb3"
+    image = bytearray(0x3000)
+    sections = [(".text", 0x1000, 0x1000, TEXT), (".data", 0x2000, 0x1000, RWDATA)]
+    raw = bytearray(pe_file(image, sections))
+    coff = 0x44
+    struct.pack_into("<I", raw, coff + 8, len(raw))  # PointerToSymbolTable: a COFF string table follows
+    table = coff + 20 + struct.unpack_from("<H", raw, coff + 16)[0]
+    raw[table + 40 : table + 48] = b"/\xb2" + bytes(6)  # the second section's name
+    result = ef.ok("scan", path=ef.file("superscript.exe", bytes(raw) + struct.pack("<I", 4)))
+    assert result["data"]["format"]["machine"] == "x86_64"
+
+
+def test_an_arm64_function_that_runs_past_2_64_has_no_end(ef):
+    top = 0xFFFFFFFF00000000  # the highest base the image-base check accepts
+    image = bytearray(0x6000)
+    image[0x5000:0x5008] = struct.pack("<II", 0xFFFFFFF0, (0x100 // 4) << 2 | 1)  # packed: 0x100 bytes long
+    sections = [(".text", 0x1000, 0x1000, TEXT), (".pdata", 0x5000, 0x8, RDATA)]
+    path = ef.file("top_arm64.exe", pe_file(image, sections, machine=0xAA64, base=top, directories={3: (0x5000, 8)}))
+    (row,) = ef.ok("list_runtime_functions", path=path)["data"]["runtime_functions"]["items"]
+    assert row["begin"] == hex(top + 0xFFFFFFF0) and row["end"] is None and row["size"] == 0x100
+    assert "past the end of the address space" in row["error"]
+    parsed = ef.ok("parse_unwind_info", path=path, address=hex(top + 0x5000))["data"]
+    assert parsed["matched"] == "pdata_entry" and parsed["runtime_function"]["end"] is None
+
+
+def test_fde_and_exidx_limits_are_reported_as_truncation(ef, monkeypatch):
+    monkeypatch.setattr(adapter, "MAX_ENTRIES", 1)
+    dwarf = ef.ok("scan", path=ef.file("cxx.elf", elf_x64(ef)))
+    assert dwarf["meta"]["truncated"] is True
+    assert "only the first 1 of 3 FDEs were decoded" in dwarf["warnings"]
+    ehabi = ef.ok("scan", path=ef.file("arm.elf", elf_arm(ef)))
+    assert ehabi["meta"]["truncated"] is True
+    assert "only the first 1 of 4 .ARM.exidx entries were decoded" in ehabi["warnings"]
+
+
+def test_only_the_requested_page_is_rendered(ef, monkeypatch):
+    rendered = {"regions": 0, "rows": 0}
+    region_json, row_json = adapter._region_json, adapter._row_json
+
+    def count_region(core, region):
+        rendered["regions"] += 1
+        return region_json(core, region)
+
+    def count_row(image, scan, row):
+        rendered["rows"] += 1
+        return row_json(image, scan, row)
+
+    monkeypatch.setattr(adapter, "_region_json", count_region)
+    monkeypatch.setattr(adapter, "_row_json", count_row)
+    path = ef.file("fh4.exe", fh4_pe())
+    regions = ef.ok("scan", path=path, limit=1)["data"]["regions"]
+    assert regions["total"] == 4 and regions["returned"] == 1 and rendered["regions"] == 1
+    second = ef.ok("scan", path=path, offset=1, limit=1)["data"]["regions"]
+    assert second["items"][0] != regions["items"][0] and rendered["regions"] == 2
+    rows = ef.ok("list_runtime_functions", path=path, limit=1)["data"]["runtime_functions"]
+    assert rows["total"] == 2 and rows["returned"] == 1 and rendered["rows"] == 1
+
+
+class _StopContext:
+    """A stand-in context for the DWARF collector: a stop callback and a deadline that can be passed on demand."""
+
+    def __init__(self, *, stop, expired):
+        self.stop, self.expired = stop, expired
+        self.stop_calls = 0
+
+    def should_stop(self):
+        self.stop_calls += 1
+        return self.stop
+
+    def check(self):
+        from bn_orchestrator.errors import DeadlineExceededError
+
+        if self.expired:
+            raise DeadlineExceededError("exception-flow.scan timed out")
+
+    def mark_truncated(self, reason=None):
+        pass
+
+
+def test_the_eh_frame_scans_stop_at_the_deadline(ef, monkeypatch):
+    from bn_orchestrator.errors import DeadlineExceededError
+
+    core, _ctx = images(ef)
+    image = adapter._ElfImage(core, elf_x64(ef), "cxx.elf")
+    stopping = _StopContext(stop=True, expired=True)
+    with pytest.raises(DeadlineExceededError):
+        adapter._collect_eh_frame(core, image, stopping, adapter._Recovery(), False, set())
+    assert stopping.stop_calls >= 1  # the core's own record scan is told to stop
+    parsed = []
+    monkeypatch.setattr(core.eh_frame, "parse_fde", lambda *a, **k: parsed.append(a))
+    with pytest.raises(DeadlineExceededError):
+        adapter._collect_eh_frame(core, image, _StopContext(stop=False, expired=True), adapter._Recovery(), False, set())
+    assert parsed == []  # the .eh_frame_hdr table loop checks the deadline before parsing listed FDEs
+
+
+def test_a_mapped_image_larger_than_the_file_limit_is_refused(ef, plugin_registry):
+    whole = fh4_pe()
+    limit = 64 * 1024
+    assert len(whole) < limit < 0x27000  # the file fits the limit; the image its sections map does not
+    small = plugin_registry("exception-flow", max_file_bytes=limit)
+    result = small.dispatch("exception-flow.scan", {"path": ef.file("fh4.exe", whole)})
+    assert result["ok"] is False and result["error"]["code"] == "limit_exceeded", result["error"]
+    assert "BN_ORCH_MAX_FILE_BYTES" in result["error"]["message"]

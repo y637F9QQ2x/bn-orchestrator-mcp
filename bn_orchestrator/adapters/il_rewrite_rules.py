@@ -115,13 +115,14 @@ class _Stopped(BaseException):
 
 
 def _stop_probe(ctx: CallContext) -> Callable[[Any], None]:
-    """A no-op prover for the core's ``prover`` slot that stops the call at the deadline.
+    """A no-op prover for the core's ``prover`` slot that stops the call at the deadline (a fallback).
 
-    The equivalence checker has no stop callback, but it hands every sampled signature to its optional
-    decision procedure (the plugin passes its SMT back end there, or None).  This probe proves nothing --
-    it returns None, which the core treats exactly like having no prover -- so results are unchanged; it
-    only lets a long verification (user rules at 100k samples, guard checks on first use) end at the
-    deadline instead of running on after the call has been abandoned.
+    Where the core takes a stop callback (``verify_rule_widths`` and ``build_rule_set``), ``ctx.should_stop``
+    is passed to it and polled throughout every check.  The guard's checks on first use and the rewrite
+    engine take none in the pinned core; the checker only hands each signature that passed its sampling to
+    its optional decision procedure (the plugin passes its SMT back end there, or None).  This probe proves
+    nothing -- it returns None, which the core treats exactly like having no prover -- so results are
+    unchanged; it only lets such a check end at that point once the call must stop.
     """
 
     def probe(problem: Any) -> None:
@@ -159,13 +160,53 @@ def _json_size(value: Any) -> int:
     return len(json.dumps(value, separators=(",", ":"))) + 1
 
 
+MIN_CLIP_CHARS = 64  # shortest a text is clipped to when one item alone would not fit its share
+
+
+def _clip_strings(value: Any, limit: int) -> Any:
+    """A copy of ``value`` (JSON data) with every string longer than ``limit`` clipped (ending in "...")."""
+    if isinstance(value, str):
+        return _clip(value, limit)
+    if isinstance(value, list):
+        return [_clip_strings(item, limit) for item in value]
+    if isinstance(value, dict):
+        return {key: _clip_strings(item, limit) for key, item in value.items()}
+    return value
+
+
+def _shrink(item: Dict[str, Any], budget: int) -> Dict[str, Any]:
+    """A copy of ``item`` made to fit ``budget`` bytes: long texts clipped, then (findings) fewer steps shown."""
+    limit = MAX_TEXT_LENGTH
+    smaller = item
+    while _json_size(smaller) > budget and limit > MIN_CLIP_CHARS:
+        limit = max(MIN_CLIP_CHARS, limit // 2)
+        smaller = _clip_strings(item, limit)
+    steps = smaller.get("steps")
+    while isinstance(steps, list) and steps and _json_size(smaller) > budget:
+        steps = steps[: len(steps) // 2]  # steps_total still counts them all
+        smaller = dict(smaller, steps=steps)
+    return smaller
+
+
 def _fit(ctx: CallContext, page: Dict[str, Any], share: float, what: str) -> Dict[str, Any]:
-    """Cut ``page`` short (truncated, next_offset) when its items would not fit their share of the response."""
+    """Cut ``page`` short (truncated, next_offset) when its items would not fit their share of the response.
+
+    The first item is always returned (so paging moves on); when it alone exceeds the share, its long texts
+    are clipped instead of letting it push the whole response over the server's size limit.
+    """
     budget = max(4096, int(ctx.config.max_response_bytes * share))
     kept: List[Any] = []
     used = 0
     for item in page["items"]:
         size = _json_size(item)
+        if not kept and size > budget:
+            shown = len(item.get("steps") or ())
+            item = _shrink(item, budget)
+            size = _json_size(item)
+            fewer = len(item.get("steps") or ()) < shown
+            ctx.mark_truncated(f"the item at offset {page['offset']} of the {what} alone exceeds its share of the "
+                               "response size limit; its long texts were clipped (they end in '...')"
+                               + ("; only part of its steps is listed (steps_total counts them all)" if fewer else ""))
         if kept and used + size > budget:
             break
         kept.append(item)
@@ -175,6 +216,8 @@ def _fit(ctx: CallContext, page: Dict[str, Any], share: float, what: str) -> Dic
         ctx.mark_truncated(f"only {len(kept)} of the {len(page['items'])} requested {what} fit the response "
                            f"size limit; continue with offset={end}")
         page.update(items=kept, returned=len(kept), truncated=True, next_offset=end)
+    else:
+        page["items"] = kept  # the same items, the first one possibly clipped
     return page
 
 
@@ -328,16 +371,21 @@ def _verify_rules(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         warnings.append("the supplied rules hold only blank lines and comments; nothing was verified")
     page = ctx.page(list(parsed.entries), args["offset"], args["limit"])  # verification is costly: page first
     probe = _stop_probe(ctx)
-    records = []
+    records: List[Dict[str, Any]] = []
     for entry in page["items"]:
-        ctx.check()
+        if ctx.should_stop():
+            break
         rule = entry.rule
         widths = rule.widths or default_widths  # as build_rule_set: a rule's own @ widths win
         results: Dict[int, Any] = {}
         try:
             for width in widths:  # one width at a time, so the call can stop between widths
-                ctx.check()
-                results.update(equivalence.verify_rule_widths(rule, (width,), samples, seed, prover=probe))
+                if ctx.should_stop():
+                    raise _Stopped()
+                results.update(equivalence.verify_rule_widths(rule, (width,), samples, seed, prover=probe,
+                                                              should_stop=ctx.should_stop))
+        except (_Stopped, errors.VerificationStoppedError):
+            break  # as the plugin's Verify command: the rule in progress has no verdict and is not reported
         except errors.IlRewriteError as exc:  # defensive: arguments are range-checked by the schema
             raise InputError(f"rule {rule.name} cannot be verified: {exc}") from None
         ordered = [results[width] for width in sorted(results)]
@@ -354,6 +402,13 @@ def _verify_rules(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
                 else "does not apply at any checked width"),
             "results": [_result_record(item) for item in ordered],
         })
+    if len(records) < len(page["items"]):  # stopped at the time limit (or cancelled) part-way through the page
+        if not records:
+            raise _Stopped()  # nothing to report yet: answer timeout or cancelled
+        end = page["offset"] + len(records)
+        ctx.mark_truncated(f"verification stopped at the time limit after {len(records)} of the "
+                           f"{len(page['items'])} requested rules; continue with offset={end}")
+        page.update(returned=len(records), truncated=True, next_offset=end)
     page["items"] = records
     page = _fit(ctx, page, VERIFY_SHARE, "rules")
     records = page["items"]
@@ -601,7 +656,8 @@ def _find_simplifications(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     # proves nothing and leaves every result as without a prover.
     probe = _stop_probe(ctx)
     try:
-        rule_set = ruleset.build_rule_set(packs, user_rules, None, verify=verify, samples=samples, prover=probe)
+        rule_set = ruleset.build_rule_set(packs, user_rules, None, verify=verify, samples=samples, prover=probe,
+                                          should_stop=ctx.should_stop)
         guard = ruleset.make_guard(rule_set, samples, prover=probe)
         engine = core.RewriteEngine(rule_set.rules, fold_constants=fold, guard=guard)
     except core.IlRewriteError as exc:  # defensive: inputs are validated by the schema

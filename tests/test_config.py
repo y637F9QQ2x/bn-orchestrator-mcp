@@ -180,3 +180,26 @@ def test_every_documented_variable_is_handled():
     }
     for name in names:
         assert name in config_module.__doc__
+
+
+def test_fully_absolute_requires_a_drive_on_windows():
+    import ntpath
+    import posixpath
+
+    check = config_module._is_fully_absolute
+    # root-relative: ntpath.isabs accepts these before Python 3.13, but the drive would come from the cwd
+    assert not check(r"\samples", ntpath)
+    assert not check("/samples", ntpath)
+    assert not check("C:samples", ntpath)
+    assert not check("relative", ntpath)
+    assert check(r"C:\samples", ntpath)
+    assert check(r"\\server\share\samples", ntpath)
+    assert check("/samples", posixpath)
+    assert not check("samples", posixpath)
+
+
+@pytest.mark.parametrize("variable", ["BN_ORCH_ALLOWED_ROOTS", "BN_EXTENSIONS_PATH"])
+def test_from_env_rejects_a_root_relative_entry(variable):
+    with pytest.raises(ConfigError, match="not an absolute path"):
+        Config.from_env({variable: r"\samples"})
+

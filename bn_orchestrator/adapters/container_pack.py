@@ -369,16 +369,23 @@ def _entry(index: int, entry: Any, nested: Dict[int, Any], report: Any) -> Dict[
     }
 
 
-def _entry_page(entries: Sequence[Any], args: Dict[str, Any], ctx: CallContext, registry: Any,
+def _entry_page(entries: Sequence[Any], args: Dict[str, Any], ctx: CallContext, core: Dict[str, Any],
                 enabled: Optional[Sequence[str]], report: Any) -> Dict[str, Any]:
     """One page of entries, shortened to a share of the server's response limit (always at least one entry).
 
     Without the byte budget a page of long or control-character member names (each escaped to six bytes of
     JSON) fails as a whole with limit_exceeded; a shortened page reports the next one in ``next_offset``.
     """
+    registry, limits, errors = core["registry"], core["limits"], core["errors"]
     page = ctx.page(list(range(len(entries))), args["offset"], args["limit"])
     indices = page["items"]
-    nested_by_id = {id(entry): inner for entry, inner in registry.nested([entries[i] for i in indices], enabled)}
+    try:
+        with limits.cancellation(ctx.should_stop):  # the nested detectors poll the core's cancellation check
+            found = registry.nested([entries[i] for i in indices], enabled)
+    except errors.Cancelled:
+        ctx.check()
+        raise
+    nested_by_id = {id(entry): inner for entry, inner in found}
     nested = {index: nested_by_id[id(entries[index])] for index in indices if id(entries[index]) in nested_by_id}
     budget = _budget(ctx, PAGE_BUDGET_SHARE)
     used = 0
@@ -433,7 +440,11 @@ def _identify(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     fmt = found[0]
     data["format"] = _format_object(fmt)
     data["also_matches"] = [_format_ref(other) for other in found[1:]]
-    options = {"password": args["password"]} if fmt.accepts_password and "password" in args else {}
+    options: Dict[str, Any] = {"password": args["password"]} if fmt.accepts_password and "password" in args else {}
+    if getattr(fmt, "info_accepts_limit", False):
+        # a header the core decodes (e.g. a compressed 7-Zip header) stays within the server's file size limit,
+        # as list_entries' decompression does, instead of the core's own default
+        options["max_decomp"] = min(DEFAULT_MAX_DECOMP_MIB * MIB, ctx.config.max_file_bytes)
     try:
         with limits.cancellation(ctx.should_stop), limits.shared_budget(None):
             rows = list(fmt.info(view, **options))
@@ -509,7 +520,7 @@ def _list_entries(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         raise AnalysisError(f"{name}{where} is {fmt.title} data, but its entries cannot be listed: {problem}",
                             details={"format": fmt.name, "file_offset": base})
     entries = analysis.entries
-    page = _entry_page(entries, args, ctx, registry, enabled, report)
+    page = _entry_page(entries, args, ctx, core, enabled, report)
     readable = sum(1 for entry in entries if not entry.error)
     locked = sum(1 for entry in entries if entry.needs_password)
     if analysis.password_required:
@@ -551,12 +562,17 @@ def _list_entries(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
 
 def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     core = _core(ctx)
-    registry = core["registry"]
+    registry, limits, errors = core["registry"], core["limits"], core["errors"]
     enabled = _enabled(args, registry)
     data = ctx.binary.data
     limit = min(args["max_results"], registry.MAX_SCAN_HITS)
-    hits = registry.scan(data, enabled, limit)
-    ctx.check()  # the scan has no cancellation hook of its own; do not report a result past the deadline
+    try:
+        with limits.cancellation(ctx.should_stop):  # the scan polls the core's cancellation check between windows
+            hits = registry.scan(data, enabled, limit)
+    except errors.Cancelled:
+        ctx.check()
+        raise
+    ctx.check()  # not every step of the scan polls; do not report a result past the deadline
     warnings: List[str] = []
     if len(hits) >= limit:
         ctx.mark_truncated(f"the scan stopped after {limit} validated containers; more may exist")

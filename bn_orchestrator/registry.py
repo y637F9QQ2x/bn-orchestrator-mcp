@@ -25,6 +25,7 @@ file they loaded (``preloaded``) and tightening the output bounds of each step
 
 from __future__ import annotations
 
+import copy
 import importlib
 import itertools
 import logging
@@ -34,11 +35,22 @@ import time
 from types import ModuleType
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
+from jsonschema.exceptions import best_match
+
 from . import plugins
-from .adapters.base import ORCHESTRATOR_NAMESPACE, CallContext, ToolSpec, call_scope, check_argument_bounds
+from .adapters.base import (
+    _MAX_VALIDATION_ERRORS,
+    ORCHESTRATOR_NAMESPACE,
+    CallContext,
+    ToolSpec,
+    _json_path,
+    call_scope,
+    check_argument_bounds,
+)
 from .builtin import builtin_tools
+from .config import _INT_FIELDS as _CONFIG_INT_FIELDS
 from .config import Config
-from .envelope import NONE, Limits, check_envelope, failure, finalize
+from .envelope import NONE, Limits, _child_path, check_envelope, failure, finalize
 from .errors import (
     DeadlineExceededError,
     InputError,
@@ -66,6 +78,12 @@ META_MODULE = "_orchestrator"
 _SKIPPED_MODULES = frozenset({"base"})
 # Room kept below the response limit for meta.elapsed_ms, which is added after finalization.
 _TIMING_RESERVE = 64
+# data_schema keywords a cut of meta.truncations can break at the cut value itself (a list or string kept shorter
+# than the tool returned it); their errors at a truncated path come from the bounds, not from the tool.
+_CUT_KEYWORDS: Dict[str, frozenset] = {
+    "list": frozenset({"minItems", "contains", "minContains", "const", "enum"}),
+    "string": frozenset({"minLength", "pattern", "format", "const", "enum"}),
+}
 _log = logging.getLogger("bn_orchestrator.registry")
 
 
@@ -287,6 +305,33 @@ class Registry:
             max_response_bytes=max(1, limits.max_response_bytes - _TIMING_RESERVE),
         )
 
+    def _call_config(self, override: Optional[Limits]) -> Config:
+        """The configuration a call's context carries: the registry's, its output bounds lowered to ``override``.
+
+        A ``define_tool`` handler finalizes its envelope at ``ctx.config.limits()`` before :meth:`_invoke` applies
+        the call's limits; carrying the lowered bounds lets a step whose output fits once cut be cut instead of
+        refused as too large at the full configured bounds.  Each value stays in the range the configuration
+        accepts (the registry's own finalize still applies the exact override).
+        """
+        config = self._config
+        if override is None:
+            return config
+        changes: Dict[str, int] = {}
+        for name in ("max_list_items", "max_string_chars", "max_response_bytes"):
+            current = getattr(config, name)
+            lowered = max(_CONFIG_INT_FIELDS[name][1], min(current, getattr(override, name)))
+            if lowered < current:
+                changes[name] = lowered
+        if not changes:
+            return config
+        # A copy, not ``dataclasses.replace``: that would run ``Config.__post_init__`` again, re-resolving the
+        # allowed roots fixed at start-up (a root replaced by a link since then would move the file sandbox) and
+        # touching the file system on every call.  The lowered values are already in the accepted ranges.
+        lowered_config = copy.copy(config)
+        for name, value in changes.items():
+            object.__setattr__(lowered_config, name, value)
+        return lowered_config
+
     def _timed(self, envelope: Dict[str, Any], started: float) -> Dict[str, Any]:
         if self._config.include_timing:
             envelope["meta"]["elapsed_ms"] = round((time.monotonic() - started) * 1000.0, 3)
@@ -318,7 +363,8 @@ class Registry:
         messages then state); neither can raise the configured values.
         """
         started = time.monotonic()
-        limits = self._limits(limits)
+        override = limits
+        limits = self._limits(override)
         spec = self.resolve(name) if isinstance(name, str) else None
         if spec is None:
             shown = clip_text(name, 128) if isinstance(name, str) and name else "(unnamed)"
@@ -330,7 +376,7 @@ class Registry:
         ctx = CallContext(
             spec.name,
             spec.requirement,
-            self._config,
+            self._call_config(override),
             timeout_s=timeout,
             deadline=deadline if deadline is not None else started + timeout,
             cancel_event=cancel_event,
@@ -363,9 +409,11 @@ class Registry:
                 )
             if ctx.bytes_read > envelope["meta"]["bytes_read"]:
                 envelope["meta"]["bytes_read"] = ctx.bytes_read
+            # the cuts the handler already made: this finalize may cut meta.truncations itself to the list bound
+            earlier_cuts = envelope["meta"].get("truncations")
             envelope = finalize(envelope, limits)
             if envelope["ok"]:
-                spec.check_data(envelope["data"])
+                _check_data(spec, envelope, earlier_cuts)
         except OrchestratorError as exc:
             _log.error("%s returned an invalid result: %s", spec.name, exc.message)
             error = InternalError(f"{spec.name} returned an invalid result: {exc.message}")
@@ -398,3 +446,50 @@ class Registry:
                 "BN_ORCH_TOOL_TIMEOUT_S"
             )
         return self.failure_envelope(spec, DeadlineExceededError(message, details=details), started=started)
+
+
+def _check_data(spec: ToolSpec, envelope: Mapping[str, Any], earlier_cuts: Any = None) -> None:
+    """:meth:`ToolSpec.check_data` of a finalized envelope's data, tolerating the cuts of ``meta.truncations``.
+
+    A list or string cut to the output bounds can fall below a ``minItems``, ``minLength`` (and similar) of the
+    tool's data_schema; such an error at a truncated path is the documented truncation, not an invalid result.
+    ``earlier_cuts`` are the records of the handler's envelope before the final cut.  Every other violation is
+    reported as before.  By design, a ``pattern``, ``format``, ``const`` or ``enum`` error at a cut path is
+    tolerated even when the uncut value would already have violated it: only the cut value is left to check.
+    """
+    meta = envelope["meta"]
+    records: List[Any] = []
+    if meta.get("truncated") is True:
+        for found in (meta.get("truncations"), earlier_cuts):
+            if isinstance(found, list):
+                records.extend(found)
+    validator = getattr(spec, "_data_validator", None)
+    if not records or validator is None:
+        spec.check_data(envelope["data"])
+        return
+    cut: Dict[str, set] = {}
+    for record in records:
+        if isinstance(record, dict) and isinstance(record.get("path"), str) and record.get("kind") in _CUT_KEYWORDS:
+            cut.setdefault(record["path"], set()).add(record["kind"])
+
+    def from_a_cut(error: Any) -> bool:
+        if error.validator in ("anyOf", "oneOf") and error.context:
+            return all(from_a_cut(item) for item in error.context)
+        kinds = cut.get(_cut_path(error.absolute_path), ())
+        return any(error.validator in _CUT_KEYWORDS[kind] for kind in kinds)
+
+    # the cap counts the errors left once the cuts' own are dropped, so cut values cannot hide a real violation
+    errors = (item for item in validator.iter_errors(envelope["data"]) if not from_a_cut(item))
+    error = best_match(itertools.islice(errors, _MAX_VALIDATION_ERRORS))
+    if error is not None:
+        location = _json_path(list(error.absolute_path))
+        raise InternalError(f"{spec.name} returned data that violates its data_schema at {location}: "
+                            f"{clip_text(error.message, 300)}")
+
+
+def _cut_path(parts: Iterable[Any]) -> str:
+    """The ``meta.truncations`` path of a location in the data, written exactly as :func:`finalize` writes it."""
+    path = "$.data"
+    for part in parts:
+        path = f"{path}[{part}]" if isinstance(part, int) else _child_path(path, str(part))
+    return path

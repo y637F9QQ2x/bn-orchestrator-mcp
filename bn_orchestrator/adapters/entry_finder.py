@@ -159,6 +159,20 @@ def _require_executable(ctx: CallContext) -> Any:
     return binary
 
 
+def _stoppable(ctx: CallContext, scan: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """``scan(*args, cancelled=ctx.should_stop, **kwargs)``: a core scan that honours the call's deadline.
+
+    The core's ``errors.Cancelled`` is a ``ParseError``; it is turned into the call's own timeout or
+    cancellation here, so the callers' ``ParseError`` handlers never report a stop as damaged data.
+    """
+    errors = _core(ctx, "errors")
+    try:
+        return scan(*args, cancelled=ctx.should_stop, **kwargs)
+    except errors.Cancelled:
+        ctx.check()  # raises the precise error: timeout or cancelled
+        raise
+
+
 def _optional(text: str) -> Optional[str]:
     return text if text else None
 
@@ -286,7 +300,7 @@ def _find_go_table(ctx: CallContext, data: bytes, names: Sequence[str]) -> Tuple
     gopclntab = _core(ctx, "gopclntab")
     reader_module = _core(ctx, "reader")
     errors = _core(ctx, "errors")
-    offsets = gopclntab.find_tables(data)
+    offsets = _stoppable(ctx, gopclntab.find_tables, data)
     reader = reader_module.ByteReader(data)
     for offset in offsets:
         ctx.check()
@@ -296,7 +310,8 @@ def _find_go_table(ctx: CallContext, data: bytes, names: Sequence[str]) -> Tuple
         try:
             header_text = gopclntab.header_text_start(data, offset)
             count = reader.uint(offset + 8, pointer_size, little=little)
-            found = gopclntab.lookup(data, names, offset=offset, base=0)  # base 0: offsets from the text base
+            found = _stoppable(ctx, gopclntab.lookup, data, names, offset=offset,
+                               base=0)  # base 0: offsets from the text base
         except errors.ParseError as exc:
             ctx.warn(f"a pclntab header at file offset {offset:#x} could not be decoded: {exc}")
             continue
@@ -326,7 +341,8 @@ def _go_bases(ctx: CallContext, data: bytes, table: _GoTable, regions: Sequence[
             budget -= file_size
             segment = data[file_offset:file_offset + file_size]
             try:
-                text = gopclntab.moduledata_text(segment, vaddr, data, table_address, table_offset=table.offset)
+                text = _stoppable(ctx, gopclntab.moduledata_text, segment, vaddr, data, table_address,
+                                  table_offset=table.offset)
             except errors.ParseError:
                 continue
             if text is not None:
@@ -489,14 +505,14 @@ FIND_GO_DATA = {
 def _rust_evidence(ctx: CallContext, data: bytes) -> Tuple[bool, List[str]]:
     """(the standard library's panic locations occur, the Rust runtime symbol names that occur)."""
     runtimes = _core(ctx, "runtimes")
-    panic_locations = runtimes.find_markers(data)
+    panic_locations = _stoppable(ctx, runtimes.find_markers, data)
     ctx.check()
     needles = tuple(name.encode("ascii") + b"\x00" for name in runtimes.RUST_SYMBOLS)
     symbols: List[str] = []
-    if runtimes.find_markers(data, needles):
+    if _stoppable(ctx, runtimes.find_markers, data, needles):
         for name, needle in zip(runtimes.RUST_SYMBOLS, needles):
             ctx.check()  # one scan of the file per symbol name: honour the deadline between them
-            if runtimes.find_markers(data, (needle,)):
+            if _stoppable(ctx, runtimes.find_markers, data, (needle,)):
                 symbols.append(name)
     return panic_locations, symbols
 

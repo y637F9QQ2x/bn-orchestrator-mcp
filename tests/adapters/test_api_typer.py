@@ -11,6 +11,7 @@ import copy
 import os
 import struct
 import sys
+import threading
 import time
 
 import pytest
@@ -543,6 +544,75 @@ def test_the_time_limit_is_honoured(plugin_registry):
     registry = plugin_registry("api-typer")
     result = registry.dispatch("api-typer.resolve_calls", {"analysis": ANALYSIS}, deadline=time.monotonic() - 1)
     assert result["error"]["code"] == "timeout"
+
+
+def test_the_engine_gets_the_stop_callback_and_a_cancel_is_reported_as_one(plugin_registry, monkeypatch):
+    registry = plugin_registry("api-typer")
+    errors = plugins.import_core("api-typer", "api_typer", "errors")
+    stopped = getattr(errors, "AnalysisCancelled", errors.ApiTyperError)
+    cancel = threading.Event()
+
+    class Engine:
+        def __init__(self, memory=None, *, cancelled=None, **options):
+            self.cancelled = cancelled
+
+        def resolve(self, calls, facts):
+            if self.cancelled is None:
+                raise errors.LimitError("no stop callback was passed")
+            assert self.cancelled() is False
+            cancel.set()  # the client cancels while the engine runs
+            assert self.cancelled() is True
+            raise stopped("analysis cancelled")
+
+    with_stand_in(monkeypatch, "resolver", ResolutionEngine=Engine)
+    result = registry.dispatch("api-typer.resolve_calls", {"analysis": ANALYSIS}, cancel_event=cancel)
+    assert error_of(result)["code"] == "cancelled"
+
+
+def test_an_engine_without_the_stop_callback_still_runs(plugin_registry, monkeypatch):
+    registry = plugin_registry("api-typer")
+    real = plugins.import_core("api-typer", "api_typer", "resolver")
+    seen = {}
+
+    class Engine:
+        def __init__(self, memory=None, *, pointer_size=8, big_endian=False, ordinal_tables=None, extra_specs=None,
+                     limits=None, platform=None, export_names=None, own_exports=None):  # the pinned 1.0.2 shape
+            seen["built"] = True
+            self._engine = real.ResolutionEngine(memory, pointer_size=pointer_size, big_endian=big_endian,
+                                                 ordinal_tables=ordinal_tables, extra_specs=extra_specs,
+                                                 limits=limits, platform=platform, export_names=export_names,
+                                                 own_exports=own_exports)
+
+        def resolve(self, calls, facts):
+            return self._engine.resolve(calls, facts)
+
+    with_stand_in(monkeypatch, "resolver", ResolutionEngine=Engine)
+    result = registry.dispatch("api-typer.resolve_calls", {"analysis": ANALYSIS})
+    assert result["ok"] is True, result["error"]
+    assert seen == {"built": True} and "VirtualAlloc" in names_of(result)
+
+
+def test_hash_resolver_work_over_the_export_names_is_bounded(api, monkeypatch):
+    resolvers = [f"name=h{index}, role=hash, hash=1, algo=ror13, xor={index + 1}" for index in range(3)]
+    resolvers.append("name=h_same, role=hash, hash=1, algo=ror13, xor=1")  # the same spec as h0: one index
+    document = analysis(
+        calls=[call(f"0x40101{index}", f"h{index}", [const(1)]) for index in range(3)],
+        export_names=[{"module": "kernel32.dll", "names": ["LoadLibraryA", "GetProcAddress"]}],
+    )
+    monkeypatch.setattr(api_typer, "MAX_HASH_WORK", 5)
+    error = error_of(resolve(api, analysis=document, resolvers=resolvers))
+    assert error["code"] == "limit_exceeded"
+    assert "2 export names x 3 distinct hash resolver algorithms" in error["message"]
+    monkeypatch.setattr(api_typer, "MAX_HASH_WORK", 6)
+    monkeypatch.setattr(api_typer, "MAX_HASH_CHARS", 77)
+    error = error_of(resolve(api, analysis=document, resolvers=resolvers))
+    assert error["code"] == "limit_exceeded"
+    assert "26 characters of export names x 3 distinct hash resolver algorithms" in error["message"]
+    monkeypatch.setattr(api_typer, "MAX_HASH_CHARS", 78)
+    assert resolve(api, analysis=document, resolvers=resolvers)["ok"] is True
+    # without export names no index is built, so hash resolvers cost nothing
+    monkeypatch.setattr(api_typer, "MAX_HASH_WORK", 0)
+    assert resolve(api, analysis=analysis(), resolvers=resolvers)["ok"] is True
 
 
 def _table_loop(address, table, dest, stride=8):

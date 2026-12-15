@@ -17,6 +17,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import re
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from ..errors import AnalysisError, InputError, LimitExceededError, UnsupportedBinaryError
@@ -29,6 +30,7 @@ from .base import (
     object_schema,
     offset_schema,
 )
+from .deep_search import exponential_regex, regex_line_limit
 
 PLUGIN_ID = "log-timeline"
 PACKAGE = "log_timeline"
@@ -39,6 +41,7 @@ MAX_UTC_OFFSET_MINUTES = 1439  # log_timeline.core.formatter.MAX_UTC_OFFSET (863
 MAX_TOP = 50  # most loggers / sessions listed by count (the distinct total is always reported)
 MAX_SAFE_INTEGER = (1 << 53) - 1
 PAGE_BUDGET_SHARE = 0.75  # share of the server's response limit one page of entries may use
+REGEX_APPLY_CHUNK = 16  # entries one regex filter call covers, so the stop callback runs between short calls
 LEVELS = ("debug", "info", "warning", "error", "alert")  # log_timeline.core.models.LEVELS, lower case
 FORMATS = ("json", "jsonl", "csv", "text")  # log_timeline.core.importers.FORMATS
 FORMAT_LABELS = {"json": "JSON", "jsonl": "JSON Lines", "csv": "CSV", "text": "text"}  # as the plugin names them
@@ -355,9 +358,10 @@ class _EntryWriter:
         self._offset = args["utc_offset_minutes"] * 60
         self.clipped = 0
 
-    def __call__(self, index: int, entry: Any) -> Dict[str, Any]:
-        message, cut_message = _clip(entry.message, self._limit)
-        trace, cut_trace = _clip(entry.stack_trace, self._limit)
+    def __call__(self, index: int, entry: Any, limit: Optional[int] = None) -> Dict[str, Any]:
+        limit = self._limit if limit is None else limit
+        message, cut_message = _clip(entry.message, limit)
+        trace, cut_trace = _clip(entry.stack_trace, limit)
         clipped = cut_message or cut_trace
         self.clipped += clipped
         text = None
@@ -383,6 +387,19 @@ class _EntryWriter:
             "text": text,
         }
 
+    def fitted(self, index: int, entry: Any, item: Dict[str, Any], budget: int) -> tuple:
+        """``(item, limit)``: ``item`` re-clipped to the longest text that keeps it within ``budget`` bytes of
+        JSON (``limit`` is ``None`` when it already fits).  Halving the limit takes at most 17 renderings."""
+        limit = self._limit
+        size = _json_size(item) + 1
+        if size <= budget:
+            return item, None
+        while size > budget and limit > 1:
+            limit = max(1, min(limit // 2, limit * budget // size))
+            item = self(index, entry, limit)
+            size = _json_size(item) + 1
+        return item, limit
+
     def finish(self) -> None:
         if self.clipped:
             self._ctx.mark_truncated(
@@ -392,9 +409,13 @@ class _EntryWriter:
 
 
 def _entries_page(
-    ctx: CallContext, args: Dict[str, Any], writer: _EntryWriter, chosen: List[Any], all_entries: List[Any]
+    ctx: CallContext, args: Dict[str, Any], writer: _EntryWriter, chosen: List[Any], all_entries: List[Any],
+    rest: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """One page of ``chosen`` (a subsequence of ``all_entries``) in the requested order, as entry objects."""
+    """One page of ``chosen`` (a subsequence of ``all_entries``) in the requested order, as entry objects.
+
+    ``rest`` is the result without its page: the page gets its share of what that leaves of the response limit.
+    """
     positions = list(range(len(chosen)))
     if args["order"] == "newest_first":
         positions.reverse()
@@ -409,11 +430,27 @@ def _entries_page(
                 index_of[id(entry)] = index
     # Without a budget a page of long messages (up to 1000 entries of max_message_chars, twice with render_text)
     # fails as a whole with limit_exceeded; a shortened page keeps its limit and points at the rest instead.
-    budget = int(ctx.config.limits().max_response_bytes * PAGE_BUDGET_SHARE)
+    # The rest of the result (the top loggers and sessions, the filter, the timeline) counts against the same
+    # limit, so the page shares only what it leaves.
+    budget = int(max(0, ctx.config.limits().max_response_bytes - _json_size(rest)) * PAGE_BUDGET_SHARE)
     items: List[Dict[str, Any]] = []
     used = 0
+    refitted = first_cut = 0
     for position in result["items"]:
-        item = writer(index_of[id(chosen[position])], chosen[position])
+        entry = chosen[position]
+        index = index_of[id(entry)]
+        item = writer(index, entry)
+        if not items:
+            # the first entry is always returned (a page must make progress): cut its text further when it
+            # alone does not fit, rather than fail the whole call
+            cut = int(item["clipped"])
+            item, limit = writer.fitted(index, entry, item, budget)
+            if limit is not None:
+                refitted, first_cut = 1, cut
+                ctx.mark_truncated(
+                    f"The entry at index {index} was cut to {limit} characters of message and stack trace "
+                    f"(clipped: true) to stay within the server's response size limit."
+                )
         used += _json_size(item) + 1
         if used > budget and items:
             end = result["offset"] + len(items)
@@ -427,7 +464,8 @@ def _entries_page(
         items.append(item)
     result["items"] = items
     result["returned"] = len(items)
-    writer.clipped = sum(item["clipped"] for item in items)  # only the entries the page returns
+    # only the entries the page returns that max_message_chars cut (a refitted entry counts when it alone would be)
+    writer.clipped = sum(item["clipped"] for item in items[refitted:]) + first_cut
     writer.finish()
     return result
 
@@ -442,15 +480,16 @@ def _parse_timeline(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     entries = result.entries
     ctx.check()
     writer = _EntryWriter(core, ctx, args)
-    return {
+    data: Dict[str, Any] = {
         "timeline": _timeline(core, result),
         "levels": _level_counts(entries),
         "loggers": _top([entry.logger for entry in entries]),
         "sessions": _top([entry.session for entry in entries]),
         "threads": {"distinct": len({entry.thread for entry in entries if entry.thread is not None})},
         "order": args["order"],
-        "entries": _entries_page(ctx, args, writer, entries, entries),
     }
+    data["entries"] = _entries_page(ctx, args, writer, entries, entries, data)
+    return data
 
 
 def _text_or_none(args: Dict[str, Any], name: str) -> Optional[str]:
@@ -479,6 +518,50 @@ def _build_filter(args: Dict[str, Any], core: _Core, offset: int) -> Any:
         raise InputError(f"the filter is invalid: {exc}") from None
 
 
+_REGEX_ADVICE = (
+    "Python's regex engine cannot be interrupted, so one search could hold the server for minutes. Make the "
+    "repeats unambiguous and bound them ({8,256} instead of + or *), or use an atomic group (?>...) or a "
+    "possessive repeat such as a++ (Python 3.11+)"
+)
+
+
+def _regex_flags(args: Dict[str, Any]) -> int:
+    return re.IGNORECASE if args["ignore_case"] else 0  # as log_timeline.core.filters compiles message_regex
+
+
+def _refuse_exponential_regex(args: Dict[str, Any]) -> None:
+    """Refuse a message regex with an ambiguous repeat inside a repeat (exponential backtracking)."""
+    source = _text_or_none(args, "message_regex")
+    if source is not None and exponential_regex(source, _regex_flags(args)):
+        raise InputError(
+            "the filter is invalid: the message regex has a repeat inside a repeat that can split the same "
+            "characters in many ways (such as (a+)+ or (a|aa)*), which takes exponential time on a message that "
+            "almost matches. " + _REGEX_ADVICE
+        )
+
+
+def _refuse_costly_regex(args: Dict[str, Any], ctx: CallContext, entries: Sequence[Any]) -> None:
+    """Refuse a message regex whose search of the longest searched text would exceed the regex step budget."""
+    source = _text_or_none(args, "message_regex")
+    if source is None or not entries:
+        return
+    longest = max(len(entry.message) for entry in entries)
+    if args["search_traces"]:
+        longest = max(longest, max(len(entry.stack_trace) for entry in entries))
+    try:
+        fits = regex_line_limit(source, _regex_flags(args), longest) >= longest
+    except InputError:
+        fits = False
+    if not fits:
+        raise InputError(
+            f"the filter cannot be applied to {ctx.binary.name}: the message regex is too costly to search its "
+            f"longest {'message or stack trace' if args['search_traces'] else 'message'} ({longest:,} characters): "
+            "a repeat followed by more pattern makes the regex engine rescan the text from every start position. "
+            + _REGEX_ADVICE,
+            details={"longest_chars": longest},
+        )
+
+
 def _bound(core: _Core, bound: Any) -> Optional[Dict[str, Any]]:
     return _time(core, bound.value) if bound is not None and bound.is_absolute else None
 
@@ -487,9 +570,11 @@ def _find_entries(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     core = _Core(ctx)
     offset = args["utc_offset_minutes"] * 60
     chosen_filter = _build_filter(args, core, offset)  # an invalid filter fails before the file is parsed
+    _refuse_exponential_regex(args)
     result = _read(args, ctx, core)
     entries = result.entries
     ctx.check()
+    _refuse_costly_regex(args, ctx, entries)
     now: Optional[float] = None
     origin: Optional[float] = None
     active = chosen_filter
@@ -501,7 +586,12 @@ def _find_entries(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
         origin = result.origin if result.origin is not None else entries[0].timestamp
         try:
             active = chosen_filter.resolved(now=now, origin=origin, utc_offset=offset)
-            matching = active.apply(entries, progress=_stopper(ctx, core.errors.Cancelled))
+            progress = _stopper(ctx, core.errors.Cancelled)
+            if _text_or_none(args, "message_regex") is None:
+                matching = active.apply(entries, progress=progress)
+            else:  # the core polls the stop callback every 1000 entries; a few regex searches apart instead
+                for start in range(0, len(entries), REGEX_APPLY_CHUNK):
+                    matching.extend(active.apply(entries[start:start + REGEX_APPLY_CHUNK], progress=progress))
         except core.errors.Cancelled:
             _cancelled(ctx)
             raise
@@ -510,7 +600,7 @@ def _find_entries(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
         if not matching:
             ctx.warn(f"No entry of the {_count(len(entries), 'entry', 'entries')} matches the filter.")
     writer = _EntryWriter(core, ctx, args)
-    return {
+    data: Dict[str, Any] = {
         "timeline": _timeline(core, result),
         "filter": {
             "description": active.describe(offset),
@@ -524,8 +614,9 @@ def _find_entries(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
         "matched": len(matching),
         "levels": _level_counts(matching),
         "order": args["order"],
-        "entries": _entries_page(ctx, args, writer, matching, entries),
     }
+    data["entries"] = _entries_page(ctx, args, writer, matching, entries, data)
+    return data
 
 
 def _read_properties() -> Dict[str, Dict[str, Any]]:

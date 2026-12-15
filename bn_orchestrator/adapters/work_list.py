@@ -19,7 +19,8 @@ core raises on purpose derives from ``errors.WorkListError``.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+import json
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..envelope import MAX_SAFE_INTEGER
 from ..errors import InputError
@@ -37,6 +38,10 @@ MAX_QUERY_CHARS = 1024
 MAX_NOTES_CHARS = 4096
 #: Largest merged document returned inline; it must stay below the server's string limit (256 KiB).
 MAX_MERGED_DOCUMENT_CHARS = 200_000
+#: Shares of the server's response limit (encoded JSON bytes) that one page of items, entries or tag
+#: addresses, and the inline merged document, may use; the rest is left for counts, headers and warnings.
+PAGE_SHARE = 0.6
+DOCUMENT_SHARE = 0.3
 MAX_RESOLUTIONS = 10_000
 #: work_list.core.models: id syntax and the item fields, in serialisation order.
 ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
@@ -318,19 +323,69 @@ def _item(item: Any) -> Dict[str, Any]:
     }
 
 
-def _item_or_none(ctx: CallContext, item: Any) -> Optional[Dict[str, Any]]:
-    if item is None:
-        return None
-    data = _item(item)
-    if data["notes_truncated"]:
+def _item_or_none(item: Any) -> Optional[Dict[str, Any]]:
+    return None if item is None else _item(item)
+
+
+def _notes_cut(value: Any) -> bool:
+    """Whether ``value`` (a rendered item, or an entry holding rendered items) carries cut notes."""
+    if not isinstance(value, dict):
+        return False
+    if value.get("notes_truncated") is True:
+        return True
+    return any(_notes_cut(child) for child in value.values())
+
+
+def _json_size(value: Any) -> int:
+    """An upper bound of the UTF-8 JSON size of ``value`` (ASCII escapes are never shorter than UTF-8)."""
+    return len(json.dumps(value, separators=(",", ":"))) + 1
+
+
+def _budget(ctx: CallContext, share: float) -> int:
+    return max(1024, int(ctx.config.max_response_bytes * share))
+
+
+#: ``render(entry, first)`` -> ``(rendered, reason)``: ``first`` is true for the first entry of the page (which
+#: is kept whatever its size, so it may shrink itself to the budget), ``reason`` a truncation warning or None.
+_Render = Callable[[Any, bool], Tuple[Any, Optional[str]]]
+
+
+def _fit_page(
+    ctx: CallContext, entries: Sequence[Any], args: Dict[str, Any], render: _Render, what: str
+) -> Dict[str, Any]:
+    """``ctx.page`` of ``entries``, rendered, cut short (truncated, next_offset) when its JSON would not fit the
+    response; only the rendered entries that are kept can mark the data truncated."""
+    selected = ctx.page(list(entries), args["offset"], args["limit"])
+    budget = _budget(ctx, PAGE_SHARE)
+    kept: List[Any] = []
+    reasons: List[str] = []
+    used = 0
+    for entry in selected["items"]:
+        rendered, reason = render(entry, not kept)
+        size = _json_size(rendered)
+        if kept and used + size > budget:
+            break
+        kept.append(rendered)
+        used += size
+        if reason:
+            reasons.append(reason)
+    if len(kept) < selected["returned"]:
+        end = selected["offset"] + len(kept)
+        ctx.mark_truncated(
+            f"only {len(kept)} of the {selected['returned']} requested {what} fit the response size limit; "
+            f"continue with offset={end}"
+        )
+        selected.update(returned=len(kept), truncated=True, next_offset=end)
+    for reason in reasons:
+        ctx.mark_truncated(reason)
+    if any(_notes_cut(rendered) for rendered in kept):
         ctx.mark_truncated(f"notes longer than {MAX_NOTES_CHARS} characters are cut (see notes_truncated)")
-    return data
+    selected["items"] = kept
+    return selected
 
 
-def _page_items(ctx: CallContext, items: Sequence[Any], args: Dict[str, Any]) -> Dict[str, Any]:
-    page = ctx.page(list(items), args["offset"], args["limit"])
-    page["items"] = [_item_or_none(ctx, item) for item in page["items"]]
-    return page
+def _page_items(ctx: CallContext, items: Sequence[Any], args: Dict[str, Any], what: str) -> Dict[str, Any]:
+    return _fit_page(ctx, items, args, lambda item, first: (_item_or_none(item), None), what)
 
 
 def _counts(items: Sequence[Any]) -> Dict[str, Any]:
@@ -392,7 +447,7 @@ def _parse_list(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
         "columns": _columns(result),
         "skipped": result.skipped,
         "counts": _counts(items),
-        "items": _page_items(ctx, items, args),
+        "items": _page_items(ctx, items, args, "items"),
     }
 
 
@@ -433,7 +488,7 @@ def _find_items(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
         },
         "sort": list(order.key),
         "searched": len(result.items),
-        "matches": _page_items(ctx, matches, args),
+        "matches": _page_items(ctx, matches, args, "matches"),
     }
 
 
@@ -462,14 +517,14 @@ def _require_complete(result: Any, what: str) -> None:
         )
 
 
-def _conflict(ctx: CallContext, conflict: Any) -> Dict[str, Any]:
+def _conflict(conflict: Any) -> Dict[str, Any]:
     return {
         "kind": conflict.kind.value.replace("/", "_"),
         "fields": list(conflict.fields),
         "resolution": conflict.resolution.value,
         "field_resolutions": {name: side.value for name, side in conflict.field_resolutions},
-        "base": _item_or_none(ctx, conflict.base),
-        "remote": _item_or_none(ctx, conflict.remote),
+        "base": _item_or_none(conflict.base),
+        "remote": _item_or_none(conflict.remote),
     }
 
 
@@ -578,9 +633,7 @@ def _merge_lists(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
         for item_id in [*local_map, *remote_ids]
         if item_id in added or item_id in changed or item_id in removed or item_id in conflicts
     ]
-    page = ctx.page(touched, args["offset"], args["limit"])
-    entries = []
-    for item_id in page["items"]:
+    def render(item_id: str, first: bool) -> Tuple[Dict[str, Any], None]:
         before, after = local_map.get(item_id), merged_map.get(item_id)
         change = (
             "added" if item_id in added else
@@ -590,28 +643,36 @@ def _merge_lists(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
         )
         fields = list(models.changed_fields(before, after)) if before is not None and after is not None else []
         conflict = conflicts.get(item_id)
-        entries.append({
+        return {
             "id": item_id,
             "change": change,
             "fields": fields,
-            "before": _item_or_none(ctx, before),
-            "after": _item_or_none(ctx, after),
-            "conflict": None if conflict is None else _conflict(ctx, conflict),
-        })
-    page["items"] = entries
+            "before": _item_or_none(before),
+            "after": _item_or_none(after),
+            "conflict": None if conflict is None else _conflict(conflict),
+        }, None
+
+    page = _fit_page(ctx, touched, args, render, "entries")
     merged_revision = lineage.revision_of(result.merged, target)
     remote_revision = lineage.revision_of(final_remote, target)
     document: Optional[str] = None
     if args["include_document"]:
         # What the plugin would export after this merge: the merged list, naming the merged remote list as its base.
         text = exporters.to_json(result.merged, image_base=target, revision=merged_revision, base_revision=remote_revision)
-        if len(text) <= MAX_MERGED_DOCUMENT_CHARS:
-            document = text
-        else:
+        # The response limit counts encoded JSON bytes, not characters: measure the document as it is sent.
+        size, budget = _json_size(text), _budget(ctx, DOCUMENT_SHARE)
+        if len(text) > MAX_MERGED_DOCUMENT_CHARS:
             ctx.mark_truncated(
                 f"the merged document is {len(text)} characters long, more than the {MAX_MERGED_DOCUMENT_CHARS} "
                 "returned inline; merged_document is null (page through the entries instead)"
             )
+        elif size > budget:
+            ctx.mark_truncated(
+                f"the merged document takes up to {size} bytes of JSON, more than the {budget} bytes of the response "
+                "size limit it may use; merged_document is null (page through the entries instead)"
+            )
+        else:
+            document = text
     return {
         "summary": {
             "local_items": len(local.items),
@@ -646,11 +707,32 @@ def _list_tags(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     unlocated = sum(1 for item in result.items if item.is_open and item.addr is None)
     if not entries:
         ctx.warn("no open item of the document has an address, so the plugin would place no tag")
+    budget = _budget(ctx, PAGE_SHARE)
+
+    def render(entry: Dict[str, Any], first: bool) -> Tuple[Dict[str, Any], Optional[str]]:
+        # Paging is over addresses, so an address holding more texts than the response can carry is cut here
+        # (only as the first entry of a page: a later one is left whole for the next page).
+        if not first or _json_size(entry) <= budget:
+            return entry, None
+        texts = entry["texts"]
+        kept: List[str] = []
+        used = _json_size({"address": entry["address"], "texts": []})
+        for text in texts:
+            size = _json_size(text)
+            if kept and used + size > budget:
+                break
+            kept.append(text)
+            used += size
+        return {"address": entry["address"], "texts": kept}, (
+            f"only the first {len(kept)} of the {len(texts)} tag texts at {entry['address']} fit the response size "
+            "limit; the rest are left out (pass a document holding fewer open items at that address to see them)"
+        )
+
     return {
         "tag_type": TAG_TYPE_NAME,
         "tagged_items": sum(len(entry["texts"]) for entry in entries),
         "open_without_address": unlocated,
-        "addresses": ctx.page(entries, args["offset"], args["limit"]),
+        "addresses": _fit_page(ctx, entries, args, render, "addresses"),
     }
 
 
@@ -779,7 +861,7 @@ TOOLS = [
                     "type": "boolean",
                     "default": True,
                     "description": f"Return the merged JSON document (null when longer than "
-                    f"{MAX_MERGED_DOCUMENT_CHARS} characters). Default true.",
+                    f"{MAX_MERGED_DOCUMENT_CHARS} characters or too large for the response). Default true.",
                 },
                 "formula_guard": dict(FORMULA_GUARD_SCHEMA),
                 "offset": _offset("Index of the first entry to return."),

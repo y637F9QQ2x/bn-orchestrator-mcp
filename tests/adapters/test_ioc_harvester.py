@@ -180,7 +180,7 @@ def test_manifest_lists_exactly_the_tools():
     fragment = validate_fragment(json.loads(raw.decode("utf-8")), "ioc-harvester.json")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS}
-    assert fragment["source"] == {"repo": "y637F9QQ2x/ioc-harvester", "ref": "1.0.2"}
+    assert fragment["source"] == {"repo": "y637F9QQ2x/ioc-harvester", "ref": "1.0.3"}
 
 
 def test_adapter_constants_agree_with_the_core(ioc_registry):
@@ -288,12 +288,142 @@ def test_scan_windows_and_overlap(ioc_registry, tmp_path):
     window = first["data"]["window"]
     assert window["end_of_file"] is False and window["next_file_offset"] == 10_000 - adapter.SCAN_OVERLAP
     assert first["data"]["complete"] is False and first["meta"]["truncated"] is True
-    assert any("file_offset=5904" in warning for warning in first["warnings"])
+    assert any("file_offset=5392" in warning for warning in first["warnings"])
     second = scan(registry, path, file_offset=window["next_file_offset"], max_bytes=16_000)
     assert second["data"]["window"]["end_of_file"] is True
     assert by_type(second)["url"][0]["file_offset"] == 15_000
     small = scan(registry, path, max_bytes=100)
-    assert small["data"]["window"]["next_file_offset"] == 100  # too small a window to overlap
+    assert small["data"]["window"]["next_file_offset"] == 50  # a small window overlaps the next by half
+    assert any("overlap by only 50 bytes" in warning for warning in small["warnings"])
+    one = scan(registry, path, max_bytes=1)
+    assert one["data"]["window"]["next_file_offset"] == 1  # too small a window to overlap
+    assert any("too small to overlap" in warning for warning in one["warnings"])
+
+
+def scan_windows(registry, path, max_bytes):
+    """Every IOC of the file, gathered window by window the way the truncation note tells a caller to."""
+    items, file_offset, calls = [], 0, 0
+    while file_offset is not None:
+        result = scan(registry, path, file_offset=file_offset, max_bytes=max_bytes, limit=1000)
+        assert result["ok"] is True, result["error"]
+        assert result["data"]["iocs"]["next_offset"] is None
+        assert result["data"]["total"] == sum(result["data"]["counts"].values())
+        items += result["data"]["iocs"]["items"]
+        next_file_offset = result["data"]["window"]["next_file_offset"]
+        assert next_file_offset is None or next_file_offset > file_offset
+        file_offset = next_file_offset
+        calls += 1
+    return items, calls
+
+
+def window_keys(items):
+    return sorted((item["type"], item["value"], item["file_offset"]) for item in items)
+
+
+def test_scan_windows_report_an_ioc_cut_at_a_window_end_once_and_whole(ioc_registry, tmp_path):
+    """An IOC cut by a window's end is left to the next window, which sees it whole, and is never listed twice."""
+    registry = ioc_registry()
+    url = b"http://evil.example.com/payload.exe"
+    content = bytearray(20_100)
+    content[20_000 - 22:20_000 - 22 + len(url)] = url  # the first window ends after "http://evil.example.co"
+    path = write(tmp_path, "cut.bin", bytes(content))
+    first = scan(registry, path, max_bytes=20_000, limit=1000)
+    next_file_offset = first["data"]["window"]["next_file_offset"]
+    assert next_file_offset == 20_000 - adapter.SCAN_OVERLAP
+    assert first["data"]["total"] == 0 and first["data"]["counts"] == {name: 0 for name in adapter.IOC_TYPES}
+    assert all(item["file_offset"] < next_file_offset for item in first["data"]["iocs"]["items"])
+    items, calls = scan_windows(registry, path, 20_000)
+    assert calls == 2
+    whole = scan(registry, path, limit=1000)
+    assert whole["data"]["window"]["end_of_file"] is True
+    assert window_keys(items) == window_keys(whole["data"]["iocs"]["items"])
+    assert [item["value"] for item in items if item["type"] == "url"] == [url.decode()]
+
+
+def test_small_scan_windows_still_overlap(ioc_registry, tmp_path):
+    """A window of 2 * SCAN_OVERLAP bytes or less overlaps the next by half, so an IOC at its end is not lost."""
+    registry = ioc_registry()
+    url = b"http://evil.example.com/a"
+    content = bytearray(8_000)
+    content[4_080:4_080 + len(url)] = url  # straddles the end of the first 4096-byte window
+    path = write(tmp_path, "small.bin", bytes(content))
+    first = scan(registry, path, max_bytes=4_096)
+    assert first["data"]["window"]["next_file_offset"] == 2_048
+    assert not [item for item in first["data"]["iocs"]["items"] if item["type"] == "url"]
+    items, calls = scan_windows(registry, path, 4_096)
+    assert calls == 3
+    assert [(item["value"], item["file_offset"]) for item in items if item["type"] == "url"] == [(url.decode(), 4_080)]
+
+
+def test_scan_window_overlap_covers_the_longest_wide_url(ioc_registry, tmp_path):
+    """A UTF-16LE URL with the longest body the core accepts (4112 bytes) is found whole across windows."""
+    registry = ioc_registry()
+    body = "evil.example.com/" + "a" * (2_048 - len("evil.example.com/"))
+    url = "https://" + body
+    wide = url.encode("utf-16-le")
+    assert len(wide) == 4_112
+    content = bytearray(30_000)
+    position = 20_000 - 4_100  # starts 4100 bytes before the first window's end
+    content[position:position + len(wide)] = wide
+    path = write(tmp_path, "wide.bin", bytes(content))
+    items, calls = scan_windows(registry, path, 20_000)
+    assert calls == 2
+    whole = scan(registry, path, limit=1000)
+    assert window_keys(items) == window_keys(whole["data"]["iocs"]["items"])
+    assert [(item["value"], item["file_offset"]) for item in items if item["type"] == "url"] == [(url, position)]
+
+
+@pytest.mark.parametrize(
+    "ioc, before, wide",
+    [
+        (b"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", 24, False),  # tail reads as a SHA-1
+        (b"attacker.person@evil-domain.com", 5, False),  # tail reads as another e-mail address
+        (b"http://update.badsite.net/dir/evil.example.org/payload.exe", 10, False),  # tail reads as a domain
+        (b"http://update.badsite.net/dir/evil.example.org/payload.exe", 3, False),  # host derived from the URL
+        ("https://w2112.example2112.org/x".encode("utf-16-le"), 13, True),  # host starts 3 bytes into the window
+    ],
+)
+def test_scan_windows_ignore_the_tail_of_an_ioc_cut_at_a_window_start(ioc_registry, tmp_path, ioc, before, wide):
+    """A window that starts inside an IOC reports neither its tail as a made-up IOC nor less than a whole scan."""
+    registry = ioc_registry()
+    next_file_offset = 20_000 - adapter.SCAN_OVERLAP
+    content = bytearray(30_000)
+    position = next_file_offset - before
+    content[position:position + len(ioc)] = ioc
+    path = write(tmp_path, "start.bin", bytes(content))
+    second = scan(registry, path, file_offset=next_file_offset, max_bytes=20_000, limit=1000)
+    assert all(item["file_offset"] >= next_file_offset for item in second["data"]["iocs"]["items"])
+    items, calls = scan_windows(registry, path, 20_000)
+    assert calls == 2
+    whole = scan(registry, path, limit=1000)
+    assert whole["data"]["total"] >= 1
+    assert window_keys(items) == window_keys(whole["data"]["iocs"]["items"])
+    text = ioc.decode("utf-16-le" if wide else "ascii").lower()
+    assert any(item["value"] == text and item["file_offset"] == position for item in items)
+
+
+def test_scan_window_start_keeps_dedupe_and_options(ioc_registry, tmp_path):
+    """The rescan of a window's start reports each value once, at its first offset in the window, with the options."""
+    registry = ioc_registry()
+    start = 20_000
+    content = bytearray(40_000)
+    content[start - 100:start - 100 + 9] = b"8.8.4.4  "  # before the window: not reported by it
+    for position in (start + 10, start + 50, start + 5_000):  # the last one past the rescanned start
+        content[position:position + 7] = b"8.8.4.4"
+    content[start + 30:start + 38] = b"10.1.2.3"
+    path = write(tmp_path, "dedupe.bin", bytes(content))
+    default = scan(registry, path, file_offset=start, max_bytes=10_000, types=["ipv4"])
+    found = [(item["value"], item["file_offset"]) for item in default["data"]["iocs"]["items"]]
+    assert found == [("8.8.4.4", start + 10)]
+    every = scan(registry, path, file_offset=start, max_bytes=10_000, types=["ipv4"], dedupe=False,
+                 include_non_public=True)
+    assert [(item["value"], item["file_offset"]) for item in every["data"]["iocs"]["items"]] == [
+        ("8.8.4.4", start + 10),
+        ("10.1.2.3", start + 30),
+        ("8.8.4.4", start + 50),
+        ("8.8.4.4", start + 5_000),
+    ]
+    assert every["data"]["counts"]["ipv4"] == every["data"]["total"] == 4
 
 
 def test_scan_options_reach_the_core(ioc_registry, tmp_path):

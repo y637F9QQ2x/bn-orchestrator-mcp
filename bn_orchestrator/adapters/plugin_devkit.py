@@ -70,6 +70,9 @@ MAX_REQUIREMENT_PARTS = 32
 #: 1 MiB (500 lines of 1-character extras or ``>=1`` specifiers) would otherwise expand past the server's
 #: response limit and lose the whole result to ``limit_exceeded``.
 MAX_LISTED_BYTES = 768 * 1024
+#: Share of the configured response limit the ``requirements`` listing may take (768 KiB of the default 2 MiB),
+#: so a lower ``max_response_bytes`` lowers the listing budget with it.
+LISTED_SHARE = 0.375
 MAX_SAFE_INTEGER = (1 << 53) - 1
 #: Binary Ninja build numbers accepted as ``running_build`` (core.options.Options wants a positive int).
 MAX_BUILD = 999_999_999
@@ -664,7 +667,8 @@ def _listed_requirements(ctx: CallContext, listed: Sequence[Any]) -> List[Dict[s
     """The parsed requirements as data, bounded in count, per-item size and total JSON size (each cut is flagged)."""
     out: List[Dict[str, Any]] = []
     clipped: List[str] = []
-    budget = MAX_LISTED_BYTES
+    cap = max(1024, min(MAX_LISTED_BYTES, int(ctx.config.max_response_bytes * LISTED_SHARE)))
+    budget = cap
     for item in listed[:MAX_LISTED]:
         extras = list(item.extras)
         specifiers = list(item.specifiers)
@@ -682,11 +686,12 @@ def _listed_requirements(ctx: CallContext, listed: Sequence[Any]) -> List[Dict[s
             "marker": _clip_fact(item.marker, clipped, "marker") if item.marker else None,
             "line": item.line,
         }
-        size = len(json.dumps(entry, ensure_ascii=False))
+        # UTF-8 bytes, as the envelope measures the response (a non-ASCII character takes up to 4 bytes).
+        size = len(json.dumps(entry, ensure_ascii=False).encode("utf-8", "surrogatepass"))
         if size > budget:
             ctx.mark_truncated(
                 f"requirements lists the first {len(out)} of {len(listed)} parsed requirements: the listing is capped "
-                f"at {MAX_LISTED_BYTES} bytes (requirement_count and the findings cover them all)"
+                f"at {cap} bytes (requirement_count and the findings cover them all)"
             )
             break
         budget -= size

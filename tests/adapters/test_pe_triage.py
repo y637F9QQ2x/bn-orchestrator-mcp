@@ -440,9 +440,35 @@ def test_scan_rejects_a_bad_signature_file(pe_registry, tiny_pe, write):
     assert "is not a PEiD or JSON signature database" in bad["error"]["message"]
     big = write("big.txt", b"[x]\nsignature = 90\n" + b" " * (8 * 1024 * 1024))
     result = registry.dispatch("pe-triage.scan", {"path": tiny_pe, "signature_path": big})
-    assert result["error"]["code"] == "invalid_input" and "at most 8388608 bytes" in result["error"]["message"]
+    assert result["error"]["code"] == "limit_exceeded" and "at most 8388608 bytes" in result["error"]["message"]
     missing = registry.dispatch("pe-triage.scan", {"path": tiny_pe, "signature_path": tiny_pe + ".missing"})
     assert missing["error"]["code"] == "file_not_found"
+
+
+def test_scan_refuses_an_oversize_signature_file_before_reading_it(pe_registry, tiny_pe, write, monkeypatch):
+    """The 8 MiB signature file cap is checked from the file's size: the file is never read into memory."""
+    from bn_orchestrator import loader
+
+    reads = []
+    original = loader._read_exact
+
+    def recording_read(handle, size):
+        reads.append(size)
+        return original(handle, size)
+
+    monkeypatch.setattr(loader, "_read_exact", recording_read)
+    size = pe_triage.MAX_USER_DATABASE_BYTES + 1
+    big = write("huge_sigs.txt", b"[x]\nsignature = 90\n" + b" " * (size - 19))
+    assert os.path.getsize(big) == size
+    result = pe_registry().dispatch("pe-triage.scan", {"path": tiny_pe, "signature_path": big})
+    assert result["error"]["code"] == "limit_exceeded"
+    assert result["error"]["details"] == {"size": size, "max_bytes": pe_triage.MAX_USER_DATABASE_BYTES}
+    assert "signature files may hold at most 8388608 bytes" in result["error"]["message"]
+    assert size not in reads and reads == [1024]  # only the PE itself was read
+    # the server's own file size limit, when lower, is still the one reported
+    small = pe_registry(max_file_bytes=4096).dispatch("pe-triage.scan", {"path": tiny_pe, "signature_path": big})
+    assert small["error"]["code"] == "limit_exceeded" and "BN_ORCH_MAX_FILE_BYTES" in small["error"]["message"]
+    assert small["error"]["details"] == {"size": size, "max_bytes": 4096}
 
 
 # ---------------------------------------------------------------------------
@@ -640,6 +666,54 @@ def test_list_imports_caps_the_dll_overview(pe_registry, write):
     last = f"d{count - 1:05d}.dll"
     filtered = ok(registry.dispatch("pe-triage.list_imports", {"path": path, "dll": last}))
     assert [item["dll"] for item in filtered["functions"]["items"]] == [last]
+
+
+def build_long_import_names_pe(count: int, length: int) -> bytes:
+    """``count`` import descriptors whose DLL names are ``length`` characters long, each importing one function."""
+    blob = Blob(0x2000)
+    directory = blob.add(bytes(20 * (count + 1)))
+    function = blob.add(struct.pack("<H", 1) + b"Func\0", 2)
+    for index in range(count):
+        stem = f"d{index:05d}"
+        name = blob.add((stem + "x" * (length - len(stem) - 4) + ".dll").encode() + b"\0", 2)
+        thunks = struct.pack("<QQ", function, 0)
+        lookup = blob.add(thunks, 8)
+        address = blob.add(thunks, 8)
+        blob.patch(directory + 20 * index, struct.pack("<IIIII", lookup, 0, 0, name, address))
+    sections = [(b".text", 0x1000, b"\x31\xc0\xc3", 0x60000020), (b".rdata", 0x2000, bytes(blob.data), 0x40000040)]
+    return build_pe(sections, directories={1: (directory, 20 * (count + 1))})
+
+
+def test_list_imports_fits_the_dll_overview_to_the_response_limit(pe_registry, write):
+    """At the lowest response limit, long DLL names cut the unpaged overview instead of failing every call."""
+    count = 600
+    path = write("long_names.exe", build_long_import_names_pe(count, 200))
+    result = pe_registry(max_response_bytes=64 * 1024).dispatch("pe-triage.list_imports", {"path": path, "limit": 1})
+    data = ok(result)
+    assert data["dll_count"] == count and 0 < len(data["dlls"]) < count
+    assert [item["name"][:6] for item in data["dlls"]] == [f"d{index:05d}" for index in range(len(data["dlls"]))]
+    assert result["meta"]["truncated"] is True
+    assert any(f"only the first {len(data['dlls'])} of {count} importing DLL descriptors" in warning
+               and "response size limit" in warning for warning in result["warnings"])
+    assert data["functions"]["total"] == count  # every function stays reachable through paging
+    full = ok(pe_registry().dispatch("pe-triage.list_imports", {"path": path, "limit": 1}))
+    assert len(full["dlls"]) == count  # the default limit holds them all
+
+
+def test_scan_fits_the_sections_to_the_response_limit(pe_registry, write):
+    """A file declaring many sections cuts the unpaged sections list at a low response limit."""
+    count = 600
+    sections = [(f"s{index:07d}".encode(), 0x1000 * (index + 1), b"", 0x40000040) for index in range(count)]
+    path = write("many_sections.exe", build_pe(sections))
+    result = pe_registry(max_response_bytes=64 * 1024).dispatch("pe-triage.scan", {"path": path, "now": 0, "limit": 1})
+    data = ok(result)
+    assert 0 < len(data["sections"]) < count
+    assert [item["index"] for item in data["sections"]] == list(range(len(data["sections"])))
+    assert result["meta"]["truncated"] is True
+    assert any(f"only the first {len(data['sections'])} of {count} sections" in warning
+               and "response size limit" in warning for warning in result["warnings"])
+    full = ok(pe_registry().dispatch("pe-triage.scan", {"path": path, "now": 0, "limit": 1}))
+    assert len(full["sections"]) == count  # the default limit holds them all
 
 
 def test_list_imports_of_an_image_without_imports(pe_registry, tiny_pe):

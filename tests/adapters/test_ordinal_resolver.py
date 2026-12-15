@@ -14,6 +14,7 @@ import json
 import os
 import struct
 import sys
+import time
 import uuid
 
 import pytest
@@ -771,6 +772,37 @@ def test_list_exports_pdb_errors(registry_or, dll, tmp_path):
     assert result["error"]["code"] == "analysis_failed"
 
 
+def test_list_exports_pdb_parse_honours_the_deadline(registry_or, dll, tmp_path, monkeypatch):
+    dll_path, rvas = dll
+    pdb_path = write(tmp_path, "synth.pdb", build_pdb(rvas))
+    pdb = plugins.import_core(PLUGIN, adapter.PACKAGE, "pdb")
+    errors = plugins.import_core(PLUGIN, adapter.PACKAGE, "errors")
+
+    def endless(data, *, should_stop=None):
+        while not should_stop():  # the adapter passes ctx.should_stop as the core's stop callback
+            time.sleep(0.01)
+        raise errors.ParseError("cancelled")
+
+    monkeypatch.setattr(pdb, "read_pdb", endless)
+    result = registry_or.dispatch("ordinal-resolver.list_exports", {"path": dll_path, "pdb_path": pdb_path},
+                                  deadline=time.monotonic() + 0.3)
+    assert result["ok"] is False and result["error"]["code"] == "timeout", result["error"]
+
+
+def test_list_exports_checks_the_codeview_record_before_parsing_the_pdb(registry_or, dll, tmp_path, monkeypatch):
+    _dll_path, rvas = dll
+    pdb = plugins.import_core(PLUGIN, adapter.PACKAGE, "pdb")
+
+    def never(data, **kwargs):
+        raise AssertionError("a program database that cannot match must not be parsed")
+
+    monkeypatch.setattr(pdb, "read_pdb", never)
+    no_cv, _ = build_dll(codeview=False)
+    plain = write(tmp_path, "plain.dll", no_cv)
+    result = call(registry_or, "list_exports", path=plain, pdb_path=write(tmp_path, "synth.pdb", build_pdb(rvas)))
+    assert result["error"]["code"] == "invalid_input" and "no CodeView record" in result["error"]["message"]
+
+
 def test_list_exports_of_an_image_without_exports(registry_or, app):
     result = call(registry_or, "list_exports", path=app)
     assert result["ok"] is True and result["data"]["present"] is False and result["data"]["exports"]["total"] == 0
@@ -905,6 +937,40 @@ def test_parse_map_limits(registry_or, tmp_path, monkeypatch):
     assert result["error"]["code"] == "limit_exceeded"
     result = call(registry_or, "parse_map", path=write(tmp_path, "x.json", b"{}"), module="\x01")
     assert result["error"]["code"] == "invalid_input"
+
+
+def build_wide_import_library(count: int) -> bytes:
+    """An import library importing ordinal 1 from ``count`` different DLLs (d0.dll, d1.dll, ...), x64."""
+    return b"!<arch>\n" + b"".join(
+        _member(f"d{i}.dll/".encode(), _short_import(0x8664, f"F{i}", f"d{i}.dll", 1, 0)) for i in range(count))
+
+
+def test_import_library_with_more_tables_than_the_cap_is_listed_truncated(registry_or, tmp_path):
+    # The core caps map documents at MAX_TABLES tables, but not import libraries: one table per DLL.
+    count = adapter.MAX_TABLES + 76
+    lib = write(tmp_path, "wide.lib", build_wide_import_library(count))
+    for arguments in ({"limit": 1}, {"module": "d5"}):
+        result = call(registry_or, "parse_map", path=lib, **arguments)
+        assert result["ok"] is True, (arguments, result["error"])
+        data = result["data"]
+        assert len(data["modules"]) == adapter.MAX_TABLES and len(data["tables"]) == adapter.MAX_TABLES
+        assert data["entry_count"] == count and result["meta"]["truncated"] is True
+        assert any(f"covers {count} modules" in w for w in result["warnings"])
+        assert any(f"holds {count} tables" in w for w in result["warnings"])
+    one = call(registry_or, "parse_map", path=lib, module="d5")
+    assert one["data"]["entries"]["items"] == [
+        {"module": "d5", "arch": "x64", "ordinal": 1, "name": "F5", "candidates": None}]
+    looked_up = call(registry_or, "resolve_ordinals", path=lib, module="d5", arch="x64")
+    assert looked_up["ok"] is True, looked_up["error"]
+    assert len(looked_up["data"]["modules"]) == adapter.MAX_TABLES
+    assert looked_up["data"]["results"]["items"][0]["name"] == "F5"
+    assert looked_up["meta"]["truncated"] is True  # the module list was cut, not silently
+    assert any(f"covers {count} modules" in w for w in looked_up["warnings"])
+    symbols = call(registry_or, "resolve_symbols", analysis={"imports": []}, map_path=lib)
+    assert symbols["ok"] is True, symbols["error"]
+    assert len(symbols["data"]["sources"][0]["modules"]) == adapter.MAX_CANDIDATES
+    assert symbols["meta"]["truncated"] is True
+    assert any(f"covers {count} modules" in w and "source row" in w for w in symbols["warnings"])
 
 
 # ---------------------------------------------------------------------------------------------- resolve_ordinals

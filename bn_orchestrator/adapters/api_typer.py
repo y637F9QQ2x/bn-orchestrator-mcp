@@ -22,6 +22,7 @@ tables since 1.0.1: names come only from tables the caller supplies),
 
 from __future__ import annotations
 
+import inspect
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..errors import InputError, LimitExceededError
@@ -914,6 +915,41 @@ def _table_out(table: Any, budget: _TableBudget) -> Dict[str, Any]:
     }
 
 
+def _accepts_keyword(factory: Any, name: str) -> bool:
+    """True when ``factory`` takes the keyword argument ``name`` (older pinned cores lack some)."""
+    try:
+        parameters = inspect.signature(factory).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(parameter.name == name and parameter.kind in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY)
+               or parameter.kind == parameter.VAR_KEYWORD for parameter in parameters)
+
+
+def _check_hash_work(extra_specs: Mapping[str, Any], export_names: Mapping[str, Sequence[str]],
+                     total_names: int) -> None:
+    """Bound the hashing the engine does for the declared hash resolvers.
+
+    The engine hashes every export name once per distinct hashing spec (one index each), in a phase that
+    cannot be interrupted, so the same budgets as ``api-typer.resolve_hashes`` apply.
+    """
+    distinct = len({spec.hashing for spec in extra_specs.values() if getattr(spec, "hashing", None) is not None})
+    if not distinct:
+        return
+    if total_names * distinct > MAX_HASH_WORK:
+        raise LimitExceededError(
+            f"{total_names} export names x {distinct} distinct hash resolver algorithms is more than "
+            f"{MAX_HASH_WORK} hashes per call; declare fewer hash resolvers or send fewer export names",
+            details={"max_hashes": MAX_HASH_WORK},
+        )
+    chars = sum(len(name) for names in export_names.values() for name in names)
+    if chars * distinct > MAX_HASH_CHARS:
+        raise LimitExceededError(
+            f"{chars} characters of export names x {distinct} distinct hash resolver algorithms is more than "
+            f"{MAX_HASH_CHARS} characters hashed per call; declare fewer hash resolvers or send fewer export names",
+            details={"max_hashed_chars": MAX_HASH_CHARS},
+        )
+
+
 def _resolve_calls(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     models = _core(ctx, "models")
     reader = _core(ctx, "reader")
@@ -965,9 +1001,14 @@ def _resolve_calls(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         raise LimitExceededError(f"analysis.export_names holds more than {MAX_EXPORT_NAMES} names",
                                  details={"max_names": MAX_EXPORT_NAMES})
     extra_specs = _strict_definitions(ctx, args.get("resolvers", []))
+    if export_names:
+        _check_hash_work(extra_specs, export_names, total_names)
     ordinal_tables = _ordinal_tables(ctx, args.get("ordinal_tables", []))
     ctx.check()
 
+    engine_options: Dict[str, Any] = {}
+    if _accepts_keyword(resolver.ResolutionEngine, "cancelled"):  # cores newer than the pinned release poll it
+        engine_options["cancelled"] = ctx.should_stop
     try:
         engine = resolver.ResolutionEngine(
             image,
@@ -979,12 +1020,14 @@ def _resolve_calls(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
             platform=analysis.get("platform"),
             export_names=export_names or None,
             own_exports=own_exports,
+            **engine_options,
         )
         result = engine.resolve(calls, facts)
         ctx.check()
         tables = struct_builder.detect_pointer_table(result.resolved, pointer_size=pointer_size, min_entries=2,
                                                      max_gap=2, min_field_entries=1, calls=calls)
     except errors.ApiTyperError as exc:  # the supplied data exceeds a core limit or is inconsistent
+        ctx.check()  # a stop the core noticed through ``cancelled`` is a cancel or a timeout, not bad input
         raise InputError(f"the supplied analysis was rejected by the resolver: {exc}") from None
 
     if not calls:

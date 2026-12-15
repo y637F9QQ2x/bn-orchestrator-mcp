@@ -185,7 +185,7 @@ def test_manifest_lists_exactly_the_tools():
     fragment = next(item for item in load_fragments() if item["plugin_id"] == "heap-lens")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in heap_lens.TOOLS}
-    assert fragment["package"] == "heap_lens" and fragment["source"]["ref"] == "1.0.2"
+    assert fragment["package"] == "heap_lens" and fragment["source"]["ref"] == "1.0.3"
 
 
 def test_tools_are_listed_without_the_plugin(registry, tmp_path):
@@ -277,6 +277,20 @@ def test_scan_overlapping_segments_that_disagree(reg, snap):
                 {"address": hex(HEAP + 0x10), "file_offset": 0x100, "size": 0x100}]
     result = reg.dispatch("heap-lens.scan", {"path": snap["path"], "segments": segments, "heap_start": hex(HEAP)})
     assert result["error"]["code"] == "invalid_input" and "memory mapping is invalid" in result["error"]["message"]
+
+
+def test_segments_mapping_the_file_many_times_hit_the_limit(reg, snap, monkeypatch):
+    size = HEAP_SIZE + LIBC_SIZE
+    aliases = [{"address": hex((index + 1) << 40), "file_offset": 0, "size": size} for index in range(4)]
+    monkeypatch.setattr(heap_lens, "MAX_REMAPPED_BYTES", 2 * size)
+    within = reg.dispatch("heap-lens.decode_chunk", {"path": snap["path"], "segments": aliases[:3],
+                                                     "address": hex(1 << 40), "glibc_version": "2.35"})
+    assert within["ok"] is True, within["error"]
+    for tool, extra in (("heap-lens.scan", {"heap_start": hex(1 << 40)}),
+                        ("heap-lens.decode_chunk", {"address": hex(1 << 40), "glibc_version": "2.35"})):
+        result = reg.dispatch(tool, dict({"path": snap["path"], "segments": aliases}, **extra))
+        assert result["error"]["code"] == "limit_exceeded", result
+        assert result["error"]["details"]["mapped_bytes"] == 4 * size
 
 
 def test_scan_empty_file(reg, tmp_path):

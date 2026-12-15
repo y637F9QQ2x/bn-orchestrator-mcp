@@ -596,6 +596,49 @@ def test_long_class_names_are_capped_by_size(plugin_registry):
     assert any(f"only the first {len(classes['items'])} of 100 proven class names" in item for item in result["warnings"])
 
 
+#: A legal CodeWarrior name of the longest accepted length: it demangles to about 20,000 characters, repeated in
+#: full, parameters and signature.parameters (about 85 KB of JSON per result).
+HUGE = ("_f__F" + "3foo" * 4000)[: adapter.MAX_SYMBOL_LENGTH]
+
+
+def test_one_huge_name_is_clipped_not_failed(plugin_registry):
+    """The chosen interpretation (listed twice) is clipped to fit the smallest response limit, not refused."""
+    full = plugin_registry("legacy-demangler").dispatch(DEMANGLE, {"name": HUGE, "platform": "windows-x86"})
+    assert full["ok"] is True and full["meta"]["truncated"] is False
+    assert len(full["data"]["chosen"]["full"]) > 20000 and full["data"]["chosen"]["components"]
+    registry = plugin_registry("legacy-demangler", max_response_bytes=64 * 1024)
+    result = registry.dispatch(DEMANGLE, {"name": HUGE, "platform": "windows-x86"})
+    assert result["ok"] is True, result["error"]
+    data = result["data"]
+    assert data["mangled"] is True and data["input"] == HUGE and data["chosen"] == data["candidates"][0]
+    chosen = data["chosen"]
+    assert chosen["full"].endswith("...") and chosen["full"][:-3] == full["data"]["chosen"]["full"][: len(chosen["full"]) - 3]
+    assert chosen["components"] == [] and chosen["signature"]["parameters"] == []
+    assert chosen["scheme"] == "codewarrior" and chosen["kind"] == "function"
+    assert result["meta"]["truncated"] is True
+    assert any("shortened to stay within the server's response size limit" in item for item in result["warnings"])
+
+
+def test_one_huge_row_is_clipped_not_failed(plugin_registry):
+    """A first row wider than the page budget is clipped, so the aggregates and the other rows still arrive."""
+    registry = plugin_registry("legacy-demangler", max_response_bytes=64 * 1024)
+    analysis = {"symbols": [{"name": HUGE, "address": 1}, {"name": "f__Fi", "address": 2}], "platform": "windows-x86"}
+    result = registry.dispatch(SYMBOLS, {"analysis": analysis})
+    assert result["ok"] is True, result["error"]
+    data = result["data"]
+    assert data["mangled_symbols"] == 2 and data["by_scheme"]["codewarrior"] == 2
+    page = data["results"]
+    assert page["returned"] >= 1 and page["items"][0]["address"] == "0x1"
+    first = page["items"][0]
+    assert first["full"].endswith("...") and first["components"] == [] and first["signature"]["parameters"] == []
+    if page["returned"] == 2:
+        assert page["items"][1]["mangled"] == "f__Fi" and not page["items"][1]["full"].endswith("...")
+    else:
+        assert page["next_offset"] == 1
+    assert result["meta"]["truncated"] is True
+    assert any("the result at offset 0 (0x1) was shortened" in item for item in result["warnings"])
+
+
 # ---------------------------------------------------------------------------
 # cancellation (stand-in core)
 # ---------------------------------------------------------------------------

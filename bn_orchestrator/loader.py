@@ -148,7 +148,9 @@ def validate_path_syntax(path: object, *, windows: bool = _IS_WINDOWS) -> str:
                 raise InvalidPathError("alternate data streams (name:stream) are not accepted")
             if _WINDOWS_FORBIDDEN.search(part):
                 raise InvalidPathError("the path contains characters that are not allowed in Windows file names")
-            if _WINDOWS_DEVICE.match(part):
+            # Win32 name parsing ignores the extension and trailing spaces of the base name ("nul .txt" is NUL),
+            # as ntpath.isreserved does, so the device check looks at that stem.
+            if _WINDOWS_DEVICE.match(part.partition(".")[0].rstrip(" ")):
                 raise InvalidPathError(f"{part!r} is a reserved Windows device name")
     else:
         if not path.startswith("/"):
@@ -489,6 +491,29 @@ def _open(path: str) -> int:
         raise InvalidPathError(f"{path} cannot be opened: {exc.strerror or exc}") from None
 
 
+def _now_outside_error(path: str) -> AccessDeniedError:
+    return AccessDeniedError(
+        f"{path} changed while it was being opened and now leads outside the directories the server may read "
+        "(BN_ORCH_ALLOWED_ROOTS); it was not analysed"
+    )
+
+
+def _now_leads_outside(path: str, policy: LoadPolicy) -> bool:
+    """Whether ``path`` now resolves outside the roots (restricted policy only); checked before reporting an error.
+
+    A directory of the path swapped for a link or junction after the containment check makes ``lstat`` and
+    ``open`` reach a file outside the roots; their errors (missing, directory, device, link) would reveal that
+    file's existence and type.  When the path now leads outside the roots the request is denied instead.
+    """
+    if policy.mode != FILE_ACCESS_RESTRICTED:
+        return False
+    try:
+        real = os.path.realpath(path)
+    except (OSError, ValueError):
+        return False  # the original error stands
+    return not any(is_within(real, root) for root in policy.allowed_roots)
+
+
 def _confirm_opened(path: str, opened: os.stat_result, policy: LoadPolicy) -> None:
     """Close the window between the containment check and the open (restricted policy only).
 
@@ -506,10 +531,7 @@ def _confirm_opened(path: str, opened: os.stat_result, policy: LoadPolicy) -> No
     except (OSError, ValueError):
         raise InvalidPathError(f"{path} changed while it was being opened; it was not analysed") from None
     if not any(is_within(real, root) for root in policy.allowed_roots):
-        raise AccessDeniedError(
-            f"{path} changed while it was being opened and now leads outside the directories the server may read "
-            "(BN_ORCH_ALLOWED_ROOTS); it was not analysed"
-        )
+        raise _now_outside_error(path)
     if opened.st_ino and current.st_ino and (current.st_ino, current.st_dev) != (opened.st_ino, opened.st_dev):
         raise InvalidPathError(f"{path} changed while it was being opened; it was not analysed")
 
@@ -536,20 +558,29 @@ def load_binary(path: object, policy: LoadPolicy) -> LoadedBinary:
     """Read the file at ``path`` under ``policy`` (see the module documentation for the checks)."""
     text = validate_path_syntax(path)
     real = _check_policy(text, policy)
-    before = _lstat(text)
-    if _is_link(before):
-        raise InvalidPathError(f"{text} is a symbolic link or junction; links are not followed")
-    if stat.S_ISDIR(before.st_mode):
-        raise InvalidPathError(f"{text} is a directory, not a file")
-    if not stat.S_ISREG(before.st_mode):
-        raise InvalidPathError(f"{text} is not a regular file (device, FIFO or socket)")
-    fd = _open(text)
+    try:
+        before = _lstat(text)
+        if _is_link(before):
+            raise InvalidPathError(f"{text} is a symbolic link or junction; links are not followed")
+        if stat.S_ISDIR(before.st_mode):
+            raise InvalidPathError(f"{text} is a directory, not a file")
+        if not stat.S_ISREG(before.st_mode):
+            raise InvalidPathError(f"{text} is not a regular file (device, FIFO or socket)")
+        fd = _open(text)
+    except (InputError, AccessDeniedError):
+        if _now_leads_outside(text, policy):
+            raise _now_outside_error(text) from None
+        raise
     try:
         after = os.fstat(fd)
-        if not stat.S_ISREG(after.st_mode):
-            raise InvalidPathError(f"{text} is not a regular file")
+        # Only the identity comparison precedes the containment re-check: it reveals nothing about the opened
+        # file beyond "not the one inspected".  Type, link count and size are reported only for a file that is
+        # confirmed to lie inside the roots.
         if before.st_ino and after.st_ino and (before.st_ino, before.st_dev) != (after.st_ino, after.st_dev):
             raise InvalidPathError(f"{text} was replaced while it was being opened; it was not analysed")
+        _confirm_opened(text, after, policy)
+        if not stat.S_ISREG(after.st_mode):
+            raise InvalidPathError(f"{text} is not a regular file")
         if policy.refuse_hard_links and after.st_nlink > 1:
             raise AccessDeniedError(
                 f"{text} has {after.st_nlink} hard links, and this server refuses files with more than one "
@@ -564,11 +595,15 @@ def load_binary(path: object, policy: LoadPolicy) -> LoadedBinary:
                 "(BN_ORCH_MAX_FILE_BYTES)",
                 details={"size": size, "max_bytes": policy.max_bytes},
             )
-        _confirm_opened(text, after, policy)
         handle = io.FileIO(fd, "rb", closefd=True)
     except BaseException:
         os.close(fd)
         raise
     with handle:
-        data = _read_exact(handle, size)
+        try:
+            data = _read_exact(handle, size)
+        except PermissionError:  # e.g. a byte-range lock held by another process (Windows)
+            raise AccessDeniedError(f"the operating system denied reading {text}") from None
+        except OSError as exc:  # e.g. EIO from a failing or removed drive
+            raise InputError(f"{text} could not be read: {exc.strerror or exc}") from None
     return LoadedBinary(text, real, data)

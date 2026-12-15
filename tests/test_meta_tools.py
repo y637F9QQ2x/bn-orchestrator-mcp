@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import threading
 import time
 
 import pytest
@@ -389,6 +390,28 @@ def test_list_capabilities_fits_the_response_limit():
     assert not any("file access" in item for item in result["warnings"])
     rest = registry.dispatch("orchestrator.list_capabilities", {"probe_plugins": False, "offset": tools["next_offset"]})
     assert rest["ok"] is True and rest["data"]["tools"]["offset"] == tools["next_offset"]
+
+
+def test_list_capabilities_cancellation_stops_probing(monkeypatch):
+    cancel_event = threading.Event()
+    probed = []
+
+    class SlowManager:
+        """Each probe imports a core (slow); the client cancels during the first one."""
+
+        def status(self, plugin_id, *, probe=True):
+            probed.append(plugin_id)
+            cancel_event.set()
+            return plugins.PluginStatus(plugin_id, plugins.KNOWN_PLUGINS[plugin_id], plugins.STATE_NOT_PROBED)
+
+        def statuses(self, *, probe=True):
+            return [self.status(plugin_id, probe=probe) for plugin_id in sorted(plugins.KNOWN_PLUGINS)]
+
+    monkeypatch.setattr(plugins, "default_manager", SlowManager)
+    registry = Registry(builtin_tools() + list(meta.TOOLS), Config(include_timing=False))
+    result = registry.dispatch("orchestrator.list_capabilities", {}, cancel_event=cancel_event)
+    assert result["ok"] is False and result["error"]["code"] == "cancelled"
+    assert probed == [sorted(plugins.KNOWN_PLUGINS)[0]]  # no further core is imported once the call is cancelled
 
 
 # ---------------------------------------------------------------------------
@@ -795,6 +818,25 @@ def test_small_helpers():
                      "confidence": 0.2, "sources": ["t1", "t2"]}
 
 
+def test_aggregate_keeps_findings_that_differ_only_in_punctuation():
+    agg = meta._Aggregate()
+    for ioc in ("ipv4: 1.2.3.45", "ipv4: 12.3.4.5", "domain: pay-pal.com", "domain: paypal.com"):
+        agg.add("ioc-harvester.scan", "ioc", ioc)
+    for region in ("file offset 0x1 (23 bytes)", "file offset 0x12 (3 bytes)"):
+        agg.add("byte-atlas.find_regions", "high_entropy_region", region)
+    agg.add("t1", "detection", "悪意")  # a name written only in non-ASCII letters is kept
+    agg.add("t2", "detection", "悪意!")
+    names = sorted(entry["name"] for entry in agg.findings.values())
+    assert names == sorted(["ipv4: 1.2.3.45", "ipv4: 12.3.4.5", "domain: pay-pal.com", "domain: paypal.com",
+                            "file offset 0x1 (23 bytes)", "file offset 0x12 (3 bytes)", "悪意"])
+    (detection,) = agg.of_kind("detection")
+    assert detection["sources"] == ["t1", "t2"]
+    agg.add("t3", "toolchain", "UPX")
+    agg.add("t4", "toolchain", "upx")  # case still merges across tools
+    (toolchain,) = agg.of_kind("toolchain")
+    assert toolchain["sources"] == ["t3", "t4"]
+
+
 def test_format_label_and_packer_wording(tmp_path):
     def loaded(name, data):
         path = tmp_path / name
@@ -967,6 +1009,39 @@ def test_pipeline_compacts_large_results(tiny_pe):
     assert all(record["status"] == "ok" for record in result["data"]["steps"])
     assert any("compacted" in record for record in result["data"]["steps"])
     assert result["meta"]["truncated"] is True
+
+
+def test_pipeline_compacts_as_it_goes(monkeypatch):
+    """The step records kept while the pipeline runs stay near the budget, not steps x the response limit."""
+    config = Config(include_timing=False, max_response_bytes=64 * 1024)
+    big = none_tool("hashforge.identify", impl=lambda args, ctx: {"blob": "z" * 50_000})
+    registry = Registry(builtin_tools() + list(meta.TOOLS) + [big], config)
+    kept = []
+    held_before_step = []
+    real_record, real_dispatch = meta._pipeline_record, meta._dispatch_step
+
+    def recording_record(*args, **kwargs):
+        record = real_record(*args, **kwargs)
+        kept.append(record)
+        return record
+
+    def measuring_dispatch(*args, **kwargs):
+        held_before_step.append(sum(meta._size(record) for record in kept))
+        return real_dispatch(*args, **kwargs)
+
+    monkeypatch.setattr(meta, "_pipeline_record", recording_record)
+    monkeypatch.setattr(meta, "_dispatch_step", measuring_dispatch)
+    result = registry.dispatch("orchestrator.run_pipeline", {"steps": [{"tool": "hashforge.identify"}] * 8})
+    assert result["ok"] is True, result["error"]
+    assert len(held_before_step) == 8
+    budget = 64 * 1024 - meta._RESPONSE_HEADROOM
+    assert max(held_before_step) <= budget, held_before_step
+    steps = result["data"]["steps"]
+    assert all(record["status"] == "ok" for record in steps)
+    compacted = sum(1 for record in steps if "compacted" in record)
+    assert compacted >= 7 and any(f"the results of {compacted} steps were compacted" in item
+                                  for item in result["warnings"])
+    assert len(to_json(result).encode("utf-8")) <= 64 * 1024 and result["meta"]["truncated"] is True
 
 
 def test_pipeline_binary_path_problems(pipeline_registry, tiny_pe):

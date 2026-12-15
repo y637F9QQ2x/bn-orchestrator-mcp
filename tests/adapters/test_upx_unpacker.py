@@ -647,6 +647,34 @@ def test_core_cancellation_becomes_a_timeout(plugin_registry, tmp_path, monkeypa
     assert result["error"]["code"] == "timeout"
 
 
+@pytest.mark.parametrize("tool", [IDENTIFY, UNPACK])
+def test_detection_honours_the_deadline(plugin_registry, tmp_path, monkeypatch, tool):
+    """Both tools pass the call's stop callback to core.detect.detect_upx, so a slow detection times out."""
+    registry = plugin_registry("upx-unpacker")
+    path = write(tmp_path, "sample.exe", PACKED64)
+    real = {name: plugins.import_core("upx-unpacker", "upx_unpacker", name)
+            for name in ("detect", "unpack", "report", "filters", "errors", "imports", "codecs")}
+    callbacks = []
+
+    def detect_upx(data, *, should_cancel=None):
+        callbacks.append(should_cancel)
+        if should_cancel is None:  # the core then has nothing to poll and runs to completion
+            return None
+        while not should_cancel():
+            time.sleep(0.01)
+        raise real["errors"].CancelledError("detection cancelled")
+
+    fake_detect = SimpleNamespace(detect_upx=detect_upx)
+
+    def import_core(plugin_id, pkg, module=""):
+        return fake_detect if module == "detect" else real[module]
+
+    monkeypatch.setattr(plugins, "import_core", import_core)
+    result = registry.dispatch(tool, {"path": path}, deadline=time.monotonic() + 0.3)
+    assert callbacks and callable(callbacks[0]), tool
+    assert result["ok"] is False and result["error"]["code"] == "timeout", (tool, result["error"])
+
+
 def test_unrequested_cancellation_is_a_defect(plugin_registry, tmp_path, monkeypatch):
     registry = plugin_registry("upx-unpacker")
 

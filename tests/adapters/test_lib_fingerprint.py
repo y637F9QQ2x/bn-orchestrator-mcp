@@ -618,6 +618,34 @@ def test_symbol_records_check_the_time_limit_periodically(monkeypatch):
     assert len(records) == 5 and Ctx.checks == 3
 
 
+def test_scan_symbols_lists_a_version_function_supplied_twice_once(lf):
+    # bn_functions and list_exports overlap: the same exported version function arrives twice
+    twice = [{"address": "0x1000", "name": "sqlite3_libversion"}, {"address": "0x1000", "name": "sqlite3_libversion"}]
+    result = lf.dispatch(SYMBOLS, {"analysis": {"symbols": twice}})
+    assert result["ok"] is True, result["error"]
+    assert result["data"]["version_functions"] == [
+        {"address": "0x1000", "symbol": "sqlite3_libversion", "kind": None, "returns": "text",
+         "value_supplied": False},
+    ]
+    assert any(warning.startswith("1 version function(s) were found") for warning in result["warnings"])
+    assert result["meta"]["truncated"] is False
+
+
+def test_scan_symbols_says_when_version_functions_are_capped(lf, monkeypatch):
+    monkeypatch.setattr(adapter, "MAX_VERSION_SYMBOLS", 2)
+    symbols = [{"address": 0x1000 + 16 * index, "name": "sqlite3_libversion"} for index in range(4)]
+    symbols.append(dict(symbols[-1]))  # a duplicate of a dropped one is not counted again
+    result = lf.dispatch(SYMBOLS, {"analysis": {"symbols": symbols}})
+    assert result["ok"] is True, result["error"]
+    assert [item["address"] for item in result["data"]["version_functions"]] == ["0x1000", "0x1010"]
+    assert result["meta"]["truncated"] is True
+    assert any("only the first 2 version functions" in warning and "2 more" in warning
+               for warning in result["warnings"])
+    monkeypatch.setattr(adapter, "MAX_VERSION_SYMBOLS", 256)
+    full = lf.dispatch(SYMBOLS, {"analysis": {"symbols": symbols}})
+    assert len(full["data"]["version_functions"]) == 4 and full["meta"]["truncated"] is False
+
+
 def test_scan_symbols_says_when_the_core_drops_go_modules_and_crates(lf, monkeypatch):
     scanner_module = plugins.import_core(adapter.PLUGIN_ID, adapter.PACKAGE, "scanner")
     monkeypatch.setattr(scanner_module, "MAX_GO_PACKAGES", 2)

@@ -266,6 +266,43 @@ def test_whole_range_entropy_is_counted_in_steps_with_the_core_value(registry_ba
         byte_atlas._shannon_entropy(entropy, noise(20_000), expired)
 
 
+def test_byte_classes_are_counted_in_steps_with_the_core_value(registry_ba, monkeypatch):
+    """The byte classes of a whole range are counted in steps too, checking the deadline between them."""
+    from bn_orchestrator.adapters.base import CallContext
+    from bn_orchestrator.config import Config
+    from bn_orchestrator.errors import DeadlineExceededError
+
+    entropy = plugins.import_core("byte-atlas", "byte_atlas", "entropy")
+    monkeypatch.setattr(byte_atlas, "_HISTOGRAM_STEP", 4096)
+    ctx = CallContext(ENTROPY, "raw_bytes", Config())
+    mixed = bytes(10_000) + text(9_999) + b"\xff" * 5_000 + noise(7_777)
+    for data in (noise(20_000), mixed, memoryview(mixed)[123:20_123], b"\x41" * 12_345, noise(4096), b""):
+        assert byte_atlas._class_histogram(entropy, data, ctx) == tuple(entropy.class_histogram(bytes(data)))
+    expired = CallContext(ENTROPY, "raw_bytes", Config(), deadline=time.monotonic() - 1)
+    with pytest.raises(DeadlineExceededError):
+        byte_atlas._class_histogram(entropy, noise(20_000), expired)
+
+
+def test_compute_entropy_never_classifies_a_whole_large_range_in_one_call(registry_ba, tmp_path, monkeypatch):
+    """compute_entropy classifies at most _HISTOGRAM_STEP bytes per core call, with the exact class counts."""
+    monkeypatch.setattr(byte_atlas, "_HISTOGRAM_STEP", 4096)
+    content = bytes(10_000) + text(9_999) + b"\xff" * 5_000 + noise(7_777)
+    path = write(tmp_path, "classes.bin", content)
+    real = plugins.import_core("byte-atlas", "byte_atlas", "entropy")
+    sizes = []
+
+    def class_histogram(data):
+        sizes.append(len(data))
+        return real.class_histogram(data)
+
+    with_stand_in(monkeypatch, "entropy", class_histogram=class_histogram)
+    result = registry_ba.dispatch(ENTROPY, {"path": path, "file_offset": 1})
+    assert result["ok"] is True, result["error"]
+    expected = real.class_histogram(content[1:])
+    assert [result["data"]["byte_classes"][key]["count"] for key in byte_atlas.CLASS_KEYS] == list(expected)
+    assert sizes and max(sizes) <= 4096 and sum(sizes) == len(content) - 1
+
+
 def test_compute_entropy_of_random_and_constant_data(registry_ba, tmp_path):
     random_data = registry_ba.dispatch(ENTROPY, {"path": write(tmp_path, "r.bin", noise(65536, 7))})["data"]
     assert random_data["entropy"]["bits_per_byte"] > 7.99 and random_data["entropy"]["relative_score"] > 7.99

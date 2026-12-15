@@ -467,6 +467,90 @@ def test_scan_bn_analysis_bounds_the_api_references(seeker, monkeypatch):
     assert result["error"]["code"] == "limit_exceeded" and "more than 3 API references" in result["error"]["message"]
 
 
+def test_scan_bn_analysis_bounds_the_xref_walk(seeker, monkeypatch):
+    registry = seeker()
+    monkeypatch.setattr(adapter, "MAX_XREF_NAME_VISITS", 6)
+    names = ["IsDebuggerPresent", "__imp_IsDebuggerPresent", "j_IsDebuggerPresent"]
+    # The same (from, to) pair repeated is walked once: 3 names, not 3 x 50.
+    repeated = {"functions": [{"address": 0x1000, "name": name} for name in names],
+                "xrefs": [{"from": 0x2000, "to": 0x1000}] * 50}
+    result = registry.dispatch(SCAN_BN, {"analysis": repeated})
+    assert result["ok"] is True, result["error"]
+    assert result["data"]["stats"]["api_refs"] == 6 and result["data"]["inputs"]["xrefs"] == 50
+    # Distinct pairs that only revisit known (call site, name) pairs still count against the bound.
+    spread = {"functions": [{"address": address, "name": name} for address in (0x1000, 0x1008, 0x1010)
+                            for name in names],
+              "xrefs": [{"from": 0x2000, "to": address} for address in (0x1000, 0x1008, 0x1010)]}
+    result = registry.dispatch(SCAN_BN, {"analysis": spread})
+    assert result["error"]["code"] == "limit_exceeded"
+    assert "more than 6 (call site, name) pairs" in result["error"]["message"]
+    assert "analysis.xrefs[2]" in result["error"]["message"]
+
+
+def test_scan_bn_analysis_checks_the_deadline_in_long_xref_lists(seeker, monkeypatch):
+    registry = seeker()
+    warm = registry.dispatch(SCAN_BN, {"analysis": {"imports": [{"address": 8, "name": "IsDebuggerPresent"}]}})
+    assert warm["ok"] is True, warm["error"]
+    count = 2000
+    analysis = {"imports": [{"address": 8, "name": "IsDebuggerPresent"}],
+                "xrefs": [{"from": 0x100 + index, "to": 8} for index in range(count)]}
+    deadline = time.monotonic() + 0.5
+    parsed = []
+    real_parse = adapter.parse_address
+
+    def parse_address(value, where):
+        if where.startswith("analysis.xrefs[") and where.endswith("].to"):
+            index = int(where[len("analysis.xrefs["):-len("].to")])
+            parsed.append(index)
+            if index == 10:  # the call runs out of time in the middle of the xrefs
+                time.sleep(max(0.0, deadline - time.monotonic()) + 0.05)
+        return real_parse(value, where)
+
+    monkeypatch.setattr(adapter, "parse_address", parse_address)
+    result = registry.dispatch(SCAN_BN, {"analysis": analysis}, deadline=deadline)
+    assert result["error"]["code"] == "timeout"
+    assert max(parsed, default=-1) < count - 1  # stopped inside the loop, not after walking every xref
+
+
+def test_scan_bn_analysis_joins_contiguous_code(seeker):
+    registry = seeker()
+    # One segment read in two chunks, supplied out of order: RDTSC (0F 31) straddles the chunk boundary.
+    split = {"code": [{"start": 0x1003, "data_hex": "31c3"}, {"start": 0x1000, "data_hex": "90900f"}]}
+    result = registry.dispatch(SCAN_BN, {"analysis": split})
+    assert result["ok"] is True, result["error"]
+    assert rule_offsets(result, "address") == [("0x1002", "ins_rdtsc")]
+    assert result["data"]["inputs"]["code_regions"] == 2 and result["data"]["inputs"]["code_bytes"] == 5
+    assert result["data"]["stats"]["regions"] == 1 and result["data"]["stats"]["bytes"] == 5
+    # Pieces with a gap between them are not joined.
+    gap = {"code": [{"start": 0x2000, "data_hex": "0f"}, {"start": 0x2002, "data_hex": "31"}]}
+    result = registry.dispatch(SCAN_BN, {"analysis": gap})
+    assert result["ok"] is True and result["data"]["detections"]["items"] == []
+    assert result["data"]["stats"]["regions"] == 2
+
+
+def test_scan_bn_analysis_reports_exactly_the_byte_caps_the_core_hit(seeker):
+    registry = seeker()
+    limits = {"max_per_rule": 100_000, "max_detections": 100_000}
+    # 2 x 5000 RDTSC matches in two regions: no region reaches a cap, so nothing is missing.
+    half = "0f31" * (adapter.MAX_BYTE_MATCHES_PER_RULE // 2)
+    two = {"code": [{"start": 0x1000, "data_hex": half}, {"start": 0x100000, "data_hex": half}]}
+    result = registry.dispatch(SCAN_BN, dict(limits, analysis=two))
+    assert result["ok"] is True, result["error"]
+    counts = {row["rule_id"]: row["count"] for row in result["data"]["by_rule"]}
+    assert counts["ins_rdtsc"] == adapter.MAX_BYTE_MATCHES_PER_RULE
+    assert not any("may have more matches" in text for text in result["warnings"])
+    # Aligned to a single instruction: few detections, but the core stopped examining raw matches.
+    core_matchers = plugins.import_core(adapter.PLUGIN_ID, adapter.PACKAGE, "matchers")
+    many = {"code": [{"start": 0x1000, "data_hex": "0f31" * (core_matchers.RAW_MATCH_LIMIT + 1)}],
+            "instructions": [{"address": 0x1000, "text": "rdtsc"}]}
+    result = registry.dispatch(SCAN_BN, dict(limits, analysis=many, align_to_instructions=True))
+    assert result["ok"] is True, result["error"]
+    assert rule_offsets(result, "address") == [("0x1000", "ins_rdtsc")]
+    assert result["meta"]["truncated"] is True
+    assert any("may have more matches than counted: ins_rdtsc" in text and "were not examined" in text
+               for text in result["warnings"])
+
+
 def test_scan_reports_the_cores_own_caps(seeker, tmp_path):
     registry = seeker()
     core_matchers = plugins.import_core(adapter.PLUGIN_ID, adapter.PACKAGE, "matchers")

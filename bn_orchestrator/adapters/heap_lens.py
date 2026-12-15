@@ -57,6 +57,9 @@ MAX_SEGMENTS = 256
 MAX_MEMORY_REGIONS = 256
 MAX_REGION_BYTES = 1 << 20  # per relayed region (bn_dbg_mem reads at most 64 KiB per call)
 MAX_RELAYED_BYTES = 8 << 20  # all relayed regions of one call
+#: Bytes that 'segments' may map beyond the file size in all (file ranges mapped more than once); every
+#: segment is a copy kept by the core Memory, so overlapping ranges would otherwise multiply the file in memory.
+MAX_REMAPPED_BYTES = 8 << 20
 MAX_SYMBOLS = 64
 MAX_STRINGS = 4096
 MAX_STRING_CHARS = 4096
@@ -362,6 +365,13 @@ def _snapshot_memory(core: Any, args: Mapping[str, Any], ctx: CallContext) -> An
     data = binary.data
     try:
         if args.get("segments"):
+            mapped = sum(segment["size"] for segment in args["segments"])
+            if mapped > len(data) + MAX_REMAPPED_BYTES:
+                raise LimitExceededError(
+                    f"the segments map {mapped} bytes in all, more than the {len(data)} bytes of {binary.name} plus "
+                    f"{MAX_REMAPPED_BYTES} bytes mapped more than once",
+                    details={"mapped_bytes": mapped, "file_bytes": len(data), "max_remapped_bytes": MAX_REMAPPED_BYTES},
+                )
             regions = []
             for index, segment in enumerate(args["segments"]):
                 start, size = segment["file_offset"], segment["size"]

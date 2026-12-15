@@ -584,6 +584,36 @@ def test_requirement_listing_has_a_byte_budget(devkit):
     assert any(f"capped at {adapter.MAX_LISTED_BYTES} bytes" in warning for warning in result["warnings"])
 
 
+def _listing_bytes(data) -> int:
+    return len(json.dumps(data["requirements"], ensure_ascii=False).encode("utf-8"))
+
+
+def test_requirement_listing_budget_counts_utf8_bytes(devkit):
+    """4-byte characters in URLs and markers: the budget is in UTF-8 bytes, so the result is cut, not lost."""
+    emoji = "\U0001F600"
+    line = ("a" * 150) + " @ https://x/" + emoji * 502 + ' ; os_name == "' + emoji * 500 + '"'
+    text = "\n".join(line for _ in range(adapter.MAX_LISTED))
+    result = devkit.dispatch(REQUIREMENTS_TOOL, {"requirements_text": text})
+    data = ok(result)
+    assert data["requirement_count"] == adapter.MAX_LISTED and 0 < len(data["requirements"]) < adapter.MAX_LISTED
+    assert _listing_bytes(data) <= adapter.MAX_LISTED_BYTES + 4 * adapter.MAX_LISTED
+    assert result["meta"]["truncated"] is True
+
+
+def test_requirement_listing_budget_follows_the_response_limit(plugin_registry):
+    """A lower configured response limit lowers the listing budget: plain ASCII input is cut, not lost."""
+    limit = 512 * 1024
+    devkit = plugin_registry(max_response_bytes=limit)
+    line = ("a" * 150) + " @ https://x/" + "u" * 502 + ' ; os_name == "' + "m" * 500 + '"'
+    text = "\n".join(line for _ in range(adapter.MAX_LISTED))
+    result = devkit.dispatch(REQUIREMENTS_TOOL, {"requirements_text": text})
+    data = ok(result)
+    assert data["requirement_count"] == adapter.MAX_LISTED and 0 < len(data["requirements"]) < adapter.MAX_LISTED
+    cap = int(limit * adapter.LISTED_SHARE)
+    assert _listing_bytes(data) <= cap + 4 * adapter.MAX_LISTED
+    assert any(f"capped at {cap} bytes" in warning for warning in result["warnings"])
+
+
 # ---------------------------------------------------------------------------
 # identify_license, verify_version, list_rules
 # ---------------------------------------------------------------------------

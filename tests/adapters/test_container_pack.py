@@ -22,6 +22,7 @@ from realbin import requires_real_binaries
 from bn_orchestrator import plugins
 from bn_orchestrator.adapters import container_pack
 from bn_orchestrator.adapters.base import TOOL_NAME_PATTERN, StrictValidator
+from bn_orchestrator.config import Config
 from bn_orchestrator.manifest import load_fragments
 
 PLUGIN = "container-pack"
@@ -563,6 +564,62 @@ def test_an_unrequested_core_cancellation_is_a_defect(plugin_registry, tmp_path,
     monkeypatch.setattr(target, "analyze", cancelled, raising=False)
     for tool in (IDENTIFY, LIST):
         assert built.dispatch(tool, {"path": path})["error"]["code"] == "internal_error", tool
+
+
+def test_identify_decodes_a_header_within_the_file_size_limit(plugin_registry, tmp_path, monkeypatch):
+    # a format whose header the core decodes (a compressed 7-Zip header) gets the server's file size limit
+    # as its decompression limit, not the core's own 256 MiB default
+    small_registry = plugin_registry(PLUGIN, max_file_bytes=2 * 1024 * 1024)
+    default_registry = plugin_registry(PLUGIN)
+    path = write(tmp_path, "x.cab", INNER_CAB)
+    registry, _limits, _errors, _model = stand_in(monkeypatch)
+    seen = []
+
+    def header(data, max_decomp=None, *, password=None):
+        seen.append(max_decomp)
+        return [("Format version", "0.4")]
+
+    real = registry.get("7z")
+    decoding = registry.Format(real.name, real.title, real.detect, real.extract, header, True, True)
+    monkeypatch.setattr(plugins.import_core(PLUGIN, "container_pack", "registry"), "detect",
+                        lambda data, enabled=None: [decoding], raising=False)
+    small = small_registry.dispatch(IDENTIFY, {"path": path})
+    assert small["ok"] is True, small["error"]
+    assert small["data"]["header"] == [{"property": "Format version", "value": "0.4"}]
+    default = default_registry.dispatch(IDENTIFY, {"path": path})
+    assert default["ok"] is True, default["error"]
+    assert seen == [2 * 1024 * 1024, min(256 * 1024 * 1024, Config().max_file_bytes)]
+
+
+def test_scan_and_nested_detection_stop_at_the_deadline(plugin_registry, tmp_path, monkeypatch):
+    # the core polls its cancellation check inside scan and nested; the adapter must install ctx.should_stop
+    # there, so a call past its deadline stops the work instead of running it to the end
+    built = plugin_registry(PLUGIN)
+    path = write(tmp_path, "app.asar", ASAR)
+    _registry, limits, _errors, _model = stand_in(monkeypatch)
+    stopped = []
+
+    def poll(*args, **kwargs):
+        end = time.monotonic() + 3.0
+        try:
+            while time.monotonic() < end:
+                limits.check_cancelled()
+                time.sleep(0.01)
+        except BaseException:
+            stopped.append(True)
+            raise
+        stopped.append(False)
+        return []
+
+    target = plugins.import_core(PLUGIN, "container_pack", "registry")
+    monkeypatch.setattr(target, "scan", poll, raising=False)
+    monkeypatch.setattr(target, "nested", poll, raising=False)
+    for tool in (SCAN, LIST):
+        stopped.clear()
+        started = time.monotonic()
+        result = built.dispatch(tool, {"path": path}, deadline=time.monotonic() + 0.2)
+        assert result["error"]["code"] == "timeout", (tool, result)
+        assert stopped == [True] and time.monotonic() - started < 2.5, tool
 
 
 # ---------------------------------------------------------------------------

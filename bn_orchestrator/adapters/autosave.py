@@ -26,6 +26,7 @@ there is no ``bn_analysis`` tool.
 
 from __future__ import annotations
 
+import json
 import posixpath
 import re
 import time
@@ -58,9 +59,12 @@ SETTINGS_PREFIX = "autosave."
 DEFAULT_DATABASE_NAME = "sample.exe.bndb"
 MAX_UNIX_SECONDS = 253_402_300_799  # 9999-12-31T23:59:59Z, the last time the core's timestamps can name
 #: Default and largest page of kept / deleted backups one compute_retention call returns: 500 items of
-#: each list stay far below the 2 MiB response limit even with 255-character non-ASCII names.
+#: each list stay far below the default 2 MiB response limit even with 255-character non-ASCII names.
 DEFAULT_RETENTION_LIMIT = 500
 MAX_RETENTION_LIMIT = MAX_BACKUPS
+#: Share of the server's response limit the kept and deleted pages may fill together; a page that would
+#: exceed it (a large ``limit``, long non-ASCII names or a low limit) is shortened and points at the rest.
+PAGE_BUDGET_SHARE = 0.75
 #: Most ignored names echoed back (they are only the caller's own input; ``ignored_count`` has the total).
 MAX_IGNORED_SHOWN = 100
 _TEXT_ENCODINGS = {1: "utf_8", 2: "utf_16le", 3: "utf_16be"}
@@ -308,6 +312,40 @@ def _page_info(total: int, offset: int, returned: int) -> Dict[str, Any]:
     return {"total": total, "offset": offset, "returned": returned, "next_offset": end if end < total else None}
 
 
+def _json_size(item: Any) -> int:
+    """Bytes of ``item`` in the envelope's JSON form (lone surrogates count as the 3 bytes they become)."""
+    return len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "surrogatepass"))
+
+
+def _budgeted_pages(
+    keep: List[Any], delete: List[Any], describe: Any, budget: int, ctx: CallContext
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], bool]:
+    """``keep`` and ``delete`` described, index by index, until their JSON would exceed ``budget`` bytes.
+
+    The items at one index of both lists are taken together or not at all, so while both lists still
+    have items the two pages return the same count and share one ``next_offset`` (the tool takes a single
+    ``offset``).  Each non-empty list returns at least one item.  The third value is True when the pages
+    were shortened.
+    """
+    keep_page: List[Dict[str, Any]] = []
+    delete_page: List[Dict[str, Any]] = []
+    used = 0
+    for index in range(max(len(keep), len(delete))):
+        if index % 512 == 0:
+            ctx.check()
+        kept = describe(keep[index]) if index < len(keep) else None
+        deleted = describe(delete[index]) if index < len(delete) else None
+        size = sum(_json_size(item) + 1 for item in (kept, deleted) if item is not None)
+        if index and used + size > budget:
+            return keep_page, delete_page, True
+        if kept is not None:
+            keep_page.append(kept)
+        if deleted is not None:
+            delete_page.append(deleted)
+        used += size
+    return keep_page, delete_page, False
+
+
 def _config_from(args: Dict[str, Any], config_module: Any, errors: Any, keys: Dict[str, str]) -> Any:
     """An AutosaveConfig from the arguments named in ``keys`` (argument -> attribute); unset ones keep defaults."""
     chosen = {attribute: args[argument] for argument, attribute in keys.items() if argument in args}
@@ -391,14 +429,28 @@ def _compute_retention(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
             f"{template.text!r}; the plugin never deletes such files"
         )
     deleted_bytes = sum(backup.size for backup in plan.delete)
+    total_bytes = plan.kept_bytes + deleted_bytes
+    if total_bytes > MAX_SIZE:  # each size is JSON-safe, their sum need not be
+        raise InputError(
+            f"the backups of {database_name} add up to {total_bytes} bytes, more than {MAX_SIZE} (the largest "
+            f"total this tool can report); pass real file sizes"
+        )
     offset, limit = args["offset"], args["limit"]
-    keep_page = plan.keep[offset : offset + limit]
-    delete_page = plan.delete[offset : offset + limit]
+    shown_ignored = ignored[:MAX_IGNORED_SHOWN]
+    budget = int(ctx.config.limits().max_response_bytes * PAGE_BUDGET_SHARE) - _json_size(shown_ignored)
+    keep_items, delete_items, shortened = _budgeted_pages(
+        plan.keep[offset : offset + limit], plan.delete[offset : offset + limit], describe, budget, ctx
+    )
     pages = {
-        "keep": _page_info(len(plan.keep), offset, len(keep_page)),
-        "delete": _page_info(len(plan.delete), offset, len(delete_page)),
+        "keep": _page_info(len(plan.keep), offset, len(keep_items)),
+        "delete": _page_info(len(plan.delete), offset, len(delete_items)),
     }
-    if any(info["returned"] < info["total"] for info in pages.values()):
+    if shortened:
+        ctx.mark_truncated(
+            "keep and delete were shortened to stay within the server's response size limit; see data.pages "
+            "and call again with offset=next_offset (or a lower limit) for the rest"
+        )
+    elif any(info["returned"] < info["total"] for info in pages.values()):
         ctx.mark_truncated(
             f"keep and delete hold at most {limit} backups of each list from index {offset} (kept newest first, "
             f"deleted oldest first); see data.pages and call again with offset=next_offset for the rest"
@@ -421,16 +473,16 @@ def _compute_retention(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         "history": config.history_description,
         "matched": {
             "count": len(millis_of),  # distinct backups (the core merges a name listed twice)
-            "total_bytes": plan.kept_bytes + deleted_bytes,
+            "total_bytes": total_bytes,
             "kept": len(plan.keep),
             "kept_bytes": plan.kept_bytes,
             "deleted": len(plan.delete),
             "deleted_bytes": deleted_bytes,
         },
-        "keep": [describe(backup) for backup in keep_page],
-        "delete": [describe(backup) for backup in delete_page],
+        "keep": keep_items,
+        "delete": delete_items,
         "pages": pages,
-        "ignored": ignored[:MAX_IGNORED_SHOWN],
+        "ignored": shown_ignored,
         "ignored_count": len(ignored),
     }
     return ToolResult(data)

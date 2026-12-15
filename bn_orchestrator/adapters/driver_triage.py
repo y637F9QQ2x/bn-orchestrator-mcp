@@ -181,6 +181,19 @@ class _PeImage:
         # Section lookup by RVA: bisect over the sections sorted by start (first match in table order on a tie).
         self._by_rva = sorted(range(len(self.sections)), key=lambda k: (self.sections[k].rva, k))
         self._starts = [self.sections[k].rva for k in self._by_rva]
+        # Executable RVA ranges merged into disjoint spans, so ``is_executable_va`` (called many times per scanned
+        # position by the table scan) is one bisect instead of a walk over up to MAX_SECTIONS sections.
+        spans: List[List[int]] = []
+        for begin, end in sorted((section.rva, section.rva + max(section.virtual_size, section.raw_size))
+                                 for section in self.sections if section.executable):
+            if end <= begin:
+                continue
+            if spans and begin <= spans[-1][1]:
+                spans[-1][1] = max(spans[-1][1], end)
+            else:
+                spans.append([begin, end])
+        self._code_starts = [begin for begin, _end in spans]
+        self._code_ends = [end for _begin, end in spans]
 
     def directory(self, index: int) -> Tuple[int, int]:
         return self.directories[index] if index < len(self.directories) else (0, 0)
@@ -303,7 +316,8 @@ class _PeImage:
 
     def is_executable_va(self, va: int) -> bool:
         rva = va - self.image_base
-        return any(section.executable and section.contains(rva) for section in self.sections)
+        position = bisect.bisect_right(self._code_starts, rva) - 1
+        return position >= 0 and rva < self._code_ends[position]
 
 
 def _load_pe(ctx: CallContext) -> Tuple[_PeImage, Any]:
@@ -360,7 +374,7 @@ def _find_kmdf(ctx: CallContext, image: _PeImage, wdf: Any, errors: Any) -> Tupl
             continue
         start = image.image_base + section.rva
         blobs.append((start, blob))
-        for offset in wdf.find_utf16_string(blob, wdf.KMDF_COMPONENT_NAME, max_hits=8):
+        for offset in wdf.find_utf16_string(blob, wdf.KMDF_COMPONENT_NAME, max_hits=8, check=ctx.check):
             components.append(start + offset)
     if len(components) > MAX_COMPONENTS:  # each candidate is matched against every section: keep the work bounded
         ctx.mark_truncated(f"{len(components)} L\"KmdfLibrary\" strings were found; only the first {MAX_COMPONENTS} "
@@ -370,9 +384,12 @@ def _find_kmdf(ctx: CallContext, image: _PeImage, wdf: Any, errors: Any) -> Tupl
             ctx.check()
             try:
                 hits = wdf.scan_wdf_bind_info(blob, base_va=start, pointer_size=image.pointer_size,
-                                              component_va=component, image_base=image.image_base, max_results=4)
+                                              component_va=component, image_base=image.image_base, max_results=4,
+                                              check=ctx.check)
             except errors.ParseError:
                 continue  # a component address the pointer width cannot hold: no structure can reference it
+            # A structure past the end of the 64-bit address space (huge image base) has no address to report.
+            hits = [item for item in hits if start + item.offset <= MAX_VA]
             if hits:
                 return (start + hits[0].offset, hits[0]), len(components)
     return None, len(components)
@@ -538,7 +555,8 @@ def _pointer_run(table: Any, blob: bytes, start: int, image: _PeImage, header: A
     function pointers whose low halves look IOCTL-shaped (``0x18000bc40`` -> ``0x8000bc40``, device type 0x8000)
     passes its checks.  A genuine ``{code, handler}`` entry holds the code zero-extended (or with a small flags
     word), never an address of the image itself; 32-bit images are judged by the code check alone, because
-    their codes and addresses share one range.
+    their codes and addresses share one range.  So are zero-extended 64-bit slots (an x64 image based below
+    4 GiB): such a slot is a genuine code or a low pointer alike, and only the code check tells them apart.
     """
     width = image.pointer_size
     low = image.image_base
@@ -548,9 +566,10 @@ def _pointer_run(table: Any, blob: bytes, start: int, image: _PeImage, header: A
         slot = _u(blob, at, width)
         if slot is None:
             return False
-        if width == 8 and not low <= slot < high:
-            return False
-        if width == 4 and not is_code(slot):
+        if width == 8 and slot >> 32:
+            if not low <= slot < high:
+                return False
+        elif not is_code(slot):
             return False
     return True
 
@@ -590,7 +609,8 @@ def _find_ioctl_tables(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         total += len(blob)
         start = image.image_base + section.rva
         try:
-            tables = tables_core.scan_ioctl_tables(blob, start, image.pointer_size, is_code, min_run=args["min_run"])
+            tables = tables_core.scan_ioctl_tables(blob, start, image.pointer_size, is_code, min_run=args["min_run"],
+                                                   check=ctx.check)
         except errors.ParseError as exc:  # pragma: no cover - arguments are validated; kept as a precise message
             raise AnalysisError(f"section {section.name} could not be scanned: {exc}") from None
         scanned.append(section.name)

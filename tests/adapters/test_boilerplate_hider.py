@@ -9,6 +9,7 @@ indentation, blank separator lines, wrapped lines, out-dented labels.
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -250,6 +251,66 @@ def test_brackets_inside_string_literals_are_ignored(core):
     text = '1000  if (f(u"(") != 0)\n1004      g()'
     statements, _total, _splits = adapter._text_statements(core["models"], text, "hlil_text", 10)
     assert [(statement.depth, statement.text) for statement in statements] == [(0, 'if (f(u"(") != 0)'), (1, "g()")]
+
+
+PLAIN_MODELS = SimpleNamespace(Statement=lambda *fields: fields, ParseError=ValueError)
+
+
+def test_wrapped_lines_are_joined_in_linear_time(monkeypatch):
+    """A statement wrapped over many lines is not rebuilt and rescanned per line (that was quadratic)."""
+    lines = 40_000
+    text = "x = f(\n" + "    a,\n" * lines
+    scanned = [0]
+
+    def counting(function):
+        def wrapper(value, *rest):
+            scanned[0] += len(value)
+            assert scanned[0] <= 10 * len(text), "the wrapped statement is rescanned per line"
+            return function(value, *rest)
+        return wrapper
+
+    for helper in ("_open_brackets", "_opens_block", "_is_label", "_bracket_state"):
+        if hasattr(adapter, helper):
+            monkeypatch.setattr(adapter, helper, counting(getattr(adapter, helper)))
+    started = time.monotonic()
+    statements, total, _splits = adapter._text_statements(PLAIN_MODELS, text, "hlil_text", 10)
+    assert total == len(statements) == 1
+    assert statements[0][1] == "x = f(" + " ".join(["a,"] * lines)
+    assert time.monotonic() - started < 30  # catches an algorithmic regression only
+
+
+def test_text_reshaping_polls_the_stop_check(monkeypatch):
+    monkeypatch.setattr(adapter, "_CHECK_LINES", 4)
+    polls = []
+
+    class Stop(Exception):
+        pass
+
+    def check():
+        polls.append(1)
+        if len(polls) == 2:
+            raise Stop()
+
+    with pytest.raises(Stop):
+        adapter._text_statements(PLAIN_MODELS, "f()\n" * 20, "hlil_text", 100, check=check)
+    assert len(polls) == 2
+
+
+def test_scan_stops_inside_a_long_hlil_text(hider, monkeypatch):
+    monkeypatch.setattr(adapter, "_CHECK_LINES", 4)
+    calls = []
+
+    def should_stop(self):
+        calls.append(1)
+        return len(calls) > 2  # time runs out while the second function's text is reshaped
+
+    monkeypatch.setattr(base.CallContext, "should_stop", should_stop)
+    result = hider.dispatch(SCAN, {"analysis": {"functions": SCAN_FUNCTIONS[:2]}})
+    assert result["ok"] is True, result["error"]
+    data = result["data"]
+    assert data["complete"] is False and data["totals"]["functions"] == 1
+    assert data["totals"]["functions_supplied"] == 2
+    assert any("stopped at the time limit after 1 of 2 functions" in item for item in result["warnings"])
 
 
 #: bn_decompile layout of an MSVC /GS function with an 'else if' chain, an assignment wrapped after '=', a
@@ -648,6 +709,73 @@ def test_scan_refuses_oversized_input(hider, monkeypatch):
     monkeypatch.setattr(adapter, "MAX_SCAN_STATEMENTS", 5)
     result = hider.dispatch(SCAN, {"analysis": {"functions": SCAN_FUNCTIONS[:1]}})
     assert result["error"]["code"] == "limit_exceeded" and "split the call" in result["error"]["message"]
+
+
+def test_scan_counts_the_statements_it_builds(hider, monkeypatch):
+    """Statements rebuilt from hlil_text and 'else if' splits count against MAX_SCAN_STATEMENTS too."""
+    monkeypatch.setattr(adapter, "MAX_SCAN_STATEMENTS", 18)
+    text_function = {"address": 1, "hlil_text": MSVC_HLIL_TEXT}  # 18 statements, none of them structured
+    result = hider.dispatch(SCAN, {"analysis": {"functions": [text_function]}})
+    assert result["ok"] is True, result["error"]
+    result = hider.dispatch(SCAN, {"analysis": {"functions": [text_function, {"address": 2, "hlil_text": "f()"}]}})
+    assert result["error"]["code"] == "limit_exceeded" and "split the call" in result["error"]["message"]
+    assert "analysis.functions[1] hold 19 statements" in result["error"]["message"]
+    monkeypatch.setattr(adapter, "MAX_SCAN_STATEMENTS", len(CANARY_IN_ELSE_IF))  # 8 supplied, 9 after the split
+    result = hider.dispatch(SCAN, {"analysis": {"functions": [{"address": 1, "statements": CANARY_IN_ELSE_IF}]}})
+    assert result["error"]["code"] == "limit_exceeded"
+    assert "analysis.functions[0] hold 9 statements" in result["error"]["message"]
+
+
+def _with_long_notes(monkeypatch):
+    """Every analysis carries 64 long hints (patched in the adapter: each registry loads its own core)."""
+    real = adapter._analyze
+
+    def with_notes(core, *args):
+        analysis = real(core, *args)
+        notes = tuple("note %d %s" % (number, "x" * 4000) for number in range(64))
+        return core.engine.Analysis(analysis.statement_count, analysis.hidden, analysis.matches,
+                                    analysis.patterns, analysis.skipped, analysis.unwrapped, analysis.reasons, notes)
+
+    monkeypatch.setattr(adapter, "_analyze", with_notes)
+
+
+LONG_NAME = "\U0001F600" * adapter.MAX_NAME_CHARS  # 16 KiB of UTF-8, 48 KiB of escaped JSON
+
+
+def test_scan_names_and_hints_fit_the_smallest_response_limit(plugin_registry, monkeypatch):
+    _with_long_notes(monkeypatch)
+    analysis = {"binary": LONG_NAME, "functions": [{"address": 1, "name": LONG_NAME, "statements": GCC_STATEMENTS}]}
+    registry = plugin_registry("boilerplate-hider", max_response_bytes=65536)
+    result = registry.dispatch(SCAN, {"analysis": analysis})
+    assert result["ok"] is True, result["error"]
+    data = result["data"]
+    summary = data["functions"]["items"][0]
+    assert data["binary"].endswith("...") and summary["name"].endswith("...")
+    assert LONG_NAME.startswith(data["binary"][:-3]) and LONG_NAME.startswith(summary["name"][:-3])
+    assert 1 <= len(summary["notes"]) < 64 and result["meta"]["truncated"] is True
+    assert any("binary name was shortened" in item for item in result["warnings"])
+    assert any("function names were shortened" in item for item in result["warnings"])
+    assert any("hints were left out" in item for item in result["warnings"])
+    default = plugin_registry("boilerplate-hider").dispatch(SCAN, {"analysis": analysis})["data"]
+    assert default["binary"] == default["functions"]["items"][0]["name"] == LONG_NAME  # untouched at 2 MiB
+    assert len(default["functions"]["items"][0]["notes"]) == 64
+
+
+def test_find_function_name_fits_the_smallest_response_limit(plugin_registry, monkeypatch):
+    """Items, listing and hints at their budgets plus the longest name still answer with data."""
+    _with_long_notes(monkeypatch)
+    junk = '"' + "\x01" * 1000 + '"'
+    statements = [{"text": "_guard_check_icall(rcx_%d + 0 * %s)" % (number, junk)} for number in range(200)]
+    analysis = {"statements": statements, "platform": "\U0001F600" * 256, "view_type": "\U0001F600" * 256,
+                "function": {"name": LONG_NAME}}
+    registry = plugin_registry("boilerplate-hider", max_response_bytes=65536)
+    result = find(registry, analysis, include_listing=True, limit=1000, patterns=["CFG"])
+    assert result["ok"] is True, result["error"]
+    name = result["data"]["function"]["name"]
+    assert name.endswith("...") and LONG_NAME.startswith(name[:-3])
+    assert any("function name was shortened" in item for item in result["warnings"])
+    default = find(plugin_registry("boilerplate-hider"), analysis, patterns=["CFG"])
+    assert default["data"]["function"]["name"] == LONG_NAME
 
 
 def test_scan_returns_partial_results_at_the_time_limit(hider, monkeypatch):

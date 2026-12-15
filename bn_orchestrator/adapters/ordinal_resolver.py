@@ -269,6 +269,9 @@ def _map_part(ctx: CallContext, core: types.SimpleNamespace, args: Dict[str, Any
         arches = sorted({t.arch for t in document.tables if t.module in wanted})
         ctx.warn(f"{source.name} has tables for {'/'.join(arches)} only; none applies to "
                  f"{arch or 'an unknown architecture'}")
+    if len(modules) > MAX_CANDIDATES:
+        ctx.mark_truncated(f"{source.name} covers {len(modules)} modules; only the first {MAX_CANDIDATES} are "
+                           "listed in its source row")
     row = {"kind": kind, "name": source.name, "modules": modules[:MAX_CANDIDATES], "arch": None,
            "relevant_entries": 0, "new_entries": 0, "skipped": None}
     return part, row
@@ -739,13 +742,15 @@ def _list_exports(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         pdb_file = ctx.load(args["pdb_path"])
         if not pdb_file.data.startswith(pdb.MSF7_MAGIC):
             raise UnsupportedBinaryError(f"pdb_path {pdb_file.name} is not an MSF 7.00 program database")
-        try:
-            info = pdb.read_pdb(pdb_file.data)
-        except core.errors.ParseError as exc:
-            raise AnalysisError(f"the program database {pdb_file.name} cannot be read: {exc}") from None
+        # Checked before the program database is parsed: without a CodeView record none can match.
         if codeview is None:
             raise InputError(f"{binary.name} has no CodeView record, so no program database can be matched to it; "
                              "omit pdb_path")
+        try:
+            info = pdb.read_pdb(pdb_file.data, should_stop=ctx.should_stop)
+        except core.errors.ParseError as exc:
+            ctx.check()  # a parse stopped by the deadline or a cancel is a timeout or a cancel, not a damaged file
+            raise AnalysisError(f"the program database {pdb_file.name} cannot be read: {exc}") from None
         if not pdb.pdb_matches(codeview, info):
             raise InputError(f"{pdb_file.name} does not belong to {binary.name} (GUID/age "
                              f"{info.guid.hex.upper()}{info.age:X}, expected {codeview.signature})")
@@ -874,12 +879,20 @@ def _parse_map(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     if not document.tables:
         ctx.warn(f"{binary.name} holds no ordinal tables (an import library without import-by-ordinal objects, or a "
                  ".def file without @ordinal exports)")
+    # Only map documents are held to MAX_TABLES by the core: an import library has one table per DLL and
+    # architecture, without a limit, so both lists are capped here (the entries stay complete and paged).
+    modules = document.modules()
+    if len(modules) > MAX_TABLES:
+        ctx.mark_truncated(f"{binary.name} covers {len(modules)} modules; only the first {MAX_TABLES} are listed")
+    if len(document.tables) > MAX_TABLES:
+        ctx.mark_truncated(f"{binary.name} holds {len(document.tables)} tables; only the first {MAX_TABLES} are "
+                           "listed")
     return {
         "kind": kind,
         "source": document.source or None,
-        "modules": document.modules(),
+        "modules": modules[:MAX_TABLES],
         "tables": [{"module": t.module, "arch": t.arch, "entries": len(t), "candidates": len(t.candidates),
-                    "source": t.source or None} for t in document.tables],
+                    "source": t.source or None} for t in document.tables[:MAX_TABLES]],
         "entry_count": document.entry_count(),
         "candidate_count": document.candidate_count(),
         "entries": _window_page(ctx, entries, total, offset, limit),
@@ -962,6 +975,8 @@ def _resolve_ordinals(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
         if missing:
             ctx.warn(f"{len(missing)} ordinal(s) of {module} are not in {binary.name} for "
                      f"{arch or 'architecture-neutral tables'}: {', '.join(map(str, missing[:20]))}")
+    if len(modules) > MAX_TABLES:
+        ctx.mark_truncated(f"{binary.name} covers {len(modules)} modules; only the first {MAX_TABLES} are listed")
     return {
         "kind": kind,
         "source": document.source or None,

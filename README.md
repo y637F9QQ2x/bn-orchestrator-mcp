@@ -40,7 +40,7 @@ At a glance:
          '-- runs the 40 plugin cores from the checkouts under BN_EXTENSIONS_PATH
 ```
 
-> **Status:** 1.1.1. The server, the requirement model, the secure file loader, the plugin importer, the
+> **Status:** 1.1.2. The server, the requirement model, the secure file loader, the plugin importer, the
 > registry, the result envelope, the built-in tools, the orchestration meta-tools and adapters for all 40
 > plugins of the suite are implemented and tested. New tools follow
 > [docs/adapter-contract.md](docs/adapter-contract.md).
@@ -64,22 +64,22 @@ directory named after its plugin id:
 
 ```sh
 mkdir -p ~/bn-extensions && cd ~/bn-extensions
-for spec in anti-analysis-seeker@1.0.3 api-typer@1.0.2 autosave@1.0.2 boilerplate-hider@1.0.2 \
-    byte-atlas@1.0.2 call-paths@1.0.1 com-guid-resolver@1.0.2 container-pack@1.0.2 \
-    coverage-explorer@1.0.3 dataflow-labels@1.0.2 deep-search@1.0.1 driver-triage@1.0.1 \
-    entry-finder@1.0.2 exception-flow@1.1.2 flirt-loader@1.0.2 go-recover@1.2.1 hashforge@1.0.3 \
-    heap-lens@1.0.2 il-rewrite-rules@1.0.2 ioc-harvester@1.0.2 legacy-demangler@1.0.2 \
-    lib-fingerprint@1.2.2 log-timeline@1.0.2 magic-strings@1.0.3 nt-types@1.1.2 ordinal-resolver@1.0.3 \
-    patch-ledger@1.0.2 pe-rebuilder@1.0.3 pe-triage@1.1.2 plugin-devkit@1.1.0 quick-actions@1.0.2 \
-    quick-rename@1.0.2 string-decoder@1.0.2 string-recognizers@1.0.2 struct-merge@1.0.2 \
-    symbol-exporter@1.0.1 syscall-resolver@1.0.2 upx-unpacker@1.0.2 work-list@1.0.2 xref-inspector@1.1.2; do
+for spec in anti-analysis-seeker@1.0.4 api-typer@1.0.3 autosave@1.0.3 boilerplate-hider@1.0.3 \
+    byte-atlas@1.0.3 call-paths@1.0.2 com-guid-resolver@1.0.3 container-pack@1.0.3 \
+    coverage-explorer@1.0.4 dataflow-labels@1.0.3 deep-search@1.0.2 driver-triage@1.0.2 \
+    entry-finder@1.0.3 exception-flow@1.1.3 flirt-loader@1.0.3 go-recover@1.2.2 hashforge@1.0.4 \
+    heap-lens@1.0.3 il-rewrite-rules@1.0.3 ioc-harvester@1.0.3 legacy-demangler@1.0.3 \
+    lib-fingerprint@1.2.3 log-timeline@1.0.3 magic-strings@1.0.4 nt-types@1.1.3 ordinal-resolver@1.0.4 \
+    patch-ledger@1.0.3 pe-rebuilder@1.0.4 pe-triage@1.1.4 plugin-devkit@1.1.1 quick-actions@1.0.3 \
+    quick-rename@1.0.3 string-decoder@1.0.3 string-recognizers@1.0.3 struct-merge@1.0.3 \
+    symbol-exporter@1.0.2 syscall-resolver@1.0.3 upx-unpacker@1.0.2 work-list@1.0.3 xref-inspector@1.1.3; do
   id=${spec%@*}; ref=${spec#*@}
   git clone --quiet --depth 1 --branch "$ref" "https://github.com/y637F9QQ2x/$id.git" "$id"
 done
 ```
 
 On Windows (PowerShell), the same loop is
-`foreach ($spec in "anti-analysis-seeker@1.0.3", "api-typer@1.0.2", ...) { $id, $ref = $spec.Split("@"); git clone --quiet --depth 1 --branch $ref "https://github.com/y637F9QQ2x/$id.git" $id }`.
+`foreach ($spec in "anti-analysis-seeker@1.0.4", "api-typer@1.0.3", ...) { $id, $ref = $spec.Split("@"); git clone --quiet --depth 1 --branch $ref "https://github.com/y637F9QQ2x/$id.git" $id }`.
 
 The directory that holds the checkouts (`~/bn-extensions` above) is what `BN_EXTENSIONS_PATH` names.
 Plugins installed through Binary Ninja's Extension Manager live in directories named

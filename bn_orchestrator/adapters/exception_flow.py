@@ -105,6 +105,7 @@ _PUSH_CALL_REACH = 10  # bytes one _PUSH_CALL match reads (push imm32; call rel3
 _CALL_REL32 = re.compile(rb"(?=\xe8(.{4}))", re.DOTALL)
 _CALL_REL32_REACH = 5  # bytes one _CALL_REL32 match reads (call rel32)
 _HOW = {"name": "name", "callee": "callee", "structure": "structure"}
+_COFF_LONG_NAME = re.compile(r"/[0-9]+")  # a section name kept in the COFF string table: '/<decimal offset>'
 
 
 # ---------------------------------------------------------------------------
@@ -176,7 +177,8 @@ class _Section:
 def _section_name(core: _Core, data: bytes, raw_name: bytes, strings: Optional[int]) -> str:
     """A section name; ``/<offset>`` names (MinGW's ``.eh_frame``, ``.debug_*``) are read from the COFF string table."""
     label = raw_name.rstrip(b"\x00").decode("latin-1")
-    if strings is not None and label.startswith("/") and label[1:].isdigit():
+    # ASCII digits only: Latin-1 superscripts such as '\xb2' pass str.isdigit() but int() refuses them.
+    if strings is not None and _COFF_LONG_NAME.fullmatch(label):
         try:
             text = core.reader.ByteReader(data, strings + int(label[1:])).cstring(MAX_NAME_CHARS)
         except core.ParseError:
@@ -244,6 +246,15 @@ class _PeImage:
             raise LimitExceededError(
                 f"{name} maps to {end:#x} bytes, above the {MAX_IMAGE_BYTES // (1024 * 1024)} MiB this tool maps",
                 details={"max_image_bytes": MAX_IMAGE_BYTES},
+            )
+        ceiling = ctx.config.max_file_bytes
+        if end > ceiling:
+            # The section table, not the file, sets the mapped size: a small file must not make one call hold more
+            # memory than the operator allows for a file read through the loader.
+            raise LimitExceededError(
+                f"{name} maps to {end:#x} bytes, more than the server's file size limit of {ceiling} bytes "
+                "(BN_ORCH_MAX_FILE_BYTES)",
+                details={"max_image_bytes": ceiling},
             )
         image = bytearray(end)
         header_bytes = min(size_of_headers or len(data), len(data))
@@ -636,8 +647,10 @@ def _pdata_arm64(core: _Core, image: _PeImage, table: Any, start: int, ctx: Call
     if len(entries) > MAX_ENTRIES:
         ctx.mark_truncated(f"only the first {MAX_ENTRIES} of {len(entries)} RUNTIME_FUNCTION entries were decoded")
     ranges = []
-    for entry in entries:
-        length = entry.packed_length if entry.xdata_rva is None else _xdata_length(core, data, entry.xdata_rva)
+    for index, entry in enumerate(entries):
+        if index % 2048 == 0:
+            ctx.check()
+        length =entry.packed_length if entry.xdata_rva is None else _xdata_length(core, data, entry.xdata_rva)
         if length:
             ranges.append((entry.begin, entry.begin + length, entry.begin))
     rows: List[Dict[str, Any]] = []
@@ -1148,6 +1161,8 @@ def _collect_pe_x86(core: _Core, image: _PeImage, ctx: CallContext, result: _Rec
     owners = _stub_owners(core, sites, codes)
     seen = set()
     unmatched: List[int] = []
+    if len(sites) > MAX_ENTRIES:
+        ctx.mark_truncated(f"only the first {MAX_ENTRIES} of {len(sites)} x86 handler registrations were decoded")
     for index, site in enumerate(sites[:MAX_ENTRIES]):
         if index % 512 == 0:
             ctx.check()
@@ -1284,14 +1299,18 @@ def _collect_eh_frame(core: _Core, image: Any, ctx: CallContext, result: _Recove
     result.note(f"DWARF pointer bases: textrel {text_part}, datarel {data_part}.")
     parsed = core.eh_frame.parse_eh_frame_section(
         data, start, address_size=context.address_size, big_endian=context.big_endian, text_base=context.text_base,
-        data_base=context.data_base,
+        data_base=context.data_base, should_stop=ctx.should_stop,
     )  # fmt: skip
+    if parsed.cancelled:
+        ctx.check()  # the scan stopped because the call was cancelled or ran out of time: raise that
     fdes = list(parsed.fdes)
     for problem in parsed.errors:
         result.error(f".eh_frame record at {start + problem.offset:#x}: {problem.message}")
     if hdr is not None:
         known = {start + fde.offset for fde in fdes}
-        for _, fde_addr in hdr.table:
+        for index, (_, fde_addr) in enumerate(hdr.table):
+            if index % 2048 == 0:
+                ctx.check()
             if fde_addr in known or not 0 <= fde_addr - start < len(data):
                 continue
             try:
@@ -1301,6 +1320,8 @@ def _collect_eh_frame(core: _Core, image: Any, ctx: CallContext, result: _Recove
             except core.ParseError as exc:
                 result.error(f"FDE {fde_addr:#x} (listed in .eh_frame_hdr): {_where(exc, start)}")
     result.bump("fdes", len(fdes))
+    if len(fdes) > MAX_ENTRIES:
+        ctx.mark_truncated(f"only the first {MAX_ENTRIES} of {len(fdes)} FDEs were decoded")
     namer = _type_namer(core, image)
     for index, fde in enumerate(fdes[:MAX_ENTRIES]):
         if index % 2048 == 0:
@@ -1341,6 +1362,8 @@ def _collect_arm_ehabi(core: _Core, image: Any, ctx: CallContext, result: _Recov
     context = _encoding_context(core, image, start)
     namer = _type_namer(core, image)
     compact = 0
+    if len(entries) > MAX_ENTRIES:
+        ctx.mark_truncated(f"only the first {MAX_ENTRIES} of {len(entries)} .ARM.exidx entries were decoded")
     for index, entry in enumerate(entries[:MAX_ENTRIES]):
         if index % 2048 == 0:
             ctx.check()
@@ -1611,10 +1634,23 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         "handler_routines": _capped(result.routines, MAX_HANDLER_ROUTINES, "handler routines", ctx),
         "x86_tables": _capped(result.x86_tables, MAX_X86_TABLES, "x86 tables", ctx),
         "problems": list(result.errors),
-        "regions": ctx.page([_region_json(core, region) for region in regions], args["offset"], args["limit"]),
+        "regions": _json_page(ctx, regions, args, lambda region: _region_json(core, region)),
     }
     _mark_dropped_problems(result, ctx)
     return ToolResult(data, warnings=list(result.notes))
+
+
+def _json_page(ctx: CallContext, items: Sequence[Any], args: Dict[str, Any],
+               render: Callable[[Any], Dict[str, Any]]) -> Dict[str, Any]:  # fmt: skip
+    """One page of ``items`` with only the requested page rendered to JSON (``total`` still counts them all)."""
+    out = ctx.page(list(items), args["offset"], args["limit"])
+    rendered = []
+    for index, item in enumerate(out["items"]):
+        if index % 1024 == 0:
+            ctx.check()
+        rendered.append(render(item))
+    out["items"] = rendered
+    return out
 
 
 def _mark_dropped_problems(result: _Recovery, ctx: CallContext) -> None:
@@ -1673,7 +1709,15 @@ def _row_json(image: _PeImage, scan: _PdataScan, row: Dict[str, Any]) -> Dict[st
         length = entry.packed_length if packed else (xdata.function_length if xdata is not None else None)
         out.update(packed=packed, unwind_info=None if packed else hex_address(base + entry.xdata_rva))
         if length is not None:
-            out.update(end=hex_address(base + entry.begin + length), size=length)
+            end = base + entry.begin + length
+            if end >= _ADDRESS_SPACE:
+                # The image-base check leaves room for 32-bit RVAs only; an ARM64 function length on top of the
+                # highest RVA can run past 2**64, which no address can express: this row's end stays unknown.
+                out["size"] = length
+                if out["error"] is None:
+                    out["error"] = f"the function length {length:#x} runs past the end of the address space"
+            else:
+                out.update(end=hex_address(end), size=length)
         if xdata is not None:
             out.update(version=xdata.version, code_slots=xdata.code_words)
             if xdata.has_exception_data:
@@ -1714,7 +1758,7 @@ def _list_runtime_functions(args: Dict[str, Any], ctx: CallContext) -> ToolResul
     except core.ParseError as exc:
         raise AnalysisError(f"the exception directory cannot be read: {_where(exc, image.base)}") from None
     directory = None
-    rows: List[Dict[str, Any]] = []
+    rows: List[Dict[str, Any]] = []  # the .pdata rows; only the requested page is rendered to JSON
     if scan is None:
         ctx.warn(f"this {image.arch} PE has no exception directory and no .pdata section")
     else:
@@ -1723,13 +1767,13 @@ def _list_runtime_functions(args: Dict[str, Any], ctx: CallContext) -> ToolResul
             "size": scan.size,
             "source": "data_directory" if scan.where == "the exception data directory" else "pdata_section",
         }
-        rows = [_row_json(image, scan, row) for row in scan.rows]
+        rows = scan.rows
     data = {
         "format": _format(image),
         "exception_directory": directory,
         "handler_routines": _capped(result.routines, MAX_HANDLER_ROUTINES, "handler routines", ctx),
         "problems": list(result.errors),
-        "runtime_functions": ctx.page(rows, args["offset"], args["limit"]),
+        "runtime_functions": _json_page(ctx, rows, args, lambda row: _row_json(image, scan, row)),
     }
     _mark_dropped_problems(result, ctx)
     return ToolResult(data, warnings=list(image.name_problems))

@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import re
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..errors import InputError, LimitExceededError
 from .base import (
@@ -75,6 +75,11 @@ ITEMS_SHARE = 0.45
 LISTING_SHARE = 0.25
 NOTES_SHARE = 0.1
 SUMMARIES_SHARE = 0.6
+#: Share for each echoed caller-supplied name (function, binary): a name is cut only when the response size
+#: limit is far below the default (a 4096-character name always fits 3% of the default 2 MiB).
+NAME_SHARE = 0.03
+#: Lines of rendered HLIL text reshaped between two polls of the call's stop check.
+_CHECK_LINES = 4096
 
 HEX = {"type": "string", "pattern": "^0x[0-9a-f]+$"}
 NULLABLE_HEX = {"type": ["string", "null"], "pattern": "^0x[0-9a-f]+$"}
@@ -480,11 +485,8 @@ def _strip_braces(text: str) -> str:
     return text
 
 
-def _open_brackets(text: str) -> int:
-    """Brackets opened and not closed in ``text`` (string literal contents ignored, no escape handling,
-    because Binary Ninja renders string literals unescaped: u"\\")."""
-    depth = 0
-    quoted = False
+def _bracket_state(text: str, depth: int = 0, quoted: bool = False) -> Tuple[int, bool]:
+    """``(open brackets, inside a string literal)`` after ``text``, continuing from ``depth`` and ``quoted``."""
     for char in text:
         if char == '"':
             quoted = not quoted
@@ -493,7 +495,13 @@ def _open_brackets(text: str) -> int:
                 depth += 1
             elif char in ")]":
                 depth -= 1
-    return depth
+    return depth, quoted
+
+
+def _open_brackets(text: str) -> int:
+    """Brackets opened and not closed in ``text`` (string literal contents ignored, no escape handling,
+    because Binary Ninja renders string literals unescaped: u"\\")."""
+    return _bracket_state(text)[0]
 
 
 def _is_label(text: str) -> bool:
@@ -505,8 +513,12 @@ def _opens_block(text: str) -> bool:
     return text in ("else", "do", "default:") or bool(_BLOCK_HEADER.match(text))
 
 
-def _text_statements(models: Any, text: str, where: str, max_statements: int) -> Tuple[List[Any], int, int]:
+def _text_statements(
+    models: Any, text: str, where: str, max_statements: int, check: Optional[Callable[[], None]] = None
+) -> Tuple[List[Any], int, int]:
     """Core statements from rendered HLIL text: ``(statements, total, else-if splits)``.
+
+    ``check`` (the call's stop check, when given) is polled every ``_CHECK_LINES`` lines.
 
     Purely a reshaping of the caller's text, never an analysis of its own:
 
@@ -533,20 +545,39 @@ def _text_statements(models: Any, text: str, where: str, max_statements: int) ->
                 "(continue at next_offset) and pass the concatenated text"
             )
     addresses, bodies = _split_address_column(lines)
-    rows: List[List[Any]] = []  # [indent, text, address]
-    for address, body in zip(addresses, bodies):
+    # [indent, pieces of the text, address, open brackets, inside a string, blocks]: a statement wrapped over
+    # many lines is joined once at the end and its bracket state kept running, so the work stays linear in
+    # the text (rebuilding and rescanning it per wrapped line was quadratic).  ``blocks`` is set once a
+    # statement has two pieces: whether it opens a block or is a label, as (not ending, ending) with ':'.
+    # From then on the statement holds a space or an opening bracket (never in a label or a bare marker),
+    # and _BLOCK_HEADER reads only its start, fixed by the first two pieces, and its last character.
+    rows: List[List[Any]] = []
+    for number, (address, body) in enumerate(zip(addresses, bodies)):
+        if check is not None and number and not number % _CHECK_LINES:
+            check()
         expanded = body.expandtabs(4)
         stripped = _strip_braces(expanded)
         if not stripped:
             continue
         indent = len(expanded) - len(expanded.lstrip(" "))
         if rows and indent > rows[-1][0]:
-            previous = rows[-1][1]
-            if _open_brackets(previous) > 0 or not (_opens_block(previous) or _is_label(previous)):
-                joiner = "" if previous.endswith(("(", "[")) else " "
-                rows[-1][1] = previous + joiner + stripped  # a wrapped continuation
+            row = rows[-1]
+            pieces = row[1]
+            if len(pieces) == 1:
+                blocks = _opens_block(pieces[0]) or _is_label(pieces[0])
+            else:
+                blocks = row[5][pieces[-1].endswith(":")]
+            if row[3] > 0 or not blocks:
+                joiner = "" if pieces[-1].endswith(("(", "[")) else " "
+                if len(pieces) == 1:
+                    head = pieces[0] + joiner + stripped
+                    row[5] = tuple(_opens_block(head + end) or _is_label(head + end) for end in ("x", ":"))
+                pieces.append(joiner)
+                pieces.append(stripped)  # a wrapped continuation
+                row[3], row[4] = _bracket_state(stripped, row[3], row[4])
                 continue
-        rows.append([indent, stripped, address])
+        rows.append([indent, [stripped], address, *_bracket_state(stripped), None])
+    rows = [[indent, "".join(pieces), address] for indent, pieces, address, *_state in rows]
     for position in range(len(rows) - 1):
         if _is_label(rows[position][1]) and rows[position + 1][0] > rows[position][0]:
             rows[position][0] = rows[position + 1][0]  # an out-dented label: the depth of its block
@@ -585,14 +616,16 @@ def _check_one_form(source: Dict[str, Any], where: str) -> None:
 
 
 def _function_statements(
-    models: Any, source: Dict[str, Any], where: str, max_statements: int
+    models: Any, source: Dict[str, Any], where: str, max_statements: int, check: Optional[Callable[[], None]] = None
 ) -> Tuple[List[Any], str, int, int]:
     """``(statements, input_form, total statement count, else-if splits)`` from ``statements`` or ``hlil_text``."""
     _check_one_form(source, where)
     if "statements" in source:
         statements, splits = _structured_statements(models, source["statements"], f"{where}.statements")
         return statements, "statements", len(statements), splits
-    statements, total, splits = _text_statements(models, source["hlil_text"], f"{where}.hlil_text", max_statements)
+    statements, total, splits = _text_statements(
+        models, source["hlil_text"], f"{where}.hlil_text", max_statements, check
+    )
     return statements, "hlil_text", total, splits
 
 
@@ -682,15 +715,22 @@ def _fit_page(ctx: CallContext, items: Sequence[Any], args: Dict[str, Any], shar
     return selected
 
 
-def _notes(ctx: CallContext, notes: Sequence[str], budget: Optional[int] = None) -> List[str]:
-    """The core's hints, each at most MAX_NOTE_CHARS, as many as fit ``budget`` bytes (when given)."""
+def _notes(
+    ctx: CallContext, notes: Sequence[str], budget: Optional[int] = None, message: Optional[str] = None
+) -> List[str]:
+    """The core's hints, each at most MAX_NOTE_CHARS, as many as fit ``budget`` bytes (when given).
+
+    ``message`` replaces the warning given when hints are left out (one shared text for many functions).
+    """
     out: List[str] = []
     used = 0
     for note in list(notes)[:MAX_NOTES]:
         text = _clip(note, MAX_NOTE_CHARS)[0]
         size = _json_size(text)
         if budget is not None and out and used + size > budget:
-            ctx.mark_truncated(f"only {len(out)} of {min(len(notes), MAX_NOTES)} hints fit the response size limit")
+            ctx.mark_truncated(
+                message or f"only {len(out)} of {min(len(notes), MAX_NOTES)} hints fit the response size limit"
+            )
             break
         out.append(text)
         used += size
@@ -709,6 +749,17 @@ def _fit_text(text: str, budget: int) -> Tuple[str, bool]:
         else:
             high = middle - 1
     return text[:low] + "...", True
+
+
+def _echo_name(ctx: CallContext, name: str, message: str) -> Optional[str]:
+    """A caller-supplied name echoed in the data (None when empty), shortened with '...' only when its JSON
+    would not fit the NAME_SHARE of the response size limit; ``message`` is the warning then."""
+    if not name:
+        return None
+    text, cut = _fit_text(name, _budget(ctx, NAME_SHARE))
+    if cut:
+        ctx.mark_truncated(message)
+    return text
 
 
 def _item(entry: Any) -> Dict[str, Any]:
@@ -751,7 +802,9 @@ def _find_boilerplate(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     max_statements = args["max_statements"]
     name, address = _function_identity(analysis.get("function", {}), "analysis.function")
     target = _target(core, analysis)
-    statements, form, total, splits = _function_statements(core.models, analysis, "analysis", max_statements)
+    statements, form, total, splits = _function_statements(
+        core.models, analysis, "analysis", max_statements, ctx.check
+    )
     engine = _engine(core, args.get("patterns"), max_statements)
     ctx.check()
     result = _analyze(core, engine, statements, name, target)
@@ -799,7 +852,10 @@ def _find_boilerplate(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
                 ctx.mark_truncated(f"the cleaned listing was cut to {len(listing)} characters to fit the response size limit")
     nothing = bool(statements) and not report.items and not result.skipped
     data = {
-        "function": {"name": name or None, "address": None if address is None else hex_address(address)},
+        "function": {
+            "name": _echo_name(ctx, name, "the function name was shortened to fit the response size limit"),
+            "address": None if address is None else hex_address(address),
+        },
         "target": target,
         "input_form": form,
         "patterns": list(result.patterns),
@@ -822,6 +878,10 @@ def _find_boilerplate(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
 # ---------------------------------------------------------------------------
 # boilerplate-hider.scan
 # ---------------------------------------------------------------------------
+
+class _ScanStopped(Exception):
+    """The call was cancelled or ran out of time while one function's HLIL text was reshaped."""
+
 
 def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     core = _core(ctx)
@@ -849,6 +909,12 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     reports = []
     summaries: List[Dict[str, Any]] = []
     stopped = False
+    built = 0  # statements built so far, with 'else if' splits and statements rebuilt from hlil_text
+
+    def stop_check() -> None:
+        if ctx.should_stop():
+            raise _ScanStopped()
+
     for position, item in enumerate(functions):
         if ctx.should_stop():
             if not reports:
@@ -857,13 +923,29 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
             break
         where = f"analysis.functions[{position}]"
         name, address = _function_identity(item, where)
-        statements, _form, total, _splits = _function_statements(core.models, item, where, max_statements)
+        try:
+            statements, _form, total, _splits = _function_statements(
+                core.models, item, where, max_statements, stop_check
+            )
+        except _ScanStopped:
+            if not reports:
+                ctx.check()
+            stopped = True
+            break
+        built += len(statements)
+        if built > MAX_SCAN_STATEMENTS:
+            raise LimitExceededError(
+                f"the functions up to {where} hold {built} statements, counting the statements rebuilt from "
+                f"hlil_text and the 'else if' lines split in two; one scan accepts at most {MAX_SCAN_STATEMENTS} "
+                "statements: split the call",
+                details={"max_statements": MAX_SCAN_STATEMENTS, "max_text_chars": MAX_SCAN_TEXT},
+            )
         result = _analyze(core, engine, statements, name, target)
         report = core.report.function_report(name, address, statements, result)
         reports.append(report)
         summaries.append(
             {
-                "name": name or None,
+                "name": _echo_name(ctx, name, "some function names were shortened to fit the response size limit"),
                 "address": hex_address(address),
                 "statements": total,
                 "hidden_count": report.hidden_count,
@@ -871,7 +953,10 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
                 "kept_count": len({entry.index for entry in report.kept_items}),
                 "folded_guards": report.folded,
                 "skipped": _skip_code(core, report.skipped),
-                "notes": _notes(ctx, report.notes),
+                "notes": _notes(
+                    ctx, report.notes, _budget(ctx, NOTES_SHARE),
+                    "some functions' hints were left out to fit the response size limit",
+                ),
             }
         )
     notes: Tuple[str, ...] = ()
@@ -889,7 +974,9 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     if not totals["hidden_statements"] and totals["functions_analysed"]:
         hint = "No boilerplate recognised in the supplied functions. " + core.report.NOTHING_FOUND_HINT
     data = {
-        "binary": analysis.get("binary") or None,
+        "binary": _echo_name(
+            ctx, analysis.get("binary", ""), "the binary name was shortened to fit the response size limit"
+        ),
         "target": target,
         "patterns": list(scan.patterns),
         "complete": not stopped,

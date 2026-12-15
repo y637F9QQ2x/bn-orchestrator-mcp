@@ -4,7 +4,7 @@
   "package": "legacy_demangler",
   "source": {
     "repo": "y637F9QQ2x/legacy-demangler",
-    "ref": "1.0.2"
+    "ref": "1.0.3"
   },
   "tools": [
     {

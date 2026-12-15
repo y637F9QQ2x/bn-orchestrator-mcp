@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.abc
+import importlib.machinery
 import json
 import os
 import sys
@@ -128,6 +130,59 @@ def test_binary_ninja_is_blocked_even_when_importable(tmp_path, monkeypatch):
         manager_for(tmp_path / "suite").import_core("pe-triage", "pe_triage")
     assert "binaryninja" not in sys.modules
     assert plugins._BLOCKER not in sys.meta_path
+
+
+def test_the_block_is_lifted_after_core_imports(tmp_path):
+    make_plugin(str(tmp_path), "hashforge")
+    manager_for(tmp_path).import_core("hashforge", "hashforge")
+    assert not plugins._GATE.active
+    assert plugins._GATE.find_spec("binaryninja") is None
+    with plugins._binary_ninja_blocked():
+        assert plugins._GATE.active
+        with pytest.raises(ModuleNotFoundError, match="must not import 'binaryninja.core'"):
+            plugins._GATE.find_spec("binaryninja.core")
+        assert plugins._GATE.find_spec("json") is None
+    assert not plugins._GATE.active
+
+
+def test_finishing_one_core_import_never_breaks_another_one(tmp_path):
+    """The block never removes a ``sys.meta_path`` entry while another import may be walking the list.
+
+    Python 3.10 to 3.12 walk the live list: a removal mid-walk shifted ``PathFinder`` past the walk, so a
+    concurrent core import failed with a bogus ImportError and its plugin stayed unavailable until restart.
+    """
+    make_plugin(str(tmp_path), "hashforge", core={"__init__.py": "from . import sub\nVALUE = sub.VALUE\n",
+                                                  "sub.py": "VALUE = 'sub'\n"})
+    manager = manager_for(tmp_path)
+    other = plugins._binary_ninja_blocked()  # another plugin's core import, already running
+    other.__enter__()
+    pending = [other]
+    removed, finished = [], []
+
+    class FinishTheOtherImport(importlib.abc.MetaPathFinder):
+        """Sits just before PathFinder; ends the other import in the middle of this import's walk."""
+
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname.endswith(".hashforge.core.sub") and pending:
+                before = list(sys.meta_path)
+                pending.pop().__exit__(None, None, None)
+                finished.append(fullname)
+                removed.extend(f for f in before if not any(f is g for g in sys.meta_path))
+            return None
+
+    spy = FinishTheOtherImport()
+    index = next(i for i, finder in enumerate(sys.meta_path) if finder is importlib.machinery.PathFinder)
+    sys.meta_path.insert(index, spy)
+    try:
+        core = manager.import_core("hashforge", "hashforge")
+    finally:
+        sys.meta_path[:] = [finder for finder in sys.meta_path if finder is not spy]
+        while pending:
+            pending.pop().__exit__(None, None, None)
+    assert len(finished) == 1  # the other import really finished in the middle of the walk
+    assert removed == []
+    assert core.VALUE == "sub"
+    assert manager.status("hashforge", probe=False).state == plugins.STATE_AVAILABLE
 
 
 def test_broken_submodule_keeps_the_core(tmp_path):
@@ -321,6 +376,44 @@ def test_static_version(tmp_path, content, expected):
 
 def test_static_version_of_a_missing_file(tmp_path):
     assert plugins.static_version(str(tmp_path / "missing.py")) is None
+
+
+@pytest.mark.parametrize(
+    "content, expected",
+    [
+        (b'__version__ = (\n    "3.1"\n)\n', "3.1"),
+        (b'"""\n__version__ = "0.0"\n"""\n__version__ = "1.1"\n', "1.1"),
+        (b'__version__ = "1.0"; X = 1\n', "1.0"),
+        (b'__version__ = VERSION\n__version__ = "2.2"\n', "2.2"),
+        (b'if True:\n    __version__ = "1"\n', None),
+        (b'__version__ = "1.0"\ndef broken(:\n', None),
+        (b'__version__ = "1.0" + ' + b"+".join([b'""'] * 300) + b"\n", None),
+    ],
+)
+def test_static_version_reads_only_the_version_statement(tmp_path, content, expected):
+    path = tmp_path / "__init__.py"
+    path.write_bytes(content)
+    assert plugins.static_version(str(path)) == expected
+
+
+def test_static_version_never_parses_the_whole_file(tmp_path, monkeypatch):
+    """Only the short ``__version__`` statement reaches ``ast.parse``.
+
+    On Python 3.10 parsing a long flat expression overflows the C stack and kills the whole server; no
+    exception is raised that could be caught.
+    """
+    path = tmp_path / "__init__.py"
+    path.write_bytes(b"x = " + b"+".join([b"1"] * 50000) + b'\n__version__ = "4.5.6"\n')
+    parsed = []
+    real_parse = plugins.ast.parse
+
+    def recording_parse(source, *args, **kwargs):
+        parsed.append(len(source))
+        return real_parse(source, *args, **kwargs)
+
+    monkeypatch.setattr(plugins.ast, "parse", recording_parse)
+    assert plugins.static_version(str(path)) == "4.5.6"
+    assert parsed and max(parsed) <= plugins._MAX_VERSION_STATEMENT_CHARS
 
 
 @pytest.mark.parametrize(

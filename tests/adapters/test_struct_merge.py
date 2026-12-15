@@ -152,7 +152,7 @@ def test_manifest_matches_the_tools():
     expected = [{"name": t.name, "requirement": t.requirement, "bn_sources": list(t.bn_sources)}
                 for t in struct_merge.TOOLS]
     assert document["tools"] == expected
-    assert document["source"] == {"repo": "y637F9QQ2x/struct-merge", "ref": "1.0.2"}
+    assert document["source"] == {"repo": "y637F9QQ2x/struct-merge", "ref": "1.0.3"}
 
 
 def test_inline_schema_depth_is_bounded():
@@ -755,6 +755,30 @@ def test_a_core_recursion_is_an_input_error(reg, monkeypatch):
 
     stand_in(monkeypatch, "compare", scan_duplicates=overflowing)
     assert "nested too deeply" in err(reg.dispatch(FIND, {"analysis": {"structures": [point()]}}))
+
+
+def test_huge_array_counts_are_compared_as_text(reg):
+    """A count literal past Python's integer string-conversion limit is not an internal error."""
+    huge = ["A[" + "1" * 5000 + "]", "A[0x" + "f" * 5000 + "]", "void (*)(A[" + "1" * 5000 + "] x)"]
+    for text in huge:
+        structures = [s("A", 8, [m("x", "int32_t", 0, 4)]), s("B", 8, [m("p", text, 0, 8)])]
+        ok(find(reg, structures, [{"name": "T", "type": text}]))
+    typeexpr = plugins.import_core("struct-merge", "struct_merge", "typeexpr")
+    errors = plugins.import_core("struct-merge", "struct_merge", "errors")
+    core = types.SimpleNamespace(typeexpr=typeexpr, errors=errors)
+    assert struct_merge._type_expr(core, huge[0], 8, {"A": 8}) is None
+    # leading zeros are not significant digits: the count is still read
+    assert struct_merge._type_expr(core, "A[" + "0" * 40 + "3]", 24, {"A": 8}).count == 3
+    assert struct_merge._type_expr(core, "A[0x" + "0" * 40 + "2]", 16, {"A": 8}).count == 2
+
+
+def test_merge_name_must_not_be_a_supplied_typedef(reg):
+    analysis = {"structures": [point("X"), point("Y")],
+                "typedefs": [{"name": "DWORD", "type": "uint32_t", "size": 4}, {"name": "Xt", "type": "struct X"}]}
+    for name in ("DWORD", "Xt"):
+        message = err(reg.dispatch(MERGE, {"analysis": analysis, "names": ["X", "Y"], "name": name}))
+        assert "is a supplied typedef" in message, name
+    assert ok(reg.dispatch(MERGE, {"analysis": analysis, "names": ["X", "Y"], "name": "Merged"}))["target"] == "Merged"
 
 
 def test_a_missing_size_reaches_the_next_member(reg):

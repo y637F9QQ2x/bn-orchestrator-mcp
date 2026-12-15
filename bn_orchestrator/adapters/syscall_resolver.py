@@ -61,6 +61,9 @@ PACKAGE = "syscall_resolver"
 #: syscall_resolver.bn_adapter.CHUNK_SIZE: the plugin reads view ranges in chunks of this size, consecutive
 #: chunks overlapping by core.stubs.CONTEXT_SPAN, and merges the findings (bn_adapter.dedupe_by_address).
 CHUNK_SIZE = 16 * 1024 * 1024
+#: syscall_resolver.plugin.MAX_FINDINGS: a scan stops collecting findings after the chunk that reaches this many
+#: (the core's MAX_STUBS caps one scan_syscalls call, i.e. one chunk, not the whole scan).
+MAX_FINDINGS = 250_000
 MAX_SECTIONS = 96  # syscall_resolver.core.pe_exports.MAX_SECTIONS: the core rejects PE files with more
 MAX_SSN = 0xFFFF  # syscall_resolver.core.ssn_table.MAX_SSN
 MAX_NAMES = 16  # candidate names listed per finding / SSN (the rest are counted)
@@ -449,6 +452,10 @@ def _scan(core: _Core, ctx: CallContext, regions: List[_Region], arch: str, db: 
                 results = []
             findings.extend((result, region) for result in results)
             position = read_end
+            if len(findings) >= MAX_FINDINGS:  # as the plugin's ScanTask: stop after the chunk that reaches the cap
+                ctx.mark_truncated(f"stopped after {len(findings)} findings at "
+                                   f"{hex_address(region.address + read_start)} ({region.name})")
+                return _dedupe(core, findings)
     return _dedupe(core, findings)
 
 
@@ -513,14 +520,17 @@ def _scan_result(core: _Core, ctx: CallContext, args: Dict[str, Any], regions: L
     if summary["ambiguous"]:
         ctx.warn(f"{summary['ambiguous']} SSNs have different names in different builds; pass build to choose "
                  "the target's build")
-    findings = [_finding(core, result, region) for result, region in kept]
+    # Only the returned page is formatted: an annotation and a byte preview per finding of the whole scan would
+    # cost memory and time for items that are dropped anyway.
+    findings = ctx.page(kept, args["offset"], args["limit"])
+    findings["items"] = [_finding(core, result, region) for result, region in findings["items"]]
     return {
         "arch": arch,
         "regions": [region.describe() for region in regions],
         "database": _database_summary(db, build, selected, sources),
         "min_confidence": args["min_confidence"],
         "summary": summary,
-        "findings": ctx.page(findings, args["offset"], args["limit"]),
+        "findings": findings,
     }
 
 

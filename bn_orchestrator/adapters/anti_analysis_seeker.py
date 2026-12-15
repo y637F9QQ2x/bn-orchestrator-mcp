@@ -32,7 +32,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from ..errors import InputError, LimitExceededError, UnsupportedBinaryError
+from ..errors import InputError, LimitExceededError, UnsupportedBinaryError, clip_text
 from .base import (
     BN_ANALYSIS,
     MAX_ADDRESS,
@@ -75,6 +75,8 @@ MAX_SYMBOLS = 50_000
 MAX_XREFS = 50_000
 MAX_INSTRUCTIONS = 100_000
 MAX_API_REFS = 250_000  # imports + functions + one call reference per xref and wanted name at its target
+# (call site, name) pairs the xrefs may make the adapter examine; only already-known pairs go beyond MAX_API_REFS.
+MAX_XREF_NAME_VISITS = 4 * MAX_API_REFS
 
 CATEGORIES = ("anti_debug", "anti_vm", "anti_sandbox")
 DETECTION_TYPES = ("api_call", "instruction", "constant", "string")
@@ -498,21 +500,28 @@ def _report_truncation(result: Any, ruleset: Any, args: Dict[str, Any], ctx: Cal
             f"{sum(result.truncated.values())} detections were dropped by the scan limits (max_per_rule="
             f"{args['max_per_rule']}, max_detections={args['max_detections']}); by_rule shows how many per rule"
         )
-    # The core's byte matcher stops after MAX_BYTE_MATCHES_PER_RULE matches of a rule in one region and does not
-    # count what it skipped, so neither 'dropped' nor by_rule can show it: a rule that reached the cap may have more.
-    found: Dict[str, int] = dict(result.truncated)
-    for detection in result.detections:
-        found[detection.rule.id] = found.get(detection.rule.id, 0) + 1
-    capped = sorted(
-        rule_id
-        for rule_id, count in found.items()
-        if count >= MAX_BYTE_MATCHES_PER_RULE and ruleset.get(rule_id).detection_type == "INSTRUCTION"
+    # The core's byte matcher stops after MAX_BYTE_MATCHES_PER_RULE matches of a rule in one region (and after
+    # RAW_MATCH_LIMIT raw matches of a pattern) and does not count what it skipped, so neither 'dropped' nor by_rule
+    # can show it.  scanner.scan names every such cap it hit in result.notes ("<rule id>: ..."), exactly.
+    notes = [str(note) for note in (getattr(result, "notes", None) or ())]
+    if not notes:
+        return
+    byte_rules = {rule.id for rule in ruleset.by_type("INSTRUCTION")}
+    capped = set()
+    for note in notes:
+        cut = note.find(": ")
+        while cut != -1:
+            if note[:cut] in byte_rules:
+                capped.add(note[:cut])
+                break
+            cut = note.find(": ", cut + 1)
+    shown = "; ".join(clip_text(note, 240) for note in notes[:3])
+    more = f" (and {len(notes) - 3} more)" if len(notes) > 3 else ""
+    ctx.mark_truncated(
+        f"byte-pattern matching stopped at the core's caps (at most {MAX_BYTE_MATCHES_PER_RULE} matches of a rule per "
+        f"code region), so these rules may have more matches than counted: "
+        f"{', '.join(sorted(capped)[:16]) or 'see the core notes'} (core notes: {shown}{more})"
     )
-    if capped:
-        ctx.mark_truncated(
-            f"byte-pattern matching stops after {MAX_BYTE_MATCHES_PER_RULE} matches of a rule per code region, so "
-            f"these rules may have more matches than counted: {', '.join(capped[:16])}"
-        )
 
 
 def _rule_set_info(info: Dict[str, Any], active: Any) -> Dict[str, Any]:
@@ -784,7 +793,7 @@ def _scan_bn_analysis(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     active = _active(ruleset, args)
     options = _options(args, ctx)
 
-    regions = []
+    pieces: List[Tuple[int, bytes]] = []
     total = 0
     for index, item in enumerate(code):
         data = parse_hex_bytes(item["data_hex"], f"analysis.code[{index}].data_hex")
@@ -803,8 +812,21 @@ def _scan_bn_analysis(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
                     "64-bit address space",
                     details={"path": f"$.analysis.code[{index}]"},
                 )
-            regions.append(models.CodeRegion(start, data))
+            pieces.append((start, data))
     ctx.check()
+    # Contiguous pieces (a segment read in several chunks) become one region, as bn_adapter.collect_code_regions
+    # merges ranges before reading them: a byte pattern that straddles a chunk boundary still matches, and patterns
+    # that look at their neighbours see the real adjacent bytes.  Overlapping pieces stay separate regions (their
+    # bytes may disagree); the core de-duplicates detections at the same address.
+    groups: List[Tuple[int, List[bytes]]] = []
+    group_end = -1
+    for start, data in sorted(pieces, key=lambda piece: piece[0]):
+        if groups and start == group_end:
+            groups[-1][1].append(data)
+        else:
+            groups.append((start, [data]))
+        group_end = start + len(data)
+    regions = [models.CodeRegion(start, parts[0] if len(parts) == 1 else b"".join(parts)) for start, parts in groups]
 
     strings = [
         models.StringRef(parse_address(item["address"], f"analysis.strings[{index}].address"), item["value"],
@@ -841,7 +863,13 @@ def _scan_bn_analysis(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
             if wanted(name):
                 listed[name] = None
                 add(address, name, kind)
+    # Each xref walks every wanted name at its target, so the work is xrefs x names: a (from, to) pair is walked
+    # once, the walk is bounded (MAX_XREF_NAME_VISITS) and the deadline is checked as it goes.
+    walked = set()
+    visits = 0
     for index, item in enumerate(xrefs):
+        if index % 256 == 255:
+            ctx.check()
         target = parse_address(item["to"], f"analysis.xrefs[{index}].to")
         symbols = by_address.get(target)
         if symbols is None:
@@ -851,6 +879,17 @@ def _scan_bn_analysis(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
                 details={"path": f"$.analysis.xrefs[{index}].to"},
             )
         source = parse_address(item["from"], f"analysis.xrefs[{index}].from")
+        if (source, target) in walked:
+            continue
+        walked.add((source, target))
+        visits += len(symbols)
+        if visits > MAX_XREF_NAME_VISITS:
+            raise LimitExceededError(
+                f"the supplied xrefs and symbol names make more than {MAX_XREF_NAME_VISITS} (call site, name) pairs "
+                f"to examine (at analysis.xrefs[{index}]); supply only the imports, functions and call sites of the "
+                "APIs the rules name",
+                details={"max_xref_name_visits": MAX_XREF_NAME_VISITS},
+            )
         for name in symbols:
             add(source, name, "call")
     if active.by_type("API_CALL"):
@@ -896,7 +935,7 @@ def _scan_bn_analysis(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         "rule_set": _rule_set_info(info, active),
         "stats": _stats(result),
         "inputs": {
-            "code_regions": len(regions),
+            "code_regions": len(pieces),
             "code_bytes": total,
             "strings": len(strings),
             "imports": len(imports),

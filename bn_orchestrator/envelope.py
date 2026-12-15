@@ -26,7 +26,9 @@ with :func:`finalize`, which
   ``meta.truncations`` and ``meta.truncated`` becomes true -- nothing is ever
   dropped silently;
 * replaces an envelope whose JSON text exceeds ``Limits.max_response_bytes``
-  by a ``limit_exceeded`` failure instead of returning a corrupt half.
+  by a ``limit_exceeded`` failure instead of returning a corrupt half (a
+  payload whose strings alone are already larger is refused while it is
+  being normalized, before its JSON text is built).
 
 :func:`to_json` renders an envelope deterministically (sorted keys, compact
 separators); ``meta.elapsed_ms`` is the only field whose value depends on the
@@ -99,6 +101,8 @@ MAX_PAGE_LIMIT = 10_000
 _OVERSIZE_WARNINGS = 5
 _OVERSIZE_WARNING_CHARS = 500
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# finalize() clips the error message further after normalizing it, so its size is counted once clipped.
+_ERROR_MESSAGE_PATH = "$.error.message"
 _SURROGATE = re.compile("[\ud800-\udfff]")
 
 
@@ -256,6 +260,14 @@ def _child_path(path: str, key: str) -> str:
     return f"{path}[{json.dumps(clip_text(key, 64))}]"
 
 
+class _Oversize(Exception):
+    """Raised by :class:`_Normalizer` once the payload's JSON text is certain to exceed the response limit."""
+
+    def __init__(self, at_least: int) -> None:
+        super().__init__(at_least)
+        self.at_least = at_least
+
+
 class _Normalizer:
     """Converts a payload to plain JSON values and applies :class:`Limits`."""
 
@@ -264,6 +276,16 @@ class _Normalizer:
         self.records: List[Dict[str, Any]] = []
         self.cuts = 0
         self.surrogates = 0
+        self.renamed_keys = 0
+        # A lower bound of the UTF-8 JSON size of everything normalized so far: every string and object
+        # key costs at least its length plus two quotes.  Once it passes the response limit the result
+        # can only be refused, so normalization stops before the JSON text is built (and copied).
+        self.min_bytes = 0
+
+    def _count(self, chars: int) -> None:
+        self.min_bytes += chars + 2
+        if self.min_bytes > self.limits.max_response_bytes:
+            raise _Oversize(self.min_bytes)
 
     def _record(self, path: str, kind: str, kept: int, total: int) -> None:
         self.cuts += 1
@@ -285,7 +307,9 @@ class _Normalizer:
         limit = self.limits.max_string_chars
         if len(text) > limit:
             self._record(path, "string", limit, len(text))
-            return text[:limit]
+            text = text[:limit]
+        if path != _ERROR_MESSAGE_PATH:
+            self._count(len(text))
         return text
 
     def _key(self, key: Any, path: str) -> str:
@@ -296,6 +320,30 @@ class _Normalizer:
         if _is_int(key):
             return str(int(key))
         raise InternalError(f"object key {key!r} at {path} is not a string")
+
+    def _mapping(self, value: Mapping[Any, Any], path: str, depth: int) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        # Keys whose text the orchestrator changed (lone surrogates replaced, or renamed below): two keys
+        # that were distinct in the payload may meet there, which is not a duplicate in the payload.
+        changed = set()
+        for key, item in value.items():
+            before = self.surrogates
+            text = self._key(key, path)
+            altered = self.surrogates != before
+            if text in out:
+                if not (altered or text in changed):
+                    raise InternalError(f"duplicate object key {text!r} at {path}")
+                number = 2
+                while f"{text} ({number})" in out:
+                    number += 1
+                text = f"{text} ({number})"
+                self.renamed_keys += 1
+                altered = True
+            if altered:
+                changed.add(text)
+            self._count(len(text))
+            out[text] = self.value(item, _child_path(path, text), depth + 1)
+        return out
 
     def value(self, value: Any, path: str, depth: int) -> Any:
         if depth > self.limits.max_depth:
@@ -317,13 +365,7 @@ class _Normalizer:
                 return float(value)
             raise InternalError(f"non-finite number at {path}")
         if isinstance(value, Mapping):
-            out: Dict[str, Any] = {}
-            for key, item in value.items():
-                text = self._key(key, path)
-                if text in out:
-                    raise InternalError(f"duplicate object key {text!r} at {path}")
-                out[text] = self.value(item, _child_path(path, text), depth + 1)
-            return out
+            return self._mapping(value, path, depth)
         if isinstance(value, (list, tuple)):
             total = len(value)
             limit = self.limits.max_list_items
@@ -338,8 +380,18 @@ class _Normalizer:
         )
 
 
-def _bounded_warnings(warnings: Iterable[str]) -> List[str]:
+def _bounded_warnings(warnings: Iterable[str], notices: Iterable[str] = ()) -> List[str]:
+    """``warnings`` deduplicated, clipped and capped, followed by the orchestrator's own ``notices``.
+
+    The notices always survive the cap: the omission line makes room for them.
+    """
     seen = set()
+    tail: List[str] = []
+    for item in notices:
+        text = clip_text(str(item), MAX_WARNING_CHARS)
+        if text not in seen:
+            seen.add(text)
+            tail.append(text)
     out: List[str] = []
     for item in warnings:
         text = clip_text(str(item), MAX_WARNING_CHARS)
@@ -347,10 +399,11 @@ def _bounded_warnings(warnings: Iterable[str]) -> List[str]:
             continue
         seen.add(text)
         out.append(text)
-    if len(out) > MAX_WARNINGS:
-        dropped = len(out) - (MAX_WARNINGS - 1)
-        out = out[: MAX_WARNINGS - 1] + [f"{dropped} more warning(s) were omitted"]
-    return out
+    if len(out) + len(tail) > MAX_WARNINGS:
+        room = MAX_WARNINGS - 1 - len(tail)
+        dropped = len(out) - room
+        out = out[:room] + [f"{dropped} more warning(s) were omitted"]
+    return out + tail
 
 
 def to_json(envelope: Mapping[str, Any], *, indent: Optional[int] = None) -> str:
@@ -359,9 +412,10 @@ def to_json(envelope: Mapping[str, Any], *, indent: Optional[int] = None) -> str
     return json.dumps(envelope, sort_keys=True, ensure_ascii=False, separators=separators, indent=indent, allow_nan=False)
 
 
-def _oversize_failure(result: Dict[str, Any], size: int, limits: Limits) -> Dict[str, Any]:
+def _oversize_failure(result: Mapping[str, Any], size: int, limits: Limits, *, exact: bool = True) -> Dict[str, Any]:
+    amount = f"{size}" if exact else f"at least {size}"
     error = LimitExceededError(
-        f"the result is {size} bytes of JSON, above the response limit of {limits.max_response_bytes} bytes; "
+        f"the result is {amount} bytes of JSON, above the response limit of {limits.max_response_bytes} bytes; "
         "request less data (use offset/limit paging or narrower filters)",
         details={"response_bytes": size, "max_response_bytes": limits.max_response_bytes},
     )
@@ -370,6 +424,12 @@ def _oversize_failure(result: Dict[str, Any], size: int, limits: Limits) -> Dict
         meta["elapsed_ms"] = result["meta"]["elapsed_ms"]
     warnings = [clip_text(item, _OVERSIZE_WARNING_CHARS) for item in result["warnings"][:_OVERSIZE_WARNINGS]]
     return failure(result["tool"], result["requirement"], error, warnings=warnings, meta=meta)
+
+
+def _surrogate_notice(normalizer: _Normalizer) -> List[str]:
+    if not normalizer.surrogates:
+        return []
+    return [f"{normalizer.surrogates} unpaired surrogate code point(s) were replaced by U+FFFD"]
 
 
 def finalize(envelope: Mapping[str, Any], limits: Limits = DEFAULT_LIMITS) -> Dict[str, Any]:
@@ -382,35 +442,57 @@ def finalize(envelope: Mapping[str, Any], limits: Limits = DEFAULT_LIMITS) -> Di
     """
     check_envelope(envelope)
     normalizer = _Normalizer(limits)
-    data = normalizer.value(envelope["data"], "$.data", 0)
-    meta = normalizer.value(envelope["meta"], "$.meta", 0)
-    error = envelope["error"]
-    if error is not None:
-        error = normalizer.value(error, "$.error", 0)
-        error["message"] = clip_text(error["message"])
-    warnings = list(envelope["warnings"])
+    # The tool name and the warnings are JSON text for the client as well: lone surrogates in them would
+    # make the UTF-8 encoding below fail, so they are replaced (and counted) like those in the payload.
+    tool = normalizer._text(envelope["tool"])
+    warnings = [normalizer._text(item) for item in envelope["warnings"]]
+    try:
+        data = normalizer.value(envelope["data"], "$.data", 0)
+        meta = normalizer.value(envelope["meta"], "$.meta", 0)
+        error = envelope["error"]
+        if error is not None:
+            error = normalizer.value(error, "$.error", 0)
+            error["message"] = clip_text(error["message"])
+            normalizer._count(len(error["message"]))
+    except _Oversize as exc:
+        notices = _surrogate_notice(normalizer)
+        partial = {
+            "tool": tool,
+            "requirement": envelope["requirement"],
+            "warnings": _bounded_warnings(warnings, notices),
+            "meta": envelope["meta"],
+        }
+        return _oversize_failure(partial, exc.at_least, limits, exact=False)
     records = meta.get("truncations")
     truncations = list(records) if isinstance(records, list) else []
     truncations.extend(normalizer.records)
     if truncations:
         meta["truncations"] = truncations[:MAX_TRUNCATION_RECORDS]
+    notices: List[str] = []
     if normalizer.cuts:
         meta["truncated"] = True
-        warnings.append(
+        notices.append(
             f"the output was cut to the server limits in {normalizer.cuts} place(s); see meta.truncations"
         )
-    if normalizer.surrogates:
-        warnings.append(f"{normalizer.surrogates} unpaired surrogate code point(s) were replaced by U+FFFD")
+    notices.extend(_surrogate_notice(normalizer))
+    if normalizer.renamed_keys:
+        notices.append(
+            f"{normalizer.renamed_keys} object key(s) that became equal after the replacement were given "
+            "a numeric suffix"
+        )
     result = {
         "ok": envelope["ok"],
-        "tool": envelope["tool"],
+        "tool": tool,
         "requirement": envelope["requirement"],
         "data": data,
-        "warnings": _bounded_warnings(warnings),
+        "warnings": _bounded_warnings(warnings, notices),
         "error": error,
         "meta": meta,
     }
-    size = len(to_json(result).encode("utf-8"))
+    try:
+        size = len(to_json(result).encode("utf-8"))
+    except UnicodeEncodeError as exc:  # pragma: no cover - every text above was cleaned
+        raise InternalError(f"the result of {clip_text(tool, 128)} could not be encoded as UTF-8") from exc
     if size > limits.max_response_bytes:
         return _oversize_failure(result, size, limits)
     return result

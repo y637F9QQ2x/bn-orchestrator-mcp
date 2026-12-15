@@ -203,7 +203,7 @@ def test_manifest_fragment_lists_exactly_the_tools():
     fragment = validate_fragment(json.loads(raw.decode("utf-8")), "go-recover.json")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS}
-    assert fragment["source"] == {"repo": "y637F9QQ2x/go-recover", "ref": "1.2.1"}
+    assert fragment["source"] == {"repo": "y637F9QQ2x/go-recover", "ref": "1.2.2"}
 
 
 def test_missing_plugin_still_lists_the_tools(tmp_path):
@@ -539,6 +539,19 @@ def test_raw_pclntab_dump_is_analysed_at_address_zero(go_registry, tmp_path):
     assert any("raw bytes mapped at address 0" in warning for warning in result["warnings"])
 
 
+def test_raw_buildinfo_dump_reports_address_zero(go_registry, tmp_path):
+    # the .go.buildinfo section on its own: the header sits at address 0, which is a real location, not "none"
+    path = write(tmp_path, "buildinfo.bin", GO_PE[GO_PE.index(b"\xff Go buildinf:"):])
+    registry = go_registry()
+    result = registry.dispatch(BUILDINFO, {"path": path})
+    data = ok(result)
+    assert data["found"] is True and data["address"] == "0x0" and data["format"] == "inline"
+    assert data["main_package"] == "example.com/hello/cmd/hello"
+    assert any("raw bytes mapped at address 0" in warning for warning in result["warnings"])
+    buildinfo = ok(registry.dispatch(IDENTIFY, {"path": path}))["buildinfo"]
+    assert buildinfo["address"] == "0x0" and buildinfo["main_package"] == "example.com/hello/cmd/hello"
+
+
 # ---------------------------------------------------------------------------
 # fat Mach-O slices
 # ---------------------------------------------------------------------------
@@ -675,22 +688,82 @@ def test_corrupt_64_bit_sizes_become_null(go_registry, go_pe, monkeypatch):
     assert any("modulo 2**64" in warning for warning in result["warnings"])
 
 
-def test_an_image_base_near_2_64_is_an_honest_failure(go_registry, tmp_path):
-    # PE32+ ImageBase (optional header + 24) set so that every mapped address overflows 64 bits: the core's
-    # pointer packing overflows (an exception it should not raise); that must surface as analysis_failed
+def test_an_image_base_near_2_64_is_decoded_and_shown_modulo_2_64(go_registry, tmp_path):
+    # PE32+ ImageBase (optional header + 24) set so that every mapped address overflows 64 bits.  The core
+    # (go-recover 1.2.2) no longer trips over it: nothing tries to pack such an address into a pointer, the
+    # pclntab and build info are decoded, and runtime.firstmoduledata is honestly not found (no 8-byte pointer
+    # can hold the table's address).  Every address is shown modulo 2**64, with the warning that says so.
     data = bytearray(GO_PE)
     e_lfanew = int.from_bytes(data[0x3C:0x40], "little")
     data[e_lfanew + 24 + 24:e_lfanew + 24 + 32] = (0xFFFFFFFFFFFFFF00).to_bytes(8, "little")
     path = write(tmp_path, "wrap.exe", bytes(data))
     registry = go_registry()
-    for name in RAW_TOOLS + (PLAN,):
-        arguments = {"path": path, "analysis": {"functions": []}} if name == PLAN else arguments_for(name, path)
-        result = registry.dispatch(name, arguments)
-        if name == BUILDINFO:  # the build info search maps nothing past 2**64 that it needs
-            assert ok(result)["file"]["container"]["image_base"] == "0xffffffffffffff00"
-            assert any("modulo 2**64" in warning for warning in result["warnings"])
-        else:
-            assert code(result) == "analysis_failed" and "core failed on it" in result["error"]["message"], name
+    container = {"format": "pe", "arch": "amd64", "ptrsize": 8, "big_endian": False,
+                 "image_base": "0xffffffffffffff00", "entry": "0xf00", "fat_slices": []}
+    pclntab = {"address": "0x3f00", "version": "1.20", "go_releases": "go1.20+", "ptrsize": 8,
+               "big_endian": False, "quantum": 1, "nfunc": 4, "magic_ok": True}
+    entries = ["0xf00", "0xf40", "0xfa0", "0xfe0"]
+    no_moduledata = "runtime.firstmoduledata not found"
+
+    def wrapped(result, *, moduledata_warning=True):
+        assert any("modulo 2**64" in warning for warning in result["warnings"])
+        assert any(no_moduledata in warning for warning in result["warnings"]) is moduledata_warning
+        data = ok(result)
+        assert data["file"] == {"name": "wrap.exe", "size": 7680, "format": "pe", "container": container}
+        return data
+
+    identity = wrapped(registry.dispatch(IDENTIFY, {"path": path}))
+    assert identity["is_go"] is True and identity["go_version"] == "go1.26.1"
+    assert identity["go_version_source"] == "build_info" and identity["pclntab"] == pclntab
+    assert identity["moduledata"] is None and identity["embedded_pclntabs"] == []
+    assert identity["text_start"] == "0xf00" and identity["text_start_source"] == "text_section"
+    assert identity["buildinfo"] == {"address": "0x7f00", "main_package": "example.com/hello/cmd/hello",
+                                     "main_module": "example.com/hello", "main_version": "v1.2.3",
+                                     "dependencies": 2, "settings": 7}
+
+    scan = wrapped(registry.dispatch(SCAN, {"path": path}))
+    assert scan["functions"] == {"decoded": True, "count": 4, "noreturn": 0}
+    assert scan["types"]["decoded"] is False and scan["types"]["count"] is None and scan["types"]["by_kind"] == {}
+    assert scan["itabs"] == {"decoded": False, "count": None}
+    assert scan["not_decoded"] == {"itabs": no_moduledata, "types": no_moduledata}
+
+    info = wrapped(registry.dispatch(BUILDINFO, {"path": path}), moduledata_warning=False)
+    assert info["found"] is True and info["address"] == "0x7f00" and info["format"] == "inline"
+    assert info["main_package"] == "example.com/hello/cmd/hello" and info["dependencies"]["total"] == 2
+
+    functions = wrapped(registry.dispatch(FUNCTIONS, {"path": path}))
+    assert functions["pclntab"] == pclntab and functions["text_start"] == "0xf00"
+    assert [(item["address"], item["name"]) for item in functions["functions"]["items"]] == list(zip(entries,
+                                                                                                    GO_NAMES))
+    assert functions["functions"]["items"][2] == {"address": "0xfa0", "end": "0xfe0", "size": 64,
+                                                  "name": "main.main", "package": "main", "file": "/tmp/hello.go",
+                                                  "line": 3, "noreturn": False}
+
+    for name, key in ((TYPES, "types"), (ITABS, "itabs")):
+        result = registry.dispatch(name, {"path": path})
+        listed = wrapped(result)
+        assert listed["recovered"] is False and listed["moduledata"] is None
+        assert listed["total_recovered"] == 0 and listed[key]["total"] == 0
+        assert any("not proof that the program has none" in warning for warning in result["warnings"])
+
+    # an address in the shown (wrapped) form finds the function the listing shows there; the core then refuses
+    # its line table, whose pcs run past 2**64, and says so (an honest failure naming the function)
+    lines = registry.dispatch(LINES, {"path": path, "address": "0xfc4"})
+    assert code(lines) == "analysis_failed"
+    assert lines["error"]["message"] == ("the line table of main.main in wrap.exe is unreadable: pc-value table "
+                                         "runs past the 64-bit address space (at 0x110)")
+    # the preferred-base address of the unmodified file is not inside any function of this one
+    outside = registry.dispatch(LINES, {"path": path, "address": "0x401000"})
+    assert code(outside) == "invalid_input" and "not inside any function" in outside["error"]["message"]
+
+    supplied = [{"address": "0xfa0", "name": "sub_fa0"}, {"address": "0x401000", "name": "sub_401000"}]
+    plan = wrapped(registry.dispatch(PLAN, {"path": path, "analysis": {"functions": supplied}}))
+    assert plan["pclntab"] == pclntab
+    assert plan["summary"] == {"create": 3, "rename": 1, "unchanged": 0, "keep": 0, "go_functions": 4,
+                               "supplied_functions": 2, "noreturn": 0, "supplied_not_in_pclntab": 1}
+    assert [(item["address"], item["action"]) for item in plan["plan"]["items"]] == [
+        ("0xf00", "create"), ("0xf40", "create"), ("0xfa0", "rename"), ("0xfe0", "create")]
+    assert plan["plan"]["items"][2]["current_name"] == "sub_fa0" and plan["plan"]["items"][2]["symbol"] == "main.main"
 
 
 @pytest.mark.parametrize("where", ["container", "analysis", "lines"])

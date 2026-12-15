@@ -28,6 +28,7 @@ never pile up several builds at once.  Each call builds the corpus of its own ar
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import threading
@@ -359,6 +360,16 @@ CONSTANTS_DATA = {
 
 def _core(ctx: CallContext, module: str) -> Any:
     return ctx.import_core(PLUGIN_ID, PACKAGE, module)
+
+
+def _accepts(func: Any, keyword: str) -> bool:
+    """True when ``func`` takes the keyword argument ``keyword`` (older cores lack the stop/check callbacks)."""
+    try:
+        parameters = inspect.signature(func).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(parameter.name == keyword or parameter.kind is inspect.Parameter.VAR_KEYWORD
+               for parameter in parameters)
 
 
 def _hash_text(value: int) -> str:
@@ -705,6 +716,9 @@ def _find_tables(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     # Plugin 1.0.1 stops one scan after this many table entries (a run longer than its MAX_TABLE_ENTRIES is
     # reported as consecutive tables); older cores have no such cap.
     entry_cap: Optional[int] = getattr(scanner, "DEFAULT_MAX_ENTRIES", None)
+    # The resolve wrapper alone cannot stop a scan: the core resolves only words that fit in 32 bits, so a uint64
+    # scan of bytes whose upper halves are nonzero never calls it.  Cores that poll a stop callback get one.
+    stop = {"should_stop": ctx.should_stop} if _accepts(scanner.scan_tables_with, "should_stop") else {}
     for word_size in word_sizes:
         ctx.check()
         remaining = max_tables - len(hits)
@@ -714,10 +728,11 @@ def _find_tables(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
             caps = {} if entry_cap is None else {"max_entries": entry_cap}
             found = scanner.scan_tables_with(binary.data, word_size, resolve, min_run=args["min_run"],
                                              big_endian=args["big_endian"], step=1 if args["unaligned"] else None,
-                                             max_hits=remaining + 1, **caps)
+                                             max_hits=remaining + 1, **caps, **stop)
         except _ScanStopped:
             ctx.check()
             raise
+        ctx.check()  # a scan stopped by should_stop returns the tables found so far: never report them as complete
         if len(found) > remaining:
             capped = True
             found = found[:remaining]
@@ -776,8 +791,9 @@ def _list_exports(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     pe_exports = _core(ctx, "pe_exports")
     corpus = _core(ctx, "corpus")
     errors = _core(ctx, "errors")
+    check = {"check": ctx.check} if _accepts(pe_exports.parse_pe_exports, "check") else {}
     try:
-        exports = pe_exports.parse_pe_exports(binary.data)
+        exports = pe_exports.parse_pe_exports(binary.data, **check)
     except errors.ParseError as exc:
         raise AnalysisError(f"{binary.name} is a PE image but its export directory cannot be read: {exc}") from None
     algorithms = _algorithms(ctx, args, default_all=False)
@@ -790,6 +806,7 @@ def _list_exports(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     for name in page["items"]:
         hashes: Optional[Dict[str, Optional[str]]] = None
         if algorithms:
+            ctx.check()  # a page of long names under every algorithm is seconds of hashing
             hashes = {}
             for algorithm in algorithms:
                 try:

@@ -614,6 +614,108 @@ def test_limits_override_keeps_room_for_timing():
     assert result["ok"] is False and result["error"]["code"] == "limit_exceeded"
 
 
+def test_limits_override_reaches_the_handler_before_the_response_check():
+    from bn_orchestrator.envelope import Limits
+
+    seen = []
+
+    def impl(args, ctx):
+        seen.append(ctx.config.limits())
+        return {"items": ["A" * 200_000 for _ in range(20)]}
+
+    registry = Registry([echo_tool("pe-triage.big", impl=impl)], Config(include_timing=False))
+    full = registry.dispatch("pe-triage.big", {})
+    assert full["ok"] is False and full["error"]["code"] == "limit_exceeded"  # too large at the configured bounds
+    step = Limits(max_list_items=250, max_string_chars=4096, max_depth=56, max_response_bytes=2 * 1024 * 1024)
+    result = registry.dispatch("pe-triage.big", {}, limits=step)
+    assert result["ok"] is True and result["meta"]["truncated"] is True
+    assert [len(item) for item in result["data"]["items"]] == [4096] * 20
+    assert seen[-1].max_string_chars == 4096 and seen[-1].max_list_items == 250
+    assert registry.config.max_string_chars == 262_144  # the registry's own configuration is unchanged
+
+
+def test_data_schema_tolerates_the_cuts_of_the_output_bounds():
+    schema = {
+        "type": "object",
+        "properties": {
+            "pair": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer"}},
+            "text": {"type": "string", "minLength": 300, "pattern": "^x+y$"},
+            "count": {"type": "integer"},
+        },
+    }
+    good = echo_tool("hashforge.cut", impl=lambda args, ctx: {"pair": [1, 2], "text": "x" * 999 + "y", "count": 1},
+                     data_schema=schema)
+    bad = echo_tool("hashforge.cutbad", impl=lambda args, ctx: {"pair": [1, 2], "count": "one"}, data_schema=schema)
+    registry = Registry([good, bad], Config(include_timing=False, max_list_items=1, max_string_chars=256))
+    result = registry.dispatch("hashforge.cut", {})
+    assert result["ok"] is True and result["meta"]["truncated"] is True
+    assert result["data"]["pair"] == [1] and len(result["data"]["text"]) == 256
+    assert result["meta"]["truncations"][0]["path"] == "$.data.pair"  # the list bound also cuts this record list
+    broken = registry.dispatch("hashforge.cutbad", {})  # a violation the cuts do not explain is still reported
+    assert broken["error"]["code"] == "internal_error" and "violates its data_schema at $.count" in broken["error"]["message"]
+
+
+def test_limits_override_keeps_the_allowed_roots_fixed_at_start_up(tmp_path, monkeypatch):
+    from bn_orchestrator import config as config_module
+    from bn_orchestrator.envelope import Limits
+
+    seen = []
+
+    def impl(args, ctx):
+        seen.append(ctx.config)
+        return {"ok": True}
+
+    registry = Registry([echo_tool("pe-triage.roots", impl=impl)],
+                        Config(allowed_roots=(str(tmp_path),), include_timing=False))
+    roots = registry.config.allowed_roots
+
+    def resolve_again(root):
+        raise AssertionError(f"allowed root {root!r} resolved again for a call")
+
+    monkeypatch.setattr(config_module, "normalize_root", resolve_again)
+    step = Limits(max_list_items=250, max_string_chars=4096, max_depth=56, max_response_bytes=2 * 1024 * 1024)
+    result = registry.dispatch("pe-triage.roots", {}, limits=step)
+    assert result["ok"] is True
+    assert seen[-1] is not registry.config and seen[-1].allowed_roots == roots
+    assert seen[-1].max_list_items == 250 and seen[-1].max_string_chars == 4096
+    assert registry.config.max_list_items == 10_000 and registry.config.allowed_roots == roots
+    registry.dispatch("pe-triage.roots", {})
+    assert seen[-1] is registry.config  # no override: the registry's own configuration
+
+
+def test_data_schema_cut_errors_do_not_use_up_the_error_cap():
+    schema = {
+        "type": "object",
+        "properties": {
+            "names": {"type": "array", "items": {"type": "string", "pattern": "^a+b$", "minLength": 300}},
+            "count": {"type": "integer"},
+        },
+    }
+    tool = echo_tool("hashforge.many", data_schema=schema,
+                     impl=lambda args, ctx: {"names": ["a" * 300 + "b"] * 30, "count": "one"})
+    registry = Registry([tool], Config(include_timing=False, max_string_chars=256))
+    result = registry.dispatch("hashforge.many", {})  # 60 errors from the 30 cuts come before the real one
+    assert result["ok"] is False and result["error"]["code"] == "internal_error"
+    assert "violates its data_schema at $.count" in result["error"]["message"]
+
+
+def test_data_schema_cut_lookup_matches_long_and_odd_keys():
+    long_key = "k" * 100
+    schema = {
+        "type": "object",
+        "properties": {
+            long_key: {"type": "array", "minItems": 2},
+            "odd key": {"type": "array", "minItems": 2},
+        },
+    }
+    tool = echo_tool("hashforge.keys", data_schema=schema,
+                     impl=lambda args, ctx: {long_key: [1, 2, 3], "odd key": [1, 2, 3]})
+    registry = Registry([tool], Config(include_timing=False, max_list_items=1))
+    result = registry.dispatch("hashforge.keys", {})
+    assert result["ok"] is True and result["meta"]["truncated"] is True
+    assert result["data"] == {long_key: [1], "odd key": [1]}
+
+
 def test_timeout_override_can_only_shorten_and_is_reported():
     def wait(args, ctx):
         seen.append(ctx.timeout_s)

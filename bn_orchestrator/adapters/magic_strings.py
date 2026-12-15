@@ -24,7 +24,7 @@ names.  None of that can be recovered from file bytes, so:
 from __future__ import annotations
 
 import bisect
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..errors import InputError, InternalError
 from .base import (
@@ -596,10 +596,12 @@ def _resolve_names(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
             ctx.check()
         text, complete = matched[target]
         if engine.classify_for_naming(text, options, complete=complete) is None:
+            # The slice length counts code units (characters); the table's remaining length counts bytes.
+            unit = table.unit(target)
             size = _slice_length(
-                sources[target], site_args, target, min(options.max_string_length, table.remaining(target))
+                sources[target], site_args, target, min(options.max_string_length, table.remaining(target) // unit)
             )
-            sliced = None if size is None else table.cut(target, size)
+            sliced = None if size is None else table.cut(target, size * unit)
             if sliced is None or sliced == text or engine.classify_for_naming(sliced, options) is None:
                 continue
             text, complete = sliced, True
@@ -608,7 +610,9 @@ def _resolve_names(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
             continue
         pending.append((target, text, complete, functions, (), False))
     if options.follow_data_refs:
-        for address in sorted(items):
+        for position, address in enumerate(sorted(items)):
+            if position % 256 == 0:
+                ctx.check()
             item = items[address]
             data_functions = item.get("data_ref_functions", [])
             if address in code_refs or not data_functions:
@@ -660,7 +664,7 @@ def _resolve_names(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
                         ),
                     )
                 )
-            texts = _argument_texts(sites, table, classifiers)
+            texts = _argument_texts(sites, table, classifiers, callsites.is_function_text)
             analysis_result = callsites.analyze_calls(sites, texts, matcher, infer=options.infer_log_functions)
     ctx.check()
 
@@ -816,12 +820,18 @@ def _evidence(item: Any) -> Dict[str, Any]:
     }
 
 
-def _argument_texts(sites: Sequence[Any], table: _StringTable, classifiers: Any) -> Dict[int, str]:
+def _argument_texts(
+    sites: Sequence[Any],
+    table: _StringTable,
+    classifiers: Any,
+    is_function_text: Optional[Callable[[str], bool]] = None,
+) -> Dict[int, str]:
     """Text of every call argument that points at or into a supplied string (``bn_adapter._argument_texts``).
 
     A pointer followed by a smaller length argument is a ``(pointer, length)`` slice (Rust and Go literals are
-    not NUL-terminated) and is cut to that length, except for format strings, which stay whole.  Wide strings
-    are never cut: a length in code units cannot be mapped onto the supplied text reliably.
+    not NUL-terminated) and is cut to that length in code units, except for format strings, which stay whole.
+    With ``is_function_text`` (``callsites.is_function_text``), a function name or signature whose cut is no
+    longer one stays whole too: it is a C string followed by ``__LINE__``, a flag or an error code.
     """
     texts: Dict[int, str] = {}
     slices: Dict[int, int] = {}
@@ -845,6 +855,8 @@ def _argument_texts(sites: Sequence[Any], table: _StringTable, classifiers: Any)
         # The length counts code units: size * unit bytes, decoded strictly (a cut character keeps the text whole).
         sliced = table.cut(value, size * table.unit(value))
         if sliced:
+            if is_function_text is not None and is_function_text(texts[value]) and not is_function_text(sliced):
+                continue  # a C string followed by __LINE__, a flag or an error code, not a Rust or Go slice
             texts[value] = sliced
     return texts
 

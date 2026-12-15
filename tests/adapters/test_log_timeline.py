@@ -160,7 +160,7 @@ def test_tool_specs_are_valid():
 
 def test_manifest_lists_exactly_the_tools():
     fragment = {item["plugin_id"]: item for item in load_fragments()}["log-timeline"]
-    assert fragment["package"] == "log_timeline" and fragment["source"]["ref"] == "1.0.2"
+    assert fragment["package"] == "log_timeline" and fragment["source"]["ref"] == "1.0.3"
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in log_timeline.TOOLS}
 
@@ -593,6 +593,107 @@ def test_pages_stay_within_the_response_limit(lt_registry, tmp_path):
     count = ok_data(cut)["entries"]["returned"]
     assert count > returned
     assert any(item.startswith(f"{count:,} entries on this page") for item in cut["warnings"])
+
+
+def small_response_registry(tmp_path) -> Registry:
+    """A registry at the lowest response limit the configuration allows (BN_ORCH_MAX_RESPONSE_BYTES=65536)."""
+    return Registry(log_timeline.TOOLS, Config(extension_paths=PLUGIN_ROOTS, allowed_roots=(str(tmp_path),),
+                                               include_timing=False, max_response_bytes=64 * 1024))
+
+
+def test_an_oversized_first_entry_is_cut_to_fit_instead_of_failing(lt_registry, tmp_path):
+    lt_registry()  # skips (or fails on CI) without a checkout
+    long_message = chr(0x3042) * 20_000  # 60,000 bytes of UTF-8, twice with render_text
+    entries = [dict(ENTRIES[0], message=long_message), dict(ENTRIES[1], message=long_message)]
+    path = write(tmp_path, "huge.jsonl", jsonl_text(entries))
+    registry = small_response_registry(tmp_path)
+    for tool in (PARSE, FIND):
+        result = registry.dispatch(tool, {"path": path, "max_message_chars": 65536, "render_text": True})
+        page = ok_data(result)["entries"]
+        assert page["returned"] == 1 and page["truncated"] is True and page["next_offset"] == 1
+        item = page["items"][0]
+        assert item["index"] == 0 and item["clipped"] is True
+        assert 0 < len(item["message"]) < len(long_message) and long_message.startswith(item["message"])
+        assert result["meta"]["truncated"] is True
+        assert any(warning.startswith("The entry at index 0 was cut to ") for warning in result["warnings"])
+        # max_message_chars did not cut it: no warning claims that it did
+        assert not any("longer than max_message_chars" in warning for warning in result["warnings"])
+    # cut by max_message_chars (10,000 characters, still too long with render_text) and then to fit
+    clipped = registry.dispatch(PARSE, {"path": path, "max_message_chars": 10_000, "render_text": True})
+    item = ok_data(clipped)["entries"]["items"][0]
+    assert item["clipped"] is True and len(item["message"]) < 10_000
+    assert any(warning.startswith("1 entry on this page had a message") for warning in clipped["warnings"])
+    assert any(warning.startswith("The entry at index 0 was cut to ") for warning in clipped["warnings"])
+
+
+def test_the_page_budget_leaves_room_for_the_rest_of_the_result(lt_registry, tmp_path):
+    lt_registry()
+    # 50 listed loggers of 256 three-byte characters take about 38 KB of the 64 KiB response limit
+    entries = [dict(ENTRIES[0], logger=chr(0x3042 + index) * 256, session=str(index), message="m" * 2000,
+                    sequence=index) for index in range(60)]
+    path = write(tmp_path, "loggers.jsonl", jsonl_text(entries))
+    registry = small_response_registry(tmp_path)
+    for tool in (PARSE, FIND):
+        result = registry.dispatch(tool, {"path": path, "limit": 1000})
+        data = ok_data(result)
+        page = data["entries"]
+        assert 1 <= page["returned"] < 60 and page["truncated"] is True and page["next_offset"] == page["returned"]
+        rest = {key: value for key, value in data.items() if key != "entries"}
+        assert log_timeline._json_size(rest) + log_timeline._json_size(page) <= 64 * 1024
+    assert len(ok_data(registry.dispatch(PARSE, {"path": path, "limit": 1000}))["loggers"]["items"]) == 50
+
+
+def test_find_refuses_exponential_message_regexes(lt_registry, tmp_path):
+    content = jsonl_text([dict(ENTRIES[0], message="a" * 12 + "!")])
+    for regex in ("(a+)+$", "(a|aa)*b", "(?:\\w+\\s?)*$"):
+        result = find(lt_registry, tmp_path, content, message_regex=regex)
+        assert result["error"]["code"] == "invalid_input", regex
+        assert result["error"]["message"].startswith("the filter is invalid: the message regex has a repeat inside")
+    # unambiguous repeats inside a repeat are fine
+    assert ok_data(find(lt_registry, tmp_path, content, message_regex="([a-z]+\\.)+"))["matched"] == 0
+
+
+def test_find_refuses_regexes_too_costly_for_the_longest_message(lt_registry, tmp_path):
+    # ``error.*failed`` rescans the rest of the message from every "error": quadratic in the message length
+    entries = [dict(ENTRIES[0], message="error " * 1000), dict(ENTRIES[1], message="error then failed")]
+    content = jsonl_text(entries)
+    result = find(lt_registry, tmp_path, content, message_regex="error.*failed")
+    assert result["error"]["code"] == "invalid_input"
+    message = result["error"]["message"]
+    assert message.startswith("the filter cannot be applied to timeline.jsonl: the message regex is too costly")
+    assert "(6,000 characters)" in message and "cannot be interrupted" in message
+    assert result["error"]["details"] == {"longest_chars": 6000}
+    # the same expression over short messages, and cheap expressions over long ones, still run
+    short = jsonl_text([dict(ENTRIES[1], message="error then failed")])
+    assert ok_data(find(lt_registry, tmp_path, short, message_regex="error.*failed"))["matched"] == 1
+    assert ok_data(find(lt_registry, tmp_path, content, message_regex="then failed"))["matched"] == 1
+    # a long stack trace counts only when the regex searches stack traces
+    traced = jsonl_text([dict(ENTRIES[1], message="error then failed", stack_trace="error " * 1000)])
+    assert find(lt_registry, tmp_path, traced, message_regex="error.*failed")["error"]["code"] == "invalid_input"
+    data = ok_data(find(lt_registry, tmp_path, traced, message_regex="error.*failed", search_traces=False))
+    assert data["matched"] == 1
+
+
+def test_regex_filters_poll_the_stop_callback_between_short_calls(lt_registry, tmp_path, monkeypatch):
+    registry = lt_registry()
+    calls = []
+
+    def behaviour(step, value, extra):
+        if step == "resolved":
+            return value
+        calls.append(len(value))
+        extra(0, len(value))
+        return list(value)
+
+    filter_stand_in(monkeypatch, behaviour)
+    entries = [dict(ENTRIES[0], sequence=index) for index in range(40)]
+    path = write(tmp_path, "many.jsonl", jsonl_text(entries))
+    data = ok_data(registry.dispatch(FIND, {"path": path, "message_regex": "Analysis", "limit": 1000}))
+    assert data["matched"] == 40 and [item["index"] for item in data["entries"]["items"]] == list(range(40))
+    assert calls == [16, 16, 8] and log_timeline.REGEX_APPLY_CHUNK == 16
+    calls.clear()
+    assert ok_data(registry.dispatch(FIND, {"path": path, "levels": "info", "limit": 1000}))["matched"] == 40
+    assert calls == [40]  # without a regex the core's own polling is short enough
 
 
 def test_core_limit_errors_become_limit_exceeded(lt_registry, tmp_path, monkeypatch):

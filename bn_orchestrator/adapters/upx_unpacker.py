@@ -220,7 +220,12 @@ def _identify_packer(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     report = ctx.import_core(PLUGIN_ID, PACKAGE, "report")
     filters = ctx.import_core(PLUGIN_ID, PACKAGE, "filters")
     codec = ctx.import_core(PLUGIN_ID, PACKAGE, "codecs")
-    info = detect.detect_upx(binary.data)  # never raises for malformed input; None when nothing UPX-like is found
+    errors = ctx.import_core(PLUGIN_ID, PACKAGE, "errors")
+    try:  # never raises for malformed input; None when nothing UPX-like is found
+        info = detect.detect_upx(binary.data, should_cancel=ctx.should_stop)
+    except errors.CancelledError:
+        ctx.check()  # timeout or cancelled
+        raise
     summary = report.detection_summary(info)
     if info is None:
         data = {
@@ -319,7 +324,11 @@ def _unpack(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
             "raise max_output_mib to unpack it",
             details={"size": binary.size, "max_bytes": max_output},
         )
-    info = detect.detect_upx(binary.data)
+    try:
+        info = detect.detect_upx(binary.data, should_cancel=ctx.should_stop)
+    except errors.CancelledError:
+        ctx.check()  # timeout or cancelled
+        raise
     if info is None:
         raise UnsupportedBinaryError(
             f"{binary.name} is not UPX-packed: no UPX structures were found in it",

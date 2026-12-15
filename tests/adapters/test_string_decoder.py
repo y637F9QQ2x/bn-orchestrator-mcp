@@ -14,6 +14,7 @@ import base64
 import json
 import os
 import time
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -129,7 +130,7 @@ def test_tool_specs_are_valid_and_match_the_manifest():
     fragment = validate_fragment(json.loads(raw.decode("utf-8")), "string-decoder.json")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS}
-    assert fragment["source"] == {"repo": "y637F9QQ2x/string-decoder", "ref": "1.0.2"}
+    assert fragment["source"] == {"repo": "y637F9QQ2x/string-decoder", "ref": "1.0.3"}
 
 
 def test_mirrored_constants_agree_with_the_core(registry_for):
@@ -826,6 +827,58 @@ def test_decode_call_sites_identical_sites_decode_once(registry_for, monkeypatch
                                                "recipe": "xor_single(key=$arg1)"}))
     assert [item["text"] for item in capped["results"]["items"]] == [REG.decode(), URL.decode(), URL.decode()] * 2
     assert calls.count(STR2) == 1 and calls.count(STR1) == 4
+
+
+def test_decode_call_sites_keep_no_decoded_bytes_between_sites(registry_for, monkeypatch):
+    """Each site's core outcome (its encoded bytes and full decoded output, up to max_length each) is dropped once
+    it is curated: thousands of sites pointing into one large block must not hold all of them at once."""
+    registry = registry_for()
+    real_engine = plugins.import_core(adapter.PLUGIN_ID, adapter.PACKAGE, "engine")
+    produced, alive = [], []
+
+    def tracking(*args, **kwargs):
+        alive.append(sum(1 for ref in produced if ref() is not None))
+        outcome = real_engine.decode_bytes(*args, **kwargs)
+        produced.append(weakref.ref(outcome))
+        return outcome
+
+    stand_in(monkeypatch, "engine", decode_bytes=tracking)
+    block = 0x1000
+    memory = [{"address": hex(block), "data_hex": "41" * 4096}]
+    sites = [{"address": hex(0x10 + index), "arguments": [hex(block + index)]} for index in range(32)]
+    data = ok(registry.dispatch(CALL_SITES, {"analysis": {"call_sites": sites, "memory": memory},
+                                             "recipe": "xor_single(0x41)", "max_length": 4096, "terminator": "nul",
+                                             "limit": 500}))
+    assert data["counts"]["total"] == 32 and data["results"]["returned"] == 32
+    assert [item["source"]["size"] for item in data["results"]["items"][:2]] == [4096, 4095]
+    assert len(produced) == 32 and max(alive) == 0  # no earlier site's outcome outlives its curation
+
+
+def test_decode_call_sites_remembered_keys_are_bounded(registry_for, monkeypatch):
+    """Resolved @ADDRESS:LENGTH key bytes are remembered only within MAX_REMEMBERED_BYTES; past it every site is
+    decoded afresh, with the same results."""
+    registry = registry_for()
+    real_engine = plugins.import_core(adapter.PLUGIN_ID, adapter.PACKAGE, "engine")
+    calls = []
+
+    def counting(*args, **kwargs):
+        calls.append(kwargs.get("address"))
+        return real_engine.decode_bytes(*args, **kwargs)
+
+    stand_in(monkeypatch, "engine", decode_bytes=counting)
+    plain = b"cmd.exe /c whoami\x00"
+    memory = [{"address": hex(STR1), "data_hex": rc4(RC4_KEY, plain).hex()},
+              {"address": hex(KEYS), "data_hex": RC4_KEY.hex()}]
+    sites = [{"address": hex(0x1000 + index), "arguments": [hex(STR1), 0, hex(KEYS), 16]} for index in range(4)]
+    arguments = {"analysis": {"call_sites": sites, "memory": memory}, "recipe": "rc4(key=@$arg2:$arg3)"}
+    data = ok(registry.dispatch(CALL_SITES, arguments))
+    assert [item["text"] for item in data["results"]["items"]] == ["cmd.exe /c whoami"] * 4
+    assert calls == [STR1]  # one key, one string: decoded once
+    monkeypatch.setattr(adapter, "MAX_REMEMBERED_BYTES", 0)
+    calls.clear()
+    capped = ok(registry.dispatch(CALL_SITES, arguments))
+    assert [item["text"] for item in capped["results"]["items"]] == ["cmd.exe /c whoami"] * 4
+    assert calls == [STR1] * 4
 
 
 def test_decode_call_sites_memory_size_is_a_limit(run, monkeypatch):

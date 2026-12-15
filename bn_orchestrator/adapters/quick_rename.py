@@ -507,7 +507,9 @@ def _learned(core: SimpleNamespace, model: Any, result: Any) -> Optional[Any]:
     named = 0
     for var in model.params[:MAX_PARAMS]:
         name = mapping.get(var.name, var.name)
-        if core.naming.is_identifier(name) and len(name) <= 256 and not core.detector.is_auto_name(name, model.arch):
+        # this/self name the object, not the caller's argument: the plugin's _learned_signature drops them too
+        if (core.naming.is_identifier(name) and len(name) <= 256 and name not in _IGNORED_PARAMETER_NAMES
+                and not core.detector.is_auto_name(name, model.arch)):
             params.append(core.signatures.Param(name, ""))
             named += 1
         else:
@@ -691,8 +693,11 @@ def _classify_variables(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any
     analysis = args["analysis"]
     arch = analysis.get("arch", "")
     rows = []
+    unsourced = []  # user_defined false but no source: the core decides by the name and ignores improve_auto_names
     for item in analysis["variables"]:
         name = item["name"]
+        if args["improve_auto_names"] and item.get("source") is None and item.get("user_defined") is False:
+            unsourced.append(name)
         renamable = detector.classify_variable(
             name,
             arch,
@@ -709,6 +714,10 @@ def _classify_variables(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any
             "generated_name": bool(detector.is_auto_name(name, arch)),
             "decided_by": "storage" if item.get("source") is not None else "name",
         })
+    if unsourced:
+        shown = ", ".join(unsourced[:5]) + (f" and {len(unsourced) - 5} more" if len(unsourced) > 5 else "")
+        ctx.warn(f"improve_auto_names needs each variable's source as well as user_defined: false; it was not "
+                 f"applied to {len(unsourced)} variable(s) without a source, decided by the name alone: {shown}")
     return {
         "arch": arch or None,
         "arch_family": detector.normalize_arch(arch) or None,
@@ -897,7 +906,7 @@ TOOLS = [
                 "improve_auto_names": {"type": "boolean", "default": False,
                                        "description": "Also allow variables nobody defined whose names analysis "
                                        "gave without looking generated (the plugin's renameAnalysisNames setting; "
-                                       "needs user_defined: false)."},
+                                       "needs source and user_defined: false)."},
                 "offset": offset_schema("Index of the first variable to return."),
                 "limit": limit_schema(200, MAX_VARIABLES, "Most variables to return (default 200)."),
             },

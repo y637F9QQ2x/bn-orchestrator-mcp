@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 
 import pytest
 
@@ -61,6 +62,27 @@ def test_status_without_probing(tmp_path):
     assert rows["pe-triage"]["state"] == "not_probed"
     assert result["data"]["plugin_summary"]["not_probed"] == 1
     assert not any("file access" in item for item in result["warnings"])
+
+
+def test_status_stops_probing_once_cancelled(tmp_path, monkeypatch):
+    config = Config(extension_paths=(str(tmp_path),), include_timing=False)
+    registry = Registry(builtin_tools(), config)
+    plugins.configure(config.extension_paths)
+    manager = plugins.default_manager()
+    original = manager.status
+    cancel = threading.Event()
+    calls = []
+
+    def counting_status(plugin_id, *, probe=True):
+        calls.append(plugin_id)
+        if len(calls) == 2:
+            cancel.set()  # the client cancels while the second plugin is probed
+        return original(plugin_id, probe=False)
+
+    monkeypatch.setattr(manager, "status", counting_status)
+    result = registry.dispatch("orchestrator.status", {"probe_plugins": True}, cancel_event=cancel)
+    assert result["ok"] is False and result["error"]["code"] == "cancelled"
+    assert len(calls) == 2  # no further plugin core is probed after the cancellation
 
 
 def test_catalog(registry):

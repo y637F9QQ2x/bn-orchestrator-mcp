@@ -118,7 +118,7 @@ def test_manifest_fragment_matches_the_adapter():
     assert b"\r" not in raw and raw.endswith(b"\n")
     fragment = json.loads(raw.decode("utf-8"))
     assert fragment["plugin_id"] == "il-rewrite-rules" and fragment["package"] == "il_rewrite"
-    assert fragment["source"] == {"repo": "y637F9QQ2x/il-rewrite-rules", "ref": "1.0.2"}
+    assert fragment["source"] == {"repo": "y637F9QQ2x/il-rewrite-rules", "ref": "1.0.3"}
     listed = [(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]]
     assert listed == [(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS]
 
@@ -685,10 +685,10 @@ def test_verify_rules_stops_inside_the_equivalence_checker(irr, monkeypatch):
     real = plugins.import_core("il-rewrite-rules", "il_rewrite", "equivalence").verify_rule_widths
     calls = []
 
-    def cancelling_verify(rule, widths, samples, seed, prover=None):
+    def cancelling_verify(rule, widths, samples, seed, prover=None, **kwargs):
         calls.append(prover)
-        cancel.set()  # the call is cancelled while the checker runs; the probe must end it
-        return real(rule, widths, samples, seed, prover=prover)
+        cancel.set()  # the call is cancelled while the checker runs; the probe or the stop callback must end it
+        return real(rule, widths, samples, seed, prover=prover, **kwargs)
 
     patch_core(monkeypatch, "equivalence", verify_rule_widths=cancelling_verify)
     result = registry.dispatch(VERIFY, {"rules": [MBA_ADD], "widths": [64, 32]}, cancel_event=cancel)
@@ -764,3 +764,102 @@ def test_find_simplifications_clips_echoed_text(irr):
     assert len(issue["parsed_text"]) == adapter.MAX_ECHO_CHARS and issue["parsed_text"].startswith('opaque("&a")')
     assert len(data["rules"]["user_rules"][0]["text"]) == adapter.MAX_ECHO_CHARS
     assert adapter._clip(None) is None and adapter._clip("short") == "short"
+
+
+def test_verify_rules_stops_a_check_the_probe_never_sees(irr, monkeypatch):
+    # An exhaustive or failing check never reaches the prover slot, so only the core's own stop callback can
+    # end it: the adapter must pass ctx.should_stop to the equivalence checker.
+    import threading
+
+    registry = irr()
+    cancel = threading.Event()
+    real = plugins.import_core("il-rewrite-rules", "il_rewrite", "equivalence").verify_rule_widths
+    seen = []
+
+    def cancelling_verify(rule, widths, samples, seed, **kwargs):
+        seen.append(kwargs.get("should_stop"))
+        cancel.set()
+        return real(rule, widths, samples, seed, **kwargs)
+
+    patch_core(monkeypatch, "equivalence", verify_rule_widths=cancelling_verify)
+    result = registry.dispatch(VERIFY, {"rules": ["wrong: ?x + ?x => ?x"], "widths": [8]}, cancel_event=cancel)
+    assert result["ok"] is False and result["error"]["code"] == "cancelled"
+    assert len(seen) == 1 and callable(seen[0])
+
+
+def test_find_simplifications_passes_the_stop_callback_to_rule_verification(irr, monkeypatch):
+    import threading
+
+    registry = irr()
+    cancel = threading.Event()
+    real = plugins.import_core("il-rewrite-rules", "il_rewrite", "ruleset").build_rule_set
+    built = []
+
+    def cancelling_build(*args, **kwargs):
+        cancel.set()
+        built.append(real(*args, **kwargs))
+        return built[-1]
+
+    patch_core(monkeypatch, "ruleset", build_rule_set=cancelling_build)
+    result = registry.dispatch(
+        FIND, {"analysis": {"expressions": [expr("a ^ a", 32)]}, "rules": ["wrong: ?x + ?x => ?x"]},
+        cancel_event=cancel)
+    assert result["ok"] is False and result["error"]["code"] == "cancelled"
+    assert built[0].interrupted is True  # the core stopped verifying (a failing check never calls the probe)
+
+
+def test_verify_rules_returns_the_rules_finished_before_the_deadline(irr, monkeypatch):
+    import time
+
+    registry = irr()
+    real = plugins.import_core("il-rewrite-rules", "il_rewrite", "equivalence").verify_rule_widths
+    deadline = time.monotonic() + 0.3
+    calls = []
+
+    def slow_second_rule(rule, widths, samples, seed, **kwargs):
+        calls.append(rule.name)
+        if rule.name == "r1":
+            time.sleep(max(0.0, deadline - time.monotonic()) + 0.02)  # the deadline passes inside this check
+        return real(rule, widths, samples, seed, **kwargs)
+
+    patch_core(monkeypatch, "equivalence", verify_rule_widths=slow_second_rule)
+    rules = [f"r{index}: ?x ^ {index} ^ {index} => ?x" for index in range(3)]
+    result = registry.dispatch(VERIFY, {"rules": rules, "widths": [8]}, deadline=deadline)
+    page = ok(result)["rules"]
+    assert [item["name"] for item in page["items"]] == ["r0"]
+    assert page["returned"] == 1 and page["total"] == 3
+    assert page["truncated"] is True and page["next_offset"] == 1
+    assert result["meta"]["truncated"] is True
+    assert any("continue with offset=1" in item for item in result["warnings"])
+    assert "r2" not in calls
+
+
+def test_fit_clips_an_item_that_alone_exceeds_its_share():
+    marks = []
+    ctx = types.SimpleNamespace(config=types.SimpleNamespace(max_response_bytes=0), mark_truncated=marks.append)
+    big = {"index": 0, "before": "a" * 6000, "after": "b" * 6000, "rules": ["r"],
+           "steps": [{"rule": "r", "before": "c" * 3000, "after": "d" * 3000} for _ in range(32)], "steps_total": 40}
+    page = {"items": [big, dict(big, index=1)], "total": 2, "offset": 0, "limit": 2, "returned": 2,
+            "truncated": False, "next_offset": None}
+    fitted = adapter._fit(ctx, page, 0.0, "findings")
+    assert fitted["returned"] == 1 and fitted["next_offset"] == 1 and fitted["truncated"] is True
+    item = fitted["items"][0]
+    assert adapter._json_size(item) <= 4096  # the floor of the share
+    assert len(item["steps"]) < 32
+    assert item["before"].endswith("...") and item["steps_total"] == 40 and item["index"] == 0
+    assert big["before"] == "a" * 6000 and len(big["steps"]) == 32  # the original is not changed
+    assert any("alone exceeds its share" in message and "steps_total" in message for message in marks)
+
+
+def test_find_simplifications_clips_a_finding_larger_than_the_response_share(irr, monkeypatch):
+    registry = irr()
+    monkeypatch.setattr(adapter, "FINDINGS_SHARE", 0.0)  # the 4 KiB floor
+    text = " + ".join(f"((v{index} ^ w{index}) + ((v{index} & w{index}) << 1))" for index in range(60))
+    assert len(text) < adapter.MAX_TEXT_LENGTH
+    result = find(registry, expr(text, 64))
+    page = ok(result)["findings"]
+    assert page["returned"] == 1 and page["total"] == 1
+    finding = page["items"][0]
+    assert adapter._json_size(finding) <= 4096
+    assert finding["before"].endswith("...")
+    assert any("alone exceeds its share" in item for item in result["warnings"])

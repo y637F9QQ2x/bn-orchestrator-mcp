@@ -104,7 +104,7 @@ def test_manifest_lists_exactly_the_tools():
     assert b"\r" not in raw
     document = json.loads(raw.decode("utf-8"))
     assert document["plugin_id"] == PLUGIN_ID and document["package"] == "quick_actions"
-    assert document["source"] == {"repo": "y637F9QQ2x/quick-actions", "ref": "1.0.2"}
+    assert document["source"] == {"repo": "y637F9QQ2x/quick-actions", "ref": "1.0.3"}
     listed = [(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in document["tools"]]
     assert listed == [(spec.name, spec.requirement, spec.bn_sources) for spec in quick_actions.TOOLS]
 
@@ -397,6 +397,17 @@ def test_plan_edit_new_value_stored_as_the_same_bytes(qa_registry):
     assert not any("wide enough for -0x10; the plugin would re-assemble" in item for item in result["warnings"])
 
 
+@pytest.mark.parametrize("size", [0, 1, 2, 4, 8])
+def test_plan_edit_same_bytes_warning_never_suggests_a_size_that_cannot_help(qa_registry, size):
+    # size only decides `unchanged`; it never reaches the field search, so retrying with another size changes nothing
+    result = call(qa_registry, "plan_edit", instruction_hex="b8f0", old_value="0xfffffff0", new_value="0xf0", size=size)
+    data = ok(result)
+    assert data["unchanged"] is False and data["candidates"] == []
+    same = [item for item in result["warnings"] if "stored as the same bytes" in item]
+    assert same and not any("pass size" in item for item in same)
+    assert "re-assemble" in same[0]
+
+
 def substitute_core(monkeypatch, module_name, **overrides):
     """Replace attributes of one core module, to reach defensive branches the real core never triggers."""
     real_import = plugins.import_core
@@ -646,6 +657,15 @@ def test_find_next_use_reports_ignored_cursor_arguments(qa_registry):
     result = next_use(qa_registry, uses=mixed, address="0x1008", line=2)
     assert ok(result)["order"] == "address"
     assert any("line was ignored" in item for item in result["warnings"])
+
+
+def test_find_next_use_reports_line_ignored_when_no_use_carries_a_line(qa_registry):
+    uses = [{"address": "0x1000"}, {"address": "0x1010"}]
+    result = next_use(qa_registry, uses=uses, address="0x2000", line=5)
+    assert ok(result)["order"] == "address"
+    assert any("line was ignored" in item for item in result["warnings"])
+    result = next_use(qa_registry, uses=uses, address="0x1000")
+    assert not any("line was ignored" in item for item in result["warnings"])
 
 
 @pytest.mark.parametrize(

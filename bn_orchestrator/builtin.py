@@ -61,8 +61,11 @@ def _status(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     manager = plugins.default_manager()
     summary = {plugins.STATE_AVAILABLE: 0, plugins.STATE_UNAVAILABLE: 0, plugins.STATE_NOT_PROBED: 0}
     rows = []
-    for status in manager.statuses(probe=args["probe_plugins"]):
+    # Check before each probe (not after building the whole list): a probe imports a plugin core and may wait
+    # on its lock, so a cancelled or timed-out call must stop between plugins. Same order as manager.statuses().
+    for plugin_id in sorted(plugins.KNOWN_PLUGINS):
         ctx.check()
+        status = manager.status(plugin_id, probe=args["probe_plugins"])
         row = status.to_dict()
         row["tools"] = sorted(tools_by_plugin.get(status.plugin_id, []))
         rows.append(row)

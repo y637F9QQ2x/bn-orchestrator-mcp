@@ -257,6 +257,71 @@ def test_lone_surrogates_are_replaced():
     to_json(result).encode("utf-8")
 
 
+def test_lone_surrogates_in_the_tool_name_and_warnings_are_replaced():
+    result = finalize(success("t\udc80", NONE, None, warnings=["bad \ud800"]))
+    assert result["tool"] == "t�"
+    assert result["warnings"][0] == "bad �"
+    assert "2 unpaired surrogate code point(s) were replaced by U+FFFD" in result["warnings"]
+    to_json(result).encode("utf-8")
+    assert finalize(copy.deepcopy(result)) == result
+
+
+def test_keys_that_meet_after_surrogate_replacement_are_kept_apart():
+    result = finalize(ok({"a\ud800": 1, "a\udc00": 2, "b": {"�": 3, "\udc81": 4}}))
+    assert result["data"] == {"a�": 1, "a� (2)": 2, "b": {"�": 3, "� (2)": 4}}
+    assert any("numeric suffix" in item for item in result["warnings"])
+    # A genuine key that meets a renamed one is kept apart as well.
+    result = finalize(ok({"k\ud800": 1, "k\udc00": 2, "k� (2)": 3}))
+    assert result["data"] == {"k�": 1, "k� (2)": 2, "k� (2) (2)": 3}
+    to_json(result).encode("utf-8")
+    assert finalize(copy.deepcopy(result)) == result
+    # Keys that really are equal in the payload are still refused.
+    with pytest.raises(InternalError, match="duplicate object key"):
+        finalize(ok({1: "a", "1": "b"}))
+
+
+def test_orchestrator_notices_survive_the_warning_cap():
+    value = ok({"items": ["x"] * 20, "s": "a\ud800"}, warnings=[f"w{index}" for index in range(150)])
+    result = finalize(value, Limits(max_list_items=10))
+    warnings = result["warnings"]
+    assert len(warnings) == MAX_WARNINGS
+    assert warnings[-3:] == [
+        "53 more warning(s) were omitted",
+        "the output was cut to the server limits in 1 place(s); see meta.truncations",
+        "1 unpaired surrogate code point(s) were replaced by U+FFFD",
+    ]
+    assert warnings[:97] == [f"w{index}" for index in range(97)]
+    assert finalize(copy.deepcopy(result), Limits(max_list_items=10)) == result
+
+
+def test_oversized_payload_is_refused_before_its_json_is_built(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("the oversized payload was serialized")
+
+    monkeypatch.setattr(env, "to_json", refuse)
+    blob = "é" * 1000
+    value = ok([blob] * 10_000, warnings=["w"], meta={"bytes_read": 3, "elapsed_ms": 1})
+    result = finalize(value, Limits(max_response_bytes=4096))
+    monkeypatch.undo()
+    assert result["ok"] is False and result["data"] is None
+    assert result["error"]["code"] == "limit_exceeded"
+    assert "at least" in result["error"]["message"]
+    assert result["error"]["details"]["max_response_bytes"] == 4096
+    assert result["error"]["details"]["response_bytes"] > 4096
+    assert result["meta"] == {"bytes_read": 3, "truncated": False, "elapsed_ms": 1}
+    assert result["warnings"] == ["w"]
+    assert len(to_json(result).encode("utf-8")) <= 4096
+
+
+def test_early_size_refusal_never_rejects_a_result_that_fits():
+    # The error message is clipped to 2000 characters after normalization; only the clipped text counts.
+    result = finalize(failure("a.b", NONE, InputError("m" * 5000)), Limits(max_response_bytes=4096))
+    assert result["error"]["code"] == "invalid_input" and len(result["error"]["message"]) == 2000
+    # Strings cut to max_string_chars count with their kept length.
+    result = finalize(ok(["x" * 5000]), Limits(max_string_chars=300, max_response_bytes=4096))
+    assert result["ok"] is True and result["data"] == ["x" * 300]
+
+
 def test_finalize_is_idempotent():
     limits = Limits(max_list_items=2, max_string_chars=300)
     once = finalize(ok({"items": [1, 2, 3], "s": "a\ud800"}, warnings=["w"] * 3), limits)

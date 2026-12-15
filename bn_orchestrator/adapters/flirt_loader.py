@@ -54,6 +54,8 @@ MAX_FUNCTIONS = 20_000
 MAX_REFERENCES = 100_000
 MAX_SYMBOLS = 100_000
 MAX_ENTRY_POINTS = 1024
+#: Most distinct non-default names kept per symbol address (the plugin's _names_at yields at most 3).
+MAX_NAMES_PER_ADDRESS = 16
 #: Most items returned in each secondary list of identify_functions (the renames are paginated instead).
 MAX_LISTED = 500
 #: Most candidate names listed per collision or near miss.
@@ -356,15 +358,22 @@ def _read_sites(analysis: Mapping[str, Any]) -> Tuple[List[int], List[_Site]]:
         site = sites.get(key)
         if site is None:
             site = sites[key] = _Site(start, start + length if length else None)
-        if target not in site.targets:
+        # the resolver follows at most MAX_REFERENCE_TARGETS distinct targets per site (the plugin's budget per
+        # instruction), so later ones can never be read: dropping them keeps the result and bounds the work
+        if len(site.targets) < MAX_REFERENCE_TARGETS and target not in site.targets:
             site.targets.append(target)
     ordered = sorted(sites.values(), key=lambda site: (site.start, site.end is None, site.end or 0))
     return [site.start for site in ordered], ordered
 
 
 def _read_symbols(analysis: Mapping[str, Any], functions: Sequence[_Function],
-                  is_default_name: Callable[[str], bool]) -> Dict[int, Tuple[List[str], bool]]:
-    """Non-default names per address and whether they are authoritative (like bn_adapter._names_at)."""
+                  is_default_name: Callable[[str], bool],
+                  capped: Optional[Set[int]] = None) -> Dict[int, Tuple[List[str], bool]]:
+    """Non-default names per address and whether they are authoritative (like bn_adapter._names_at).
+
+    At most MAX_NAMES_PER_ADDRESS distinct names are kept per address; the addresses that had more are added
+    to ``capped``.
+    """
     table: Dict[int, Tuple[List[str], bool]] = {}
     for index, item in enumerate(analysis.get("symbols", ())):
         address = parse_address(item["address"], f"analysis.symbols[{index}].address")
@@ -372,7 +381,10 @@ def _read_symbols(analysis: Mapping[str, Any], functions: Sequence[_Function],
         names, authoritative = table.get(address, ([], True))
         authoritative = authoritative and bool(item.get("authoritative", True))
         if not is_default_name(name) and name not in names:
-            names.append(name)
+            if len(names) < MAX_NAMES_PER_ADDRESS:
+                names.append(name)
+            elif capped is not None:
+                capped.add(address)
         table[address] = (names, authoritative)
     for function in functions:  # a function name counts where no symbol was supplied (code is authoritative)
         if function.address not in table and not is_default_name(function.name):
@@ -395,6 +407,7 @@ class _Resolver:
         self.function = function
         self.overlay = overlay
         self.used = False
+        self.cache: Dict[int, Any] = {}  # per address, like bn_adapter.make_ref_resolver
 
     def names_at(self, address: int) -> Tuple[List[str], bool]:
         found, authoritative = self.job.symbols.get(address, ([], True))
@@ -408,6 +421,7 @@ class _Resolver:
 
     def collect(self, targets: Iterable[Tuple[int, bool]]) -> Tuple[List[str], bool]:
         names: List[str] = []
+        listed: Set[str] = set()
         authoritative = False
         seen: Set[int] = set()
         for target, trusted_site in targets:
@@ -421,7 +435,8 @@ class _Resolver:
             if found and trusted and trusted_site:
                 authoritative = True
             for name in found:
-                if name not in names:
+                if name not in listed:
+                    listed.add(name)
                     names.append(name)
         return names, authoritative
 
@@ -462,10 +477,14 @@ class _Resolver:
     def __call__(self, offset: int) -> Any:
         self.used = True
         address = self.function.address + offset
+        cached = self.cache.get(address)
+        if cached is not None:
+            return cached
         names, authoritative = self.collect(self.site_targets(address))
         if not names:
             names, authoritative = self.collect(self.decoded_targets(address))
-        return self.job.matcher_module.RefTarget(tuple(names), authoritative)
+        result = self.cache[address] = self.job.matcher_module.RefTarget(tuple(names), authoritative)
+        return result
 
 
 class _Job:
@@ -479,7 +498,8 @@ class _Job:
         self.signatures = signatures
         self.functions = _read_functions(analysis)
         self.site_starts, self.sites = _read_sites(analysis)
-        self.symbols = _read_symbols(analysis, self.functions, names.is_default_name)
+        self.capped_symbols: Set[int] = set()
+        self.symbols = _read_symbols(analysis, self.functions, names.is_default_name, self.capped_symbols)
         view = analysis.get("view", {})
         self.address_size: Optional[int] = view.get("address_size")
         self.big_endian = view.get("endianness") == "big"
@@ -644,6 +664,10 @@ def _identify_functions(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     if dropped:
         warnings.append(f"{len(dropped)} module name(s) point at addresses where no supplied function starts; they "
                         "are listed under dropped and were not planned")
+    if job.capped_symbols:
+        warnings.append(f"{len(job.capped_symbols)} address(es) in analysis.symbols carry more than "
+                        f"{MAX_NAMES_PER_ADDRESS} distinct names; only the first {MAX_NAMES_PER_ADDRESS} of each "
+                        "were used")
     if scanned and not plan.matched:
         warnings.append("no supplied function matched the signatures: check that the file is for this processor, "
                         "compiler and library version and that the bytes start at the function starts")

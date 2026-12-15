@@ -463,8 +463,19 @@ class _Model:
         self.inferred = 0
 
 
-def _parse_dimension(text: str) -> int:
-    return int(text, 16) if text[:2] in ("0x", "0X") else int(text, 10)
+# Significant digits of an array count literal worth converting: any longer count is far beyond the core's
+# MAX_ARRAY_COUNT (1 << 32), which refuses it anyway, and a huge literal would trip Python's integer
+# string-conversion limit (a ValueError) here or when the core formats its refusal.
+_MAX_DIMENSION_DIGITS = 24
+
+
+def _parse_dimension(text: str) -> Optional[int]:
+    """The count of one array dimension literal, or None when it is implausibly long."""
+    base = 16 if text[:2] in ("0x", "0X") else 10
+    digits = (text[2:] if base == 16 else text).lstrip("0")
+    if len(digits) > _MAX_DIMENSION_DIGITS:
+        return None
+    return int(digits or "0", base)
 
 
 def _type_expr(core: _Core, text: str, size: int, widths: Dict[str, int]) -> Optional[Any]:
@@ -485,6 +496,8 @@ def _type_expr(core: _Core, text: str, size: int, widths: Dict[str, int]) -> Opt
     TypeExpr = core.typeexpr.TypeExpr
     stars = match.group(3).count("*")
     dimensions = [_parse_dimension(item) for item in _DIMENSION.findall(match.group(4))]
+    if None in dimensions:
+        return None  # an implausible array count: the text alone is compared
     try:
         expr = TypeExpr.named(name, match.group(1) or "", widths[name])
         if stars:
@@ -974,6 +987,8 @@ def _merge(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     if target in model.by_name and target not in names:
         raise InputError(f"name {target!r} is another supplied structure that is not being merged; choose a new "
                          "name or one of names")
+    if target not in names and target in model.graph:
+        raise InputError(f"name {target!r} is a supplied typedef; choose a new name or one of names")
     wanted: Dict[str, int] = {}
     for index, decision in enumerate(args["decisions"]):
         if decision["choice_id"] in wanted:

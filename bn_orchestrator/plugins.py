@@ -43,12 +43,14 @@ import contextvars
 import importlib
 import importlib.abc
 import importlib.machinery
+import io
 import itertools
 import json
 import os
 import re
 import sys
 import threading
+import tokenize
 import types
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -163,6 +165,8 @@ PACKAGE_PATTERN = re.compile(r"^[a-z_][a-z0-9_]*$")
 _MODULE_PATTERN = re.compile(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*$")
 _BLOCKED_TOP_LEVEL = frozenset({"binaryninja", "binaryninjaui"})
 _MAX_INIT_BYTES = 256 * 1024
+#: Longest ``__version__ = ...`` statement :func:`static_version` parses (keeps ``ast.parse`` shallow).
+_MAX_VERSION_STATEMENT_CHARS = 512
 _MAX_MANIFEST_BYTES = 1024 * 1024
 _MAX_REASON_CHARS = 600
 _NAMESPACE_PREFIX = "_bn_orchestrator_plugins"
@@ -253,16 +257,50 @@ class _BinaryNinjaBlocker(importlib.abc.MetaPathFinder):
 _BLOCKER = _BinaryNinjaBlocker()
 
 
+class _BinaryNinjaGate(importlib.abc.MetaPathFinder):
+    """Meta-path finder that applies :data:`_BLOCKER` while at least one core import is running.
+
+    It is added to ``sys.meta_path`` once and never removed.  Python 3.10 to 3.12 walk the live
+    ``sys.meta_path`` list while importing, so removing an entry while another thread imports would shift
+    the later finders and make that import skip one (usually ``PathFinder``) and fail.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._active = 0
+
+    @property
+    def active(self) -> bool:
+        return self._active > 0
+
+    def find_spec(self, fullname: str, path: Any = None, target: Any = None) -> None:
+        if self._active > 0:
+            return _BLOCKER.find_spec(fullname, path, target)
+        return None
+
+    def enter(self) -> None:
+        with self._lock:
+            self._active += 1
+            # Only ever inserted (never removed): an insertion at the front can make a concurrent
+            # import visit one finder twice, which is harmless, but never skip one.
+            if not any(finder is self for finder in sys.meta_path):
+                sys.meta_path.insert(0, self)
+
+    def leave(self) -> None:
+        with self._lock:
+            self._active = max(0, self._active - 1)
+
+
+_GATE = _BinaryNinjaGate()
+
+
 @contextmanager
 def _binary_ninja_blocked() -> Iterator[None]:
-    sys.meta_path.insert(0, _BLOCKER)
+    _GATE.enter()
     try:
         yield
     finally:
-        try:
-            sys.meta_path.remove(_BLOCKER)
-        except ValueError:  # pragma: no cover - removed by someone else
-            pass
+        _GATE.leave()
 
 
 def _read_capped(path: str, limit: int) -> Optional[bytes]:
@@ -274,26 +312,58 @@ def _read_capped(path: str, limit: int) -> Optional[bytes]:
     return raw if len(raw) <= limit else None
 
 
+def _version_statements(text: str) -> Iterator[str]:
+    """Source of each top-level logical line of ``text`` that starts with the name ``__version__``.
+
+    Found with :mod:`tokenize` (iterative), so only these short statements are ever handed to
+    :func:`ast.parse`: parsing a whole untrusted file can overflow the C stack on Python 3.10 (a long flat
+    expression such as ``1+1+...+1``), which kills the process instead of raising an exception.
+    """
+    lines = io.StringIO(text).readlines()  # the rows exactly as tokenize numbers them
+    at_statement_start = True
+    start_row: Optional[int] = None
+    for token in tokenize.generate_tokens(io.StringIO(text).readline):
+        kind = token.type
+        if kind in (tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT, tokenize.ENCODING):
+            continue
+        if kind in (tokenize.NEWLINE, tokenize.ENDMARKER):
+            if start_row is not None:
+                statement = "".join(lines[start_row - 1:token.start[0]])
+                if len(statement) <= _MAX_VERSION_STATEMENT_CHARS:
+                    yield statement
+            start_row = None
+            at_statement_start = True
+            continue
+        if at_statement_start and kind == tokenize.NAME and token.string == "__version__" and token.start[1] == 0:
+            start_row = token.start[0]
+        at_statement_start = False
+
+
 def static_version(init_path: str) -> Optional[str]:
     """``__version__`` assigned as a string literal in ``init_path``, read without executing it."""
     raw = _read_capped(init_path, _MAX_INIT_BYTES)
     if raw is None:
         return None
     try:
-        tree = ast.parse(raw.decode("utf-8"))
-    except (UnicodeDecodeError, SyntaxError, ValueError, RecursionError, MemoryError):
+        statements = list(_version_statements(raw.decode("utf-8")))
+    except (UnicodeDecodeError, SyntaxError, ValueError, tokenize.TokenError, RecursionError, MemoryError):
         return None
-    for node in tree.body:
-        if (
-            isinstance(node, ast.Assign)
-            and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name)
-            and node.targets[0].id == "__version__"
-            and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, str)
-            and 0 < len(node.value.value) <= 64
-        ):
-            return node.value.value
+    for statement in statements:
+        try:
+            tree = ast.parse(statement)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            continue
+        for node in tree.body:
+            if (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == "__version__"
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
+                and 0 < len(node.value.value) <= 64
+            ):
+                return node.value.value
     return None
 
 

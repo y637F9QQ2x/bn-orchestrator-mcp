@@ -916,6 +916,43 @@ def test_resolve_calls_page_and_annotations_fit_the_response_limit(cgr_registry)
                for warning in result["warnings"])
 
 
+def test_resolve_calls_unresolved_list_fits_the_response_limit(cgr_registry):
+    # Control characters become 6-byte JSON escapes; 200 unresolved sites with 512 of them in api (echoed in api
+    # and in reason) used to exceed the limit and fail the whole call with limit_exceeded.
+    registry = cgr_registry(max_response_bytes=SMALL_RESPONSE)
+    api = "\x01" * 512
+    sites = [site(0x1000 + index, api, vtable_offset=0) for index in range(adapter.MAX_UNRESOLVED)]
+    result = resolve(registry, sites)
+    data = ok(result)
+    assert data["stats"]["unresolved"] == adapter.MAX_UNRESOLVED
+    assert 1 <= len(data["unresolved"]) < adapter.MAX_UNRESOLVED
+    for item in data["unresolved"]:
+        assert item["api"] == "\x01" * adapter.MAX_SHOWN_TEXT + "..."
+        assert len(item["reason"]) < adapter.MAX_SHOWN_TEXT + 100 and "is not an interface" in item["reason"]
+    assert result["meta"]["truncated"] is True
+    assert any(f"{adapter.MAX_UNRESOLVED} call sites were not resolved" in warning and "response size limit" in warning
+               for warning in result["warnings"])
+    plain = ok(resolve(cgr_registry(), [site(0x1000, "x" * 512)]))["unresolved"][0]
+    assert plain["api"] == "x" * adapter.MAX_SHOWN_TEXT + "..."
+    assert plain["reason"].startswith("x" * adapter.MAX_SHOWN_TEXT + "... is not one of the")
+
+
+def test_resolve_calls_single_call_fits_the_response_limit(cgr_registry):
+    # One call with 16 MULTI_QI elements whose texts, ProgIDs and variables are all control characters used to be
+    # larger than the whole smallest response limit (a page always keeps its first item).
+    registry = cgr_registry(max_response_bytes=SMALL_RESPONSE)
+    element = local("\x01" * 128, progid="\x01" * 128, text="\x01" * 1024)
+    call_site = site(0x9000, "CoCreateInstanceEx", const(0x5000), *([OTHER] * 5), function="\x01" * 1024,
+                     multi_qi=[element] * adapter.MAX_MULTI_QI)
+    data = ok(resolve(registry, [call_site]))
+    (call,) = data["calls"]["items"]
+    assert call["function"] == "\x01" * adapter.MAX_SHOWN_TEXT + "..."
+    assert len(call["multi_qi"]) == adapter.MAX_MULTI_QI
+    for arg in call["multi_qi"]:
+        assert arg["text"] == "\x01" * adapter.MAX_SHOWN_TEXT + "..."
+        assert arg["local"] == "\x01" * 128 and arg["progid"] == "\x01" * 128
+
+
 def test_resolve_guids_answers_fit_the_response_limit(cgr_registry):
     registry = cgr_registry(max_response_bytes=SMALL_RESPONSE)
     many_keys = "{64440492-4C8B-11D1-8B70-080036B11A03}"  # a format ID with dozens of property keys

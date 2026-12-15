@@ -354,6 +354,73 @@ def test_pages_are_shortened_to_the_response_size_limit(plugin_registry):
     assert any("to stay within the server's response size limit" in item for item in variables["warnings"])
 
 
+def test_a_lone_alert_larger_than_the_response_limit_is_shortened(plugin_registry):
+    """One alert whose arguments alone exceed the smallest response limit still answers with data."""
+    registry = plugin_registry("dataflow-labels", max_response_bytes=64 * 1024)
+    labels = [f"label {n:02d} " + "x" * 52 for n in range(16)]
+    rules = {"version": 1, "labels": [{"name": name} for name in labels], "sinks": []}
+    analysis = {
+        "functions": [{"address": "0x1000", "name": "main"}],
+        "defs": [{"function": "0x1000", "var": "x#1", "kind": "const", "address": "0x1004"}],
+        "call_sites": [{"function": "0x1000", "address": "0x1008", "callee_name": "sink", "args": [["x#1"]] * 96}],
+    }
+    result = registry.dispatch(SCAN, {
+        "analysis": analysis,
+        "rules": rules,
+        "manual_sources": [{"address": "0x1004", "label": name} for name in labels],
+        "manual_sinks": [{"address": "0x1008"}],
+        "max_labeled_variables": 0,
+    })
+    assert result["ok"] is True, result["error"]
+    page = result["data"]["alerts"]
+    assert page["total"] == 1 and page["returned"] == 1
+    alert = page["items"][0]
+    assert alert["address"] == "0x1008" and alert["rule"]["manual"] is True
+    assert 1 <= len(alert["arguments"]) < 96 and alert["traces"] == []
+    assert result["meta"]["truncated"] is True
+    assert any("0x1008 alone exceeds the server's response size limit" in item for item in result["warnings"])
+
+
+def test_diagnostics_are_bounded_by_the_response_limit(plugin_registry):
+    """A thousand unmatched manual sources no longer push a small response over its limit."""
+    registry = plugin_registry("dataflow-labels", max_response_bytes=64 * 1024)
+    labels = [f"{n}" + "y" * 63 for n in range(4)]
+    rules = {"version": 1, "labels": [{"name": name} for name in labels], "sinks": []}
+    sources = [{"address": hex(0x900000 + n), "label": labels[n % 4]} for n in range(adapter.MAX_MANUAL)]
+    result = registry.dispatch(SCAN, {"analysis": PROGRAM, "rules": rules, "manual_sources": sources})
+    assert result["ok"] is True, result["error"]
+    unmatched = result["data"]["diagnostics"]["unmatched_manual_sources"]
+    assert 1 <= len(unmatched) < adapter.MAX_MANUAL
+    assert unmatched[0] == {"address": "0x900000", "label": labels[0], "target": "defs", "index": None}
+    assert result["meta"]["truncated"] is True
+    assert any(f"{adapter.MAX_MANUAL} manual source(s) matched no variable" in item for item in result["warnings"])
+    assert any(f"only {len(unmatched)} of {adapter.MAX_MANUAL} unmatched manual sources" in item
+               for item in result["warnings"])
+
+
+def test_building_the_model_checks_for_cancellation_per_variable(plugin_registry):
+    """Variables carried by few items (here the returns of three functions) still reach a cancellation check."""
+    from bn_orchestrator.adapters.base import CallContext
+    from bn_orchestrator.errors import CallCancelledError
+
+    plugin_registry("dataflow-labels")  # skips without a dataflow-labels checkout
+    core = {name: plugins.import_core("dataflow-labels", "dataflow_labels", name) for name in ("errors", "models")}
+    analysis = {
+        "functions": [{"address": hex(0x1000 * (n + 1)), "returns": [f"r{index}#1" for index in range(adapter.MAX_OPERANDS)]}
+                      for n in range(3)],
+        "defs": [],
+    }
+    ctx = CallContext(SCAN, "bn_analysis")
+    adapter._build_program(core, analysis, ctx)  # not cancelled: the model builds
+    ctx.cancel_event.set()
+    try:
+        adapter._build_program(core, analysis, ctx)
+    except CallCancelledError:
+        pass
+    else:
+        raise AssertionError("building 12288 variables never checked for cancellation")
+
+
 def test_offset_is_bounded(plugin_registry):
     error = error_of(scan(plugin_registry, offset=10**18))
     assert error["code"] == "invalid_input" and "offset" in error["message"]

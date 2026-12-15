@@ -155,7 +155,7 @@ def test_tool_specs_are_valid():
 
 def test_manifest_lists_exactly_the_tools():
     fragment = next(item for item in load_fragments() if item["plugin_id"] == "deep-search")
-    assert fragment["package"] == deep_search.PACKAGE and fragment["source"]["ref"] == "1.0.1"
+    assert fragment["package"] == deep_search.PACKAGE and fragment["source"]["ref"] == "1.0.2"
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in deep_search.TOOLS}
 
@@ -267,6 +267,23 @@ def test_find_bytes_group_beyond_the_kept_bytes(ds, tmp_path):
     item = data["matches"]["items"][0]
     assert item["length"] == 5001 and item["complete"] is False and item["bytes"]["truncated"] is True
     assert item["groups"] == [{"group": 1, "name": None, "offset": 5000, "length": 1, "bytes": None}]
+
+
+def test_find_bytes_group_before_the_match_start_has_no_bytes(ds, tmp_path):
+    # a group captured inside a lookbehind lies before the match: its span is negative, and slicing the
+    # match's bytes with it would show an empty or a wrong preview
+    path = write(tmp_path, "behind.bin", b"\x00\x00MZ\x90\x00")
+    data = ok(ds.dispatch(FIND_BYTES, {"path": path, "pattern": r"(?<=(MZ))\x90", "kind": "regex"}))
+    item = data["matches"]["items"][0]
+    assert item["file_offset"] == 4 and item["length"] == 1
+    assert item["groups"] == [{"group": 1, "name": None, "offset": -2, "length": 2, "bytes": None}]
+    data = ok(ds.dispatch(FIND_BYTES, {"path": path, "pattern": r"(?<=M(?=(Z\x90)))Z", "kind": "regex"}))
+    item = data["matches"]["items"][0]
+    assert item["file_offset"] == 3 and item["groups"][0]["offset"] == 0
+    assert item["groups"][0]["bytes"] is None  # the group runs past the one kept byte of the match
+    data = ok(ds.dispatch(FIND_BYTES, {"path": path, "pattern": r"(?<=(M(?=Z)))Z", "kind": "regex"}))
+    group = data["matches"]["items"][0]["groups"][0]
+    assert group["offset"] == -1 and group["length"] == 1 and group["bytes"] is None
 
 
 def test_find_bytes_pages_the_matches(ds, sample):
@@ -896,6 +913,30 @@ def test_pages_are_cut_to_fit_the_response_limit(ds_registry, tmp_path):
     assert page["returned"] < 1000 and page["truncated"] is True and page["next_offset"] == page["returned"]
     # the default page of the default limits fits without cutting
     assert ok(registry.dispatch(FIND_TEXT, {"analysis": {"lines": lines}, "query": "needle"}))["matches"]["returned"] == 100
+
+
+def test_page_budget_leaves_room_for_the_echoed_query(ds_registry, tmp_path):
+    # control characters JSON-escape to 6 bytes each: the echoed 4096-character query alone is about 24 KiB,
+    # which must come off the page's share instead of pushing the result over the 64 KiB limit
+    ds_registry()  # skips when the plugin checkout is missing
+    small = Registry(deep_search.TOOLS, Config(extension_paths=PLUGIN_ROOTS, allowed_roots=(str(tmp_path),),
+                                               include_timing=False, max_response_bytes=64 * 1024))
+    query = "\x01" * deep_search.MAX_QUERY_CHARS
+    lines = [{"address": index, "text": query, "function": 1} for index in range(20)]
+    result = small.dispatch(FIND_TEXT, {"analysis": {"lines": lines}, "query": query, "limit": 20})
+    data = ok(result)
+    assert data["query"]["text"] == query and data["complete"] is True
+    page = data["matches"]
+    assert page["total"] == 20 and 0 < page["returned"] < 20 and page["truncated"] is True
+    assert page["next_offset"] == page["returned"]
+    assert any(f"continue with offset={page['next_offset']}" in item for item in result["warnings"])
+    # the same holds for a long echoed canonical pattern and many echoed region ranges
+    regions = [{"address": hex(0xFFFF_0000_0000_0000 + index * 0x1000), "data_hex": "01" * 16} for index in range(256)]
+    pattern = "".join("(.)" for _ in range(16))
+    result = small.dispatch(FIND_MAPPED, {"analysis": {"regions": regions}, "pattern": pattern, "kind": "regex",
+                                          "limit": 1000})
+    page = ok(result)["matches"]
+    assert page["returned"] < page["total"] and page["truncated"] is True
 
 
 # ---------------------------------------------------------------------------

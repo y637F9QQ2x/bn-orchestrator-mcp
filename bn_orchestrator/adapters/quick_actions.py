@@ -573,7 +573,8 @@ def _edit_report(ctx: CallContext, args: Dict[str, Any], instruction: bytes, fil
         warnings.append(
             f"{literals.format_hex(new_value)} is stored as the same bytes as {literals.format_hex(old_value)} in "
             "every field wide enough for it (the field is sign- or zero-extended), so the instruction bytes would not "
-            "change; pass size to say how wide the constant is if the two values should differ"
+            "change; no byte-aligned field can tell the two values apart, so the plugin would re-assemble the "
+            "instruction instead (that needs Binary Ninja's assembler)"
         )
     elif new_value is not None and not unchanged and not candidate_rows:
         warnings.append(
@@ -687,8 +688,8 @@ def _next_use(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     by_lines = with_lines == len(parsed)
     if 0 < with_lines < len(parsed):
         warnings.append("only some uses carry a line, so all uses are ordered by address instead of by IL text")
-        if args.get("line") is not None:
-            warnings.append("line was ignored because the uses are ordered by address")
+    if not by_lines and args.get("line") is not None:
+        warnings.append("line was ignored because the uses are ordered by address")
     uses = []
     for address, expr, line in parsed:
         index = -1 if expr is None else expr

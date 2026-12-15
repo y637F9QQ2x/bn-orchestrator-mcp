@@ -291,8 +291,8 @@ COVERAGE_SUMMARY = _object(
             "items": _object({"id": INT, "name": TEXT_OR_NULL, "reason": {"type": "string"}}),
         },
         "slide": {"type": ["string", "null"], "pattern": "^[+-]0x[0-9a-f]+$"},
-        "profile": _object({"ranges": INT, "points": INT, "bytes": INT, "max_depth": INT}),
-        "outside": _object({"ranges": INT, "bytes": INT}),
+        "profile": _object({"ranges": INT, "points": INT, "bytes": INT_OR_NULL, "max_depth": INT}),
+        "outside": _object({"ranges": INT, "bytes": INT_OR_NULL}),
     }
 )
 
@@ -310,6 +310,19 @@ _MODULES = ("errors", "parsers", "pe", "matching", "profile", "index", "slide", 
 def _core(ctx: CallContext) -> SimpleNamespace:
     """The core sub-modules this adapter uses, imported lazily (plugin_unavailable when missing)."""
     return SimpleNamespace(**{name: ctx.import_core(PLUGIN_ID, PACKAGE, name) for name in _MODULES})
+
+
+def _cancellable(core: SimpleNamespace, ctx: CallContext, call: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run a core call with ``ctx.should_stop`` as its ``cancelled`` hook.
+
+    The core's ``OperationCancelled`` subclasses ``CoverageExplorerError``; it is turned into the precise
+    envelope error (timeout or cancelled) here, before a caller's handler could report it as bad input.
+    """
+    try:
+        return call(*args, cancelled=ctx.should_stop, **kwargs)
+    except core.errors.OperationCancelled:
+        ctx.check()  # raises the precise error: timeout or cancelled
+        raise
 
 
 def _basename(path: str) -> str:
@@ -353,7 +366,8 @@ def _parse_file(core: SimpleNamespace, ctx: CallContext, binary: Any, source_for
                 f"{binary.name} is not a coverage file the plugin reads (drcov, module+offset or address list): {exc}"
             ) from None
     try:
-        return core.parsers.parse_coverage(binary.data, base=base, name=name, source_format=fmt, strict=strict)
+        return _cancellable(core, ctx, core.parsers.parse_coverage, binary.data, base=base, name=name,
+                            source_format=fmt, strict=strict)
     except limit_error as exc:
         raise LimitExceededError(f"{binary.name} exceeds a limit of the coverage parser: {exc}") from None
     except parse_error as exc:
@@ -368,6 +382,17 @@ def _safe_size(value: int, ctx: CallContext) -> Optional[int]:
     """A size from the coverage file as an exact JSON number; ``None`` (with a warning) above 2**53-1."""
     if value > MAX_SAFE_INTEGER:
         ctx.warn("some coverage modules declare a size above 2**53-1 (a damaged module table); it is reported as null")
+        return None
+    return value
+
+
+def _safe_total(value: int, what: str, ctx: CallContext) -> Optional[int]:
+    """A byte total summed over coverage records as an exact JSON number; ``None`` (with a warning) above 2**53-1.
+
+    Text drcov records carry sizes up to 2**32-1, so a large hostile file can sum past the JSON-safe range.
+    """
+    if value > MAX_SAFE_INTEGER:
+        ctx.warn(f"the {what} byte total exceeds 2**53-1 (implausibly large record sizes); it is reported as null")
         return None
     return value
 
@@ -435,7 +460,8 @@ PARSE_DATA_SCHEMA = {
         "drcov_version": INT_OR_NULL,
         "drcov_flavor": TEXT_OR_NULL,
         "module_table_version": INT_OR_NULL,
-        "records": _object({"total": INT, "sized": INT, "unsized": INT, "bytes": INT, "modules_with_records": INT}),
+        "records": _object({"total": INT, "sized": INT, "unsized": INT, "bytes": INT_OR_NULL,
+                            "modules_with_records": INT}),
         "modules": _page_schema(MODULE_ITEM),
     },
 }
@@ -464,7 +490,7 @@ def _parse_coverage(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
             "total": len(coverage.blocks),
             "sized": sized,
             "unsized": len(coverage.blocks) - sized,
-            "bytes": sum(block.size for block in coverage.blocks),
+            "bytes": _safe_total(sum(block.size for block in coverage.blocks), "record", ctx),
             "modules_with_records": sum(1 for item in modules if item["records"]),
         },
         "modules": ctx.page(modules, args["offset"], args["limit"]),
@@ -829,10 +855,11 @@ def _map_coverage(core: SimpleNamespace, ctx: CallContext, index: Any, target: A
         "profile": {
             "ranges": profile.range_count,
             "points": profile.point_count,
-            "bytes": profile.covered_size(),
+            "bytes": _safe_total(profile.covered_size(), f"covered ({label})", ctx),
             "max_depth": profile.max_depth(),
         },
-        "outside": {"ranges": len(outside), "bytes": sum(end - start for start, end in outside)},
+        "outside": {"ranges": len(outside),
+                    "bytes": _safe_total(sum(end - start for start, end in outside), f"outside ({label})", ctx)},
     }
     if outside:
         ctx.warn(
@@ -899,7 +926,7 @@ def _compute_coverage(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     index = _build_index(core, analysis, ctx)
     target = _target_module(core, analysis["binary"])
     profile, covered, summary = _map_coverage(core, ctx, index, target, args, binary)
-    rows = index.function_rows(covered, profile=profile)
+    rows = _cancellable(core, ctx, index.function_rows, covered, profile=profile)
     totals = core.exporters.summarize(rows, blocks=index.block_count, blocks_covered=len(covered))
     ordered = core.exporters.sorted_rows(rows, args["order"])
     if args["touched_only"]:
@@ -968,7 +995,7 @@ def _find_frontier(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     index = _build_index(core, analysis, ctx)
     target = _target_module(core, analysis["binary"])
     _, covered, summary = _map_coverage(core, ctx, index, target, args, binary)
-    entries = index.frontier(covered, reach=True)  # sorted by block address
+    entries = _cancellable(core, ctx, index.frontier, covered, reach=True)  # sorted by block address
     ctx.check()
     if args["order"] == "reach":  # the order of the plugin's frontier report: most uncovered code behind first
         entries = sorted(entries, key=lambda entry: (-(entry.behind if entry.behind is not None else -1),
@@ -1059,7 +1086,11 @@ def _compute_set(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     algebra = core.algebra
     try:
         expression = algebra.format_expression(args["expression"])
-        result = algebra.evaluate(args["expression"], sets, universe=index.universe(), touched=index.touched)
+        result = algebra.evaluate(args["expression"], sets, universe=index.universe(), touched=index.touched,
+                                  cancelled=ctx.should_stop)
+    except core.errors.OperationCancelled:  # a subclass of CoverageExplorerError: a timeout, not a bad expression
+        ctx.check()  # raises the precise error: timeout or cancelled
+        raise
     except core.errors.CoverageExplorerError as exc:  # ExpressionError, UnknownSetError, EvaluationError
         raise InputError(f"the expression {args['expression']!r} cannot be evaluated: {exc}") from None
     ctx.check()

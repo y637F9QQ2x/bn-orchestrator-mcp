@@ -582,6 +582,67 @@ def test_find_paths_are_cut_to_the_response_limit(cp):
     assert result["meta"]["truncated"] is True and any("lower k to" in item for item in result["warnings"])
 
 
+def long_chain(count):
+    """Functions 1..count, each calling the next, with names near the schema maximum."""
+    functions = [long_named(index, "c") for index in range(1, count + 1)]
+    edges = [{"caller": index, "callee": index + 1} for index in range(1, count)]
+    return {"edges": edges, "functions": functions}
+
+
+def test_find_paths_with_one_oversized_path_is_truncated_not_failed(cp):
+    """A single path larger than the listing budget is left out instead of failing the call (limit_exceeded)."""
+    analysis = long_chain(70)  # one path of 70 nodes with ~1 KiB names: more than the whole 64 KiB response
+    result = cp(max_response_bytes=SMALL_RESPONSE).dispatch(
+        "call-paths.find_paths", {"analysis": analysis, "source": 1, "target": 70, "max_depth": 80})
+    data = ok(result)
+    assert data["paths"] == [] and data["shortest"]["length"] == 69 and data["reach"] is None
+    assert result["meta"]["truncated"] is True
+    assert any("alone does not fit the response size limit" in item for item in result["warnings"])
+    assert ok(cp().dispatch("call-paths.find_paths", {"analysis": analysis, "source": 1, "target": 70,
+                                                      "max_depth": 80}))["paths"][0]["length"] == 69
+
+
+def test_find_sinks_page_entry_that_alone_does_not_fit_is_left_out(cp):
+    analysis = long_chain(70)
+    arguments = {"analysis": analysis, "source": 1, "sinks": {"names": [analysis["functions"][-1]["name"]]},
+                 "max_depth": 80}
+    result = cp(max_response_bytes=SMALL_RESPONSE).dispatch("call-paths.find_sinks", arguments)
+    page = ok(result)["reachable"]
+    assert page["total"] == 1 and page["returned"] == 0 and page["items"] == []
+    assert page["truncated"] is True and page["next_offset"] == 0
+    assert any("at offset=0 alone does not fit" in item for item in result["warnings"])
+
+
+def test_redundant_list_is_cut_to_the_response_limit(cp):
+    """100 same-name wrapper sinks with long names: the redundant list is fitted instead of failing the call."""
+    name = "w" * 1000
+    edges, functions = [], [{"address": 1, "name": "main"}]
+    for index in range(call_paths.MAX_REDUNDANT_SHOWN):
+        wrapper, target = 0x100 + index, 0x10000 + index
+        edges += [{"caller": 1, "callee": wrapper}, {"caller": wrapper, "callee": target}]
+        functions += [{"address": wrapper, "name": name}, {"address": target, "name": name}]
+    analysis = {"edges": edges, "functions": functions}
+    arguments = {"analysis": analysis, "source": 1, "sinks": {"names": [name]}}
+    full = ok(cp().dispatch("call-paths.find_sinks", arguments))
+    assert full["redundant"]["count"] == 100 and len(full["redundant"]["items"]) == 100
+    result = cp(max_response_bytes=SMALL_RESPONSE).dispatch("call-paths.find_sinks", arguments)
+    data = ok(result)
+    assert data["redundant"]["count"] == 100 and 1 <= len(data["redundant"]["items"]) < 100
+    shown = addresses(data["redundant"]["items"])
+    assert shown == addresses(full["redundant"]["items"])[:len(shown)]
+    assert 1 <= data["reachable"]["returned"] and result["meta"]["truncated"] is True
+    assert any(f"redundant lists the first {len(data['redundant']['items'])} of 100" in item
+               for item in result["warnings"])
+    connections = cp(max_response_bytes=SMALL_RESPONSE).dispatch(
+        "call-paths.find_connections",
+        {"analysis": {"edges": edges + [{"caller": 1, "callee": 0x9000}],
+                      "functions": functions + [{"address": 0x9000, "name": "recv"}]},
+         "sources": INPUTS, "sinks": {"names": [name]}},
+    )
+    assert ok(connections)["redundant"]["count"] == 100
+    assert len(connections["data"]["redundant"]["items"]) < 100
+
+
 def test_only_the_requested_page_is_rendered(cp, monkeypatch):
     rendered = []
     original = call_paths._Graph.nodes

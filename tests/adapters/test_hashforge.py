@@ -541,6 +541,46 @@ def test_table_scan_honours_the_deadline(plugin_registry, monkeypatch, tmp_path)
     assert error_code(result) == "timeout"
 
 
+def test_uint64_scan_without_resolvable_words_is_cancellable(plugin_registry, monkeypatch, tmp_path):
+    """Words above 32 bits never reach the resolve callback, so only the core's should_stop can stop the scan."""
+    registry = plugin_registry(PLUGIN)
+    real_scanner = plugins.import_core(PLUGIN, "hashforge", "scanner")
+    event = threading.Event()
+    seen = []
+
+    def cancelled_while_scanning(data, word_size, resolve, **kwargs):
+        seen.append(sorted(kwargs))
+        event.set()  # the client cancels once the scan has started
+        return real_scanner.scan_tables_with(data, word_size, resolve, **kwargs)
+
+    patch_module(monkeypatch, "scanner", scan_tables_with=cancelled_while_scanning)
+    # every uint64 word is 0xffffffffffffffff: more than one poll interval of words, none of them resolved
+    path = write(tmp_path, "ff.bin", b"\xff" * (real_scanner.POLL_WORDS * 8 * 2))
+    result = registry.dispatch("hashforge.find_tables", {"path": path, "algorithms": ["ror13"], "exports": EXPORTS,
+                                                         "word_sizes": [8], "unaligned": True}, cancel_event=event)
+    assert error_code(result) == "cancelled"  # not a partial scan reported as complete
+    assert seen and "should_stop" in seen[0]
+
+
+def test_list_exports_hashing_is_cancellable(plugin_registry, monkeypatch, tmp_path):
+    registry = plugin_registry(PLUGIN)
+    real_exports = plugins.import_core(PLUGIN, "hashforge", "pe_exports")
+    event = threading.Event()
+    seen = []
+
+    def cancelled_after_parsing(data, **kwargs):
+        seen.append(sorted(kwargs))
+        parsed = real_exports.parse_pe_exports(data, **kwargs)
+        event.set()  # the client cancels while the page is hashed
+        return parsed
+
+    patch_module(monkeypatch, "pe_exports", parse_pe_exports=cancelled_after_parsing)
+    path = write(tmp_path, "synth.dll", build_export_dll())
+    result = registry.dispatch("hashforge.list_exports", {"path": path, "algorithms": ["ror13"]}, cancel_event=event)
+    assert error_code(result) == "cancelled"
+    assert seen == [["check"]]  # the parse itself polls the call's check too
+
+
 # ---------------------------------------------------------------------------
 # hashforge.find_tables
 # ---------------------------------------------------------------------------

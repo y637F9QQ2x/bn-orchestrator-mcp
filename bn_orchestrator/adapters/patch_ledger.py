@@ -31,9 +31,11 @@ Patch files are untrusted, and several core operations are quadratic in
 stacked patches (a 10 MB JSON ledger can stack 200 000 patches on one byte).
 The adapter therefore counts overlapping pairs before ``detect_conflicts``
 materialises them, refuses overlap clusters above ``MAX_OVERLAP_CLUSTER`` for
-layering, hands ``PatchManager`` whole clusters batch by batch (same result,
-cancellable between batches), maps patches through segments in cancellable
-slices, and caps diffs at exactly ``MAX_DIFF_RUNS`` runs.
+layering, hands ``with_base_originals`` whole clusters batch by batch (same
+result, cancellable between batches), runs ``reconcile`` once with a
+cancellation checkpoint (its flag search shares one budget per call), bounds
+the pieces and steps of mapping patches through segments before running it in
+cancellable slices, and caps diffs at exactly ``MAX_DIFF_RUNS`` runs.
 """
 
 from __future__ import annotations
@@ -94,11 +96,14 @@ MAX_CONFLICT_PAIRS = 100_000
 MAX_OVERLAP_CLUSTER = 512
 #: Work units (see ``_cluster_work``) handed to one ``PatchManager`` between cancellation checks.
 LAYER_BATCH_WORK = 200_000
-#: Patch x segment steps of one ``core.resolve`` / ``resolve_from_file`` call between cancellation checks.
+#: Piece x segment steps of one ``core.resolve`` / ``resolve_from_file`` call between cancellation checks.
 RESOLVE_BATCH_WORK = 262_144
-#: Most patch x segment steps of mapping one call's patches (the core scans the segments for every patch;
-#: Binary Ninja views have tens of segments, so this only stops pathological inputs, quickly).
+#: Most patch x segment (and piece x segment) steps of mapping one call's patches (the core scans the segments
+#: for every piece; Binary Ninja views have tens of segments, so this only stops pathological inputs, quickly).
 MAX_RESOLVE_WORK = 64_000_000
+#: Most pieces mapping one call's patches may produce (the core splits a patch at every segment edge inside
+#: it); patch_ledger.core.formats.MAX_PATCHES, the readers' own cap.
+MAX_RESOLVED_PATCHES = 200_000
 #: Patches per cancellation check in plain per-patch loops.
 CHECK_EVERY = 4096
 #: Most segments a caller may supply (Binary Ninja views have tens).
@@ -495,11 +500,26 @@ def _layer_batches(core: Any, patches: Sequence[Any]) -> List[List[int]]:
     return batches
 
 
+def _boundaries(segments: Sequence[Any], from_file: bool) -> List[int]:
+    """Sorted distinct segment edges in one location space (the only places the core cuts a patch)."""
+    if from_file:
+        edges = {edge for segment in segments if segment.size for edge in (segment.file_offset, segment.file_end)}
+    else:
+        edges = {edge for segment in segments if segment.size for edge in (segment.vaddr, segment.vend)}
+    return sorted(edges)
+
+
 def _resolve(ctx: CallContext, function: Callable[..., List[Any]], patches: Sequence[Any],
-             segments: Sequence[Any]) -> List[Any]:
+             segments: Sequence[Any], *, from_file: bool = False) -> List[Any]:
     """``function(patches, segments)`` (``core.resolve`` / ``resolve_from_file``) in cancellable slices.
 
     Both handle every patch on its own, so slicing changes nothing but the ids of split-off pieces (random).
+    ``from_file`` says that ``function`` maps every patch by its file offset (``resolve_from_file``); else a
+    complete patch is kept and the others are mapped from the location they have (``resolve``).
+
+    The core splits a patch at every segment edge inside it and scans the segments for every piece, so the
+    pieces (an upper bound, counted with a binary search per patch) are bounded by
+    :data:`MAX_RESOLVED_PATCHES` and pieces x segments by :data:`MAX_RESOLVE_WORK` before the core runs.
     """
     work = len(patches) * len(segments)
     if work > MAX_RESOLVE_WORK:
@@ -508,11 +528,48 @@ def _resolve(ctx: CallContext, function: Callable[..., List[Any]], patches: Sequ
             f"(at most {MAX_RESOLVE_WORK} patch x segment steps); pass only the segments that hold the patches",
             details={"patches": len(patches), "segments": len(segments), "max_steps": MAX_RESOLVE_WORK},
         )
-    step = max(1, RESOLVE_BATCH_WORK // (len(segments) + 1))
+    by_file = _boundaries(segments, True)
+    by_address = by_file if from_file else _boundaries(segments, False)
+    per_piece = len(segments) + 1
+    costs: List[int] = []
+    pieces = 0
+    for number, patch in enumerate(patches):
+        if number % CHECK_EVERY == 0:
+            ctx.check()
+        if not from_file and patch.has_addr and patch.has_file_offset:
+            count = 1  # kept as it is
+        else:
+            on_file = from_file or not patch.has_addr
+            start, edges = (patch.file_offset, by_file) if on_file else (patch.addr, by_address)
+            count = bisect.bisect_left(edges, start + patch.size) - bisect.bisect_right(edges, start) + 1
+        pieces += count
+        costs.append(count * per_piece)
+    if pieces > MAX_RESOLVED_PATCHES:
+        raise LimitExceededError(
+            f"mapping {len(patches)} patches through {len(segments)} segments could split them into {pieces} "
+            f"pieces (at most {MAX_RESOLVED_PATCHES}); pass only the segments that hold the patches",
+            details={"patches": len(patches), "segments": len(segments), "pieces": pieces,
+                     "max_pieces": MAX_RESOLVED_PATCHES},
+        )
+    steps = sum(costs)
+    if steps > MAX_RESOLVE_WORK:
+        raise LimitExceededError(
+            f"mapping {len(patches)} patches through {len(segments)} segments is too much work for one call "
+            f"({steps} piece x segment steps, at most {MAX_RESOLVE_WORK}); pass only the segments that hold the "
+            "patches",
+            details={"patches": len(patches), "segments": len(segments), "steps": steps,
+                     "max_steps": MAX_RESOLVE_WORK},
+        )
     result: List[Any] = []
-    for start in range(0, len(patches), step):
+    start = 0
+    while start < len(patches):
         ctx.check()
-        result.extend(function(patches[start:start + step], segments))
+        stop, batch = start + 1, costs[start]
+        while stop < len(patches) and batch + costs[stop] <= RESOLVE_BATCH_WORK:
+            batch += costs[stop]
+            stop += 1
+        result.extend(function(patches[start:stop], segments))
+        start = stop
     return result
 
 
@@ -799,7 +856,7 @@ def _diff(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
             break
     patches = core.coalesce(found)  # runs split at chunk boundaries are joined again, as in bn_adapter.scan_view
     if segments is not None:
-        patches = _resolve(ctx, core.resolve_from_file, patches, segments)
+        patches = _resolve(ctx, core.resolve_from_file, patches, segments, from_file=True)
     if not old:
         ctx.warn("both files are empty")
     elif not patches:
@@ -983,15 +1040,14 @@ def _verify(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
         return data[start:start + patch.size]
 
     flags = [patch.enabled for patch in patches]
-    # PatchManager(patches).reconcile(read), one batch of whole overlap clusters at a time (the result is the
-    # same: reconcile resolves every cluster on its own); it sets each patch's flag to what the bytes show
-    drifted: Set[str] = set()
-    unreadable: Set[str] = set()
-    for batch in _layer_batches(core, patches):
-        ctx.check()
-        result = core.PatchManager([patches[index] for index in batch]).reconcile(read)
-        drifted.update(result.drifted)
-        unreadable.update(result.unreadable)
+    # PatchManager(patches).reconcile(read) in one call, as the plugin runs it: the flag search of overlap
+    # clusters shares one budget across the whole call, so batching would change the result.  Oversized
+    # clusters are refused first; the checkpoint keeps the call cancellable.  It sets each patch's flag to
+    # what the bytes show.
+    _layer_batches(core, patches)
+    result = core.PatchManager(patches).reconcile(read, checkpoint=ctx.check)
+    drifted: Set[str] = set(result.drifted)
+    unreadable: Set[str] = set(result.unreadable)
     states = [_STATES[report.patch_state(patch, drifted, unreadable)] for patch in patches]
     counts = {name: states.count(name) for name in ("applied", "original", "modified", "unreadable")}
     page = ctx.page(patches, args["offset"], args["limit"])

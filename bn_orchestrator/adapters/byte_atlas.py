@@ -328,8 +328,24 @@ def _shannon_entropy(entropy: Any, data: bytes, ctx: CallContext) -> float:
     counts: "collections.Counter[int]" = collections.Counter()
     for start in range(0, len(data), _HISTOGRAM_STEP):
         ctx.check()
-        counts.update(data[start:start + _HISTOGRAM_STEP])
+        counts.update(bytes(data[start:start + _HISTOGRAM_STEP]))
     return from_counts(counts.values(), len(data), table())
+
+
+def _class_histogram(entropy: Any, data: Any, ctx: CallContext) -> Tuple[int, ...]:
+    """``entropy.class_histogram(data)``, with the bytes classified and counted in steps (the GIL is released
+    between them, the deadline is checked, and no full-size copy of the range is made).
+
+    Each count is a plain sum over the bytes, so summing the counts of the steps gives the identical result.
+    """
+    if len(data) <= _HISTOGRAM_STEP:
+        return tuple(entropy.class_histogram(data))
+    totals: List[int] = []
+    for start in range(0, len(data), _HISTOGRAM_STEP):
+        ctx.check()
+        counts = entropy.class_histogram(data[start:start + _HISTOGRAM_STEP])
+        totals = [a + b for a, b in zip(totals, counts)] if totals else list(counts)
+    return tuple(totals)
 
 
 def _compute_entropy(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
@@ -340,10 +356,11 @@ def _compute_entropy(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     regions = ctx.import_core(PLUGIN_ID, PACKAGE, "regions")
     statistics = ctx.import_core(PLUGIN_ID, PACKAGE, "statistics")
     data = ctx.binary.data
-    piece = data if (start, length) == (0, len(data)) else data[start:start + length]
+    # a view, not a copy: the range may be as large as the file-size cap
+    piece = data if (start, length) == (0, len(data)) else memoryview(data)[start:start + length]
     block, width = args["block"], args["columns"]
     bits = _shannon_entropy(entropy, piece, ctx)
-    classes = entropy.class_histogram(piece)
+    classes = _class_histogram(entropy, piece, ctx)
     ctx.check()
     chart = profile.EntropyProfile(length, width)
     # The plugin fills its entropy chart from the region scan (relative scores, so a short trailing block is merged

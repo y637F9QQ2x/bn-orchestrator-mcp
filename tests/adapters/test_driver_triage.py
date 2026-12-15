@@ -22,7 +22,7 @@ import pytest
 
 from bn_orchestrator import plugins
 from bn_orchestrator.adapters import driver_triage as dt
-from bn_orchestrator.adapters.base import StrictValidator
+from bn_orchestrator.adapters.base import CallContext, StrictValidator
 from bn_orchestrator.config import Config
 from bn_orchestrator.manifest import load_fragments
 from bn_orchestrator.registry import Registry
@@ -243,7 +243,7 @@ def test_tool_specs_are_valid():
 
 def test_manifest_fragment_matches_the_tools():
     fragment = next(item for item in load_fragments() if item["plugin_id"] == "driver-triage")
-    assert fragment["package"] == "driver_triage" and fragment["source"]["ref"] == "1.0.1"
+    assert fragment["package"] == "driver_triage" and fragment["source"]["ref"] == "1.0.2"
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in dt.TOOLS}
     path = os.path.join(os.path.dirname(dt.__file__), "..", "manifest", "driver-triage.json")
@@ -967,6 +967,106 @@ def test_real_driver_tables_are_not_pointer_arrays(dt_registry):
             codes = [int(entry["code"], 16) for entry in table["entries"]]
             assert len(set(codes)) == len(codes) and len({code >> 16 for code in codes}) == 1
             assert all(entry["handler"] is not None for entry in table["entries"])
+
+
+def test_find_ioctl_tables_honours_cancellation_inside_a_section_scan(reg, tmp_path, monkeypatch):
+    """The core's table scan polls the call's deadline/cancel check: one section scan cannot outlive the call."""
+    path = write(tmp_path, "kmdf.sys", build_driver())
+    tables_core = plugins.import_core(dt.PLUGIN_ID, dt.PACKAGE, "tables")
+    real_scan = tables_core.scan_ioctl_tables
+    inside = {"scan": False}
+
+    def scan(*args, **kwargs):
+        inside["scan"] = True
+        try:
+            return real_scan(*args, **kwargs)
+        finally:
+            inside["scan"] = False
+
+    real_check = CallContext.check
+
+    def check(self):
+        if inside["scan"]:  # cancelled while the core scans one section
+            self.cancel_event.set()
+        real_check(self)
+
+    monkeypatch.setattr(tables_core, "scan_ioctl_tables", scan)
+    monkeypatch.setattr(CallContext, "check", check)
+    assert code_of(reg.dispatch("driver-triage.find_ioctl_tables", {"path": path})) == "cancelled"
+
+
+def test_scan_passes_the_check_to_the_kmdf_search(reg, tmp_path, monkeypatch):
+    path = write(tmp_path, "kmdf.sys", build_driver())
+    wdf = plugins.import_core(dt.PLUGIN_ID, dt.PACKAGE, "wdf")
+    seen: Dict[str, List[object]] = {"find_utf16_string": [], "scan_wdf_bind_info": []}
+    for name in seen:
+        real = getattr(wdf, name)
+
+        def spy(*args, _real=real, _name=name, **kwargs):
+            seen[_name].append(kwargs.get("check"))
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(wdf, name, spy)
+    assert ok(reg.dispatch("driver-triage.scan", {"path": path}))["kmdf"]["bind_info_address"] == "0x140003000"
+    for name, checks in seen.items():
+        assert checks and all(callable(item) for item in checks), name
+
+
+def test_scan_ignores_a_bind_info_beyond_the_address_space(reg, tmp_path):
+    """The KMDF string fits the 64-bit address space but the WDF_BIND_INFO lies past 2**64: no internal error."""
+    base = (1 << 64) - 0x3100  # .data (RVA 0x3000) starts 0x100 below 2**64; its offset 0x100 is at 2**64
+    image = bytearray(build_driver(image_base=base, kmdf=False, table=False))
+    image[RDATA_FILE + 0x400:RDATA_FILE + 0x400 + 24] = "KmdfLibrary\0".encode("utf-16-le")
+    data_file = RDATA_FILE + 0x600  # file offset of .data (RVA 0x3000)
+    struct.pack_into("<IIQIIIIQQ", image, data_file + 0x100, 0x30, 0, base + 0x2400, 1, 15, 0, 0x1BB, base + 0x3000,
+                     0)
+    result = reg.dispatch("driver-triage.scan", {"path": write(tmp_path, "wrap.sys", bytes(image))})
+    data = ok(result)
+    assert data["kmdf"] is None and data["pe"]["image_base"] == hex(base)
+    assert any("no WDF_BIND_INFO" in item for item in result["warnings"])
+
+
+def test_find_ioctl_tables_keeps_genuine_tables_of_a_low_based_x64_image(reg, tmp_path):
+    """Zero-extended codes of an x64 image based below 4 GiB fall inside the image range: they are not pointers."""
+    base = 0x10000
+    image = bytearray(build_driver(image_base=base, kmdf=False))
+    struct.pack_into("<I", image, OPTIONAL_AT + 56, 0x300000)  # SizeOfImage: the image spans the codes 0x2220xx
+    result = reg.dispatch("driver-triage.find_ioctl_tables", {"path": write(tmp_path, "low64.sys", bytes(image))})
+    data = ok(result)
+    assert data["handler_check"] == "pdata" and data["pointer_runs_rejected"] == 0
+    assert [t["base"] for t in data["tables"]["items"]] == ["0x12480"]
+    assert [e["code"] for e in data["tables"]["items"][0]["entries"]] == ["0x00222003", "0x00222007", "0x0022200b"]
+
+
+def test_is_executable_va_matches_the_section_table_without_walking_it(reg, monkeypatch):
+    plugins.configure(PLUGIN_ROOTS)
+    pe = plugins.import_core(dt.PLUGIN_ID, dt.PACKAGE, "pe")
+    image = bytearray(build_driver(pdata=False))
+    table_at = OPTIONAL_AT + struct.unpack_from("<H", image, 0x40 + 4 + 16)[0]
+    extra = [(0x8000, 0x800, 0x60000020), (0x8400, 0x1000, 0x20000000), (0xA000, 0x100, 0x40000040),
+             (0xC000, 0x0, 0x00000020), (0xD000, 0x200, 0x00000020)]
+    for index, (rva, size, characteristics) in enumerate(extra, start=3):
+        struct.pack_into("<8sIIIIIIHHI", image, table_at + 40 * index, b".x", size, rva, 0, 0, 0, 0, 0, 0,
+                         characteristics)
+    struct.pack_into("<H", image, 0x40 + 4 + 2, 3 + len(extra))
+    raw = bytes(image)
+    pe_image = dt._PeImage(raw, pe.parse_pe_header(raw), "spans.sys")
+    base = pe_image.image_base
+    probes = [base + rva for rva in (-1, 0, 0xFFF, 0x1000, 0x11FF, 0x1200, 0x2000, 0x7FFF, 0x8000, 0x87FF, 0x8800,
+                                     0x93FF, 0x9400, 0xA000, 0xC000, 0xD000, 0xD1FF, 0xD200)]
+    expected = [any(s.executable and s.contains(va - base) for s in pe_image.sections) for va in probes]
+    assert expected == [False, False, False, True, True, False, False, False, True, True, True, True, False, False,
+                        False, True, True, False]
+    walks = {"count": 0}
+    real_contains = dt._Section.contains
+
+    def contains(self, rva):
+        walks["count"] += 1
+        return real_contains(self, rva)
+
+    monkeypatch.setattr(dt._Section, "contains", contains)
+    assert [pe_image.is_executable_va(va) for va in probes] == expected
+    assert walks["count"] == 0  # one bisect per call, not a walk over up to MAX_SECTIONS sections
 
 
 def test_find_ioctl_tables_caps_listed_entries(reg, tmp_path):

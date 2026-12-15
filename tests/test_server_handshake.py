@@ -293,19 +293,54 @@ async def test_busy_server_reports_waiting_for_a_worker(monkeypatch):
     assert "no worker became free within 0.3 s (1 tool calls were already running)" in second["error"]["message"]
 
 
+class SlowReleaseSlots(ConcurrencySlots):
+    """One slot whose release waits for ``go``: the worker has ended but has not yet signalled that it finished."""
+
+    def __init__(self):
+        super().__init__(1)
+        self.releasing = threading.Event()
+        self.go = threading.Event()
+        self.released = threading.Event()
+
+    def release(self):
+        self.releasing.set()
+        self.go.wait(10)
+        super().release()
+        self.released.set()
+
+
 async def test_a_call_that_ends_as_it_is_abandoned_is_not_recorded(monkeypatch):
-    async def ends_then_times_out(event):  # the worker finishes just as the hard limit fires
-        while not event.is_set():
-            await anyio.sleep(0.001)
+    slots = SlowReleaseSlots()
+
+    async def ends_then_times_out(event):  # the worker ends just as the hard limit fires, before it signals
+        assert await anyio.to_thread.run_sync(slots.releasing.wait, 10)
         raise TimeoutError
 
     monkeypatch.setattr(server_module, "_wait_for", ends_then_times_out)
     tool = sleeper("hashforge.nap", 0)
     registry = Registry([tool], Config(include_timing=False))
-    slots = ConcurrencySlots(1)
     envelope = await run_tool(registry, tool, {}, slots)
+    slots.go.set()
+    assert await anyio.to_thread.run_sync(slots.released.wait, 10)
     assert envelope["error"]["code"] == "timeout"
     assert registry.abandoned.snapshot() == []  # it ended: nothing holds a worker
+    assert slots.try_acquire()
+
+
+async def test_a_call_that_finished_as_the_hard_limit_fires_keeps_its_result(monkeypatch):
+    async def finishes_then_times_out(event):  # the worker finished during the last poll before the hard limit
+        while not event.is_set():
+            await anyio.sleep(0.001)
+        raise TimeoutError
+
+    monkeypatch.setattr(server_module, "_wait_for", finishes_then_times_out)
+    tool = define_tool(name="hashforge.quick", title="Quick", description="Quick.", requirement=NONE,
+                       input_schema=object_schema({}), impl=lambda args, ctx: "done")
+    registry = Registry([tool], Config(include_timing=False))
+    slots = ConcurrencySlots(1)
+    envelope = await run_tool(registry, tool, {}, slots)
+    assert envelope["ok"] is True and envelope["data"] == "done"  # the completed result is not thrown away
+    assert registry.abandoned.snapshot() == []
     assert slots.try_acquire()
 
 

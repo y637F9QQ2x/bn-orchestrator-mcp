@@ -87,6 +87,7 @@ MIN_CONSTANT = -(1 << 63)  # most negative constant argument (taken modulo the a
 CONSTANT_PATTERN = r"^-?(0[xX][0-9a-fA-F]{1,16}|[0-9]{1,20})$"
 RESPONSE_SHARE = 0.75  # share of the server's response limit one page of decoded strings may use
 MAX_SITE_OUTCOMES = 4096  # decoded strings remembered per call (call sites passing the same string decode alike)
+MAX_REMEMBERED_BYTES = MAX_MEMORY_BYTES  # resolved key bytes (and bound recipes) remembered per call
 _CHECK_EVERY = 64
 _SAFE_INT = (1 << 53) - 1
 
@@ -734,15 +735,48 @@ def _resolver(core: Any, site: _Site, memory: _Memory) -> Callable[[Any, Any], A
     return resolve
 
 
+class _Decoded:
+    """What a call site keeps of its core outcome: the curated result and the flags the counts need, never the
+    encoded or decoded bytes (up to max_length each per site, which thousands of sites would multiply)."""
+
+    __slots__ = ("ok", "plausible", "address", "item")
+
+    def __init__(self, core: Any, outcome: Any) -> None:
+        self.ok = outcome.ok
+        self.plausible = bool(outcome.plausible)
+        self.address = outcome.address
+        self.item = _outcome(core, outcome)
+
+
+class _Remembered:
+    """Bound pipelines and decoded strings one decode_call_sites call reuses, within MAX_REMEMBERED_BYTES of
+    resolved key bytes (and bound recipes) and MAX_SITE_OUTCOMES strings."""
+
+    def __init__(self) -> None:
+        self.pipelines: Dict[Tuple[Any, ...], Any] = {}
+        self.outcomes: Dict[Tuple[Any, ...], Tuple[_Decoded, Optional[int]]] = {}
+        self.spare = MAX_REMEMBERED_BYTES
+
+    def take(self, cost: int) -> bool:
+        """Whether ``cost`` more bytes may be remembered (and reserve them)."""
+        if cost > self.spare:
+            return False
+        self.spare -= cost
+        return True
+
+
 def _decode_site(core: Any, site: _Site, pipeline: Any, memory: _Memory, args: Dict[str, Any], pointer_size: int,
-                 endian: str, cache: Dict[Tuple[Any, ...], Any],
-                 decoded: Dict[Tuple[Any, ...], Tuple[Any, Optional[int]]]) -> Tuple[Any, Optional[int]]:
+                 endian: str, remembered: _Remembered) -> Tuple[_Decoded, Optional[int]]:
     """Decode the string passed at ``site``: ``(outcome, address of its encoded bytes)`` -- as the plugin does."""
+
+    def failed(address: Optional[int], message: str) -> Tuple[_Decoded, Optional[int]]:
+        return _Decoded(core, _failed(core, address, message)), None
+
     pointer_index = args["pointer_index"]
     address = site.constant(pointer_index)
     here = hex_address(site.address)
     if address is None:
-        return _failed(core, None, f"argument {pointer_index} is not a constant at {here}"), None
+        return failed(None, f"argument {pointer_index} is not a constant at {here}")
     layout = args["layout"]
     source = _source(args, require_length=False)
     max_length = source.get("max_length", core.extract.DEFAULT_MAX_LENGTH)
@@ -751,23 +785,23 @@ def _decode_site(core: Any, site: _Site, pipeline: Any, memory: _Memory, args: D
         table = address
         address = memory.pointer(table, pointer_size, endian)
         if address is None:
-            return _failed(core, None, f"no pointer at {hex_address(table)} in the supplied memory (argument "
-                                       f"{pointer_index} at {here})"), None
+            return failed(None, f"no pointer at {hex_address(table)} in the supplied memory (argument "
+                                f"{pointer_index} at {here})")
         if args["indirect"] == "ptr_len":
             record_length = memory.pointer(table + pointer_size, pointer_size, endian)
             if record_length is None:
-                return _failed(core, address, f"no length after the pointer at {hex_address(table)} in the supplied "
-                                              "memory"), None
+                return failed(address, f"no length after the pointer at {hex_address(table)} in the supplied memory")
     if "length_index" in args:
         record_length = site.constant(args["length_index"])
         if record_length is None:
-            return _failed(core, address, f"length argument {args['length_index']} is not a constant at {here}"), None
+            return failed(address, f"length argument {args['length_index']} is not a constant at {here}")
     if record_length is not None:
         total = record_length * args["length_unit"] + args["length_delta"]
         if not 1 <= total <= max_length:
             shown = str(record_length) if total == record_length else f"{record_length} ({total} bytes)"
-            return _failed(core, address, f"the string length {shown} is outside 1..{max_length} at {here}"), None
+            return failed(address, f"the string length {shown} is outside 1..{max_length} at {here}")
         layout, source = "fixed", {"length": total, "max_length": max(total, max_length)}
+    key_bytes = 0
     try:
         bound = pipeline
         key: Tuple[Any, ...] = ()
@@ -775,21 +809,24 @@ def _decode_site(core: Any, site: _Site, pipeline: Any, memory: _Memory, args: D
             resolve = _resolver(core, site, memory)
             key = tuple(value if isinstance(value, int) else bytes(value)
                         for value in (resolve(ref, None) for ref in pipeline.placeholders))
-            if key not in cache:
-                cache[key] = pipeline.bind(resolve)
-            bound = cache[key]
+            key_bytes = sum(len(value) for value in key if not isinstance(value, int))
+            bound = remembered.pipelines.get(key)
+            if bound is None:
+                bound = pipeline.bind(resolve)
+                if remembered.take(key_bytes + len(args["recipe"])):
+                    remembered.pipelines[key] = bound
         memo = (key, address, layout, tuple(sorted(source.items())))
-        if memo in decoded:  # the same string decoded with the same values: the same outcome
-            return decoded[memo]
+        if memo in remembered.outcomes:  # the same string decoded with the same values: the same outcome
+            return remembered.outcomes[memo]
         size = core.extract.window_size(layout, source.get("length"), source.get("max_length", max_length))
         start = address + core.extract.window_offset(layout)
         buffer = memory.read(start, size) if start >= 0 else b""
         if not buffer:
-            return _failed(core, address, f"no bytes at {hex_address(max(start, 0))} in the supplied memory (add a "
-                                          "block from bn_bytes_at)"), None
+            return failed(address, f"no bytes at {hex_address(max(start, 0))} in the supplied memory (add a block "
+                                   "from bn_bytes_at)")
         found = core.extract.extract(buffer, layout, **source)
     except core.errors.DecoderError as exc:
-        return _failed(core, address, str(exc)), None
+        return failed(address, str(exc))
     notes = []
     if not found.complete:
         if len(buffer) < size:
@@ -801,9 +838,9 @@ def _decode_site(core: Any, site: _Site, pipeline: Any, memory: _Memory, args: D
     options, _ = _threshold(core, args)
     outcome = core.engine.decode_bytes(bound, found.data, terminator=core.extract.effective_terminator(
         args["terminator"], layout), address=address, warnings=tuple(notes), **options)
-    result = (outcome, start + found.offset)
-    if len(decoded) < MAX_SITE_OUTCOMES:
-        decoded[memo] = result
+    result = (_Decoded(core, outcome), start + found.offset)
+    if len(remembered.outcomes) < MAX_SITE_OUTCOMES and remembered.take(key_bytes):
+        remembered.outcomes[memo] = result
     return result
 
 
@@ -818,12 +855,11 @@ def _decode_call_sites(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]
     sites = [_Site(index, entry, mask) for index, entry in enumerate(analysis["call_sites"])]
     if "length_index" not in args and args["indirect"] != "ptr_len":
         _source(args)  # a fixed layout without a length is an argument error, not one failure per site
-    cache: Dict[Tuple[Any, ...], Any] = {}
-    outcomes: Dict[Tuple[Any, ...], Tuple[Any, Optional[int]]] = {}
+    remembered = _Remembered()
     decoded = []
     for site in sites:
         ctx.check()  # every site: one string may take a while (up to max_length bytes, slow key derivations)
-        outcome, data_address = _decode_site(core, site, pipeline, memory, args, pointer_size, endian, cache, outcomes)
+        outcome, data_address = _decode_site(core, site, pipeline, memory, args, pointer_size, endian, remembered)
         decoded.append((site, outcome, data_address))
     listed = [entry for entry in decoded if not args["plausible_only"] or (entry[1].ok and entry[1].plausible)]
     page = ctx.page(listed, args["offset"], args["limit"])
@@ -832,7 +868,7 @@ def _decode_call_sites(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]
         "function": None if site.function is None else hex_address(site.function),
         "string_address": None if outcome.address is None else hex_address(outcome.address & mask),
         "data_address": None if data_address is None else hex_address(data_address & mask),
-    }, **_outcome(core, outcome)) for site, outcome, data_address in page["items"]]
+    }, **outcome.item) for site, outcome, data_address in page["items"]]
     page = _fit_page(ctx, page, "call sites")
     counts = _counts([outcome for _, outcome, _ in decoded])
     if not sites:

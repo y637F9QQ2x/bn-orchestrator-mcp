@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 
 import pytest
@@ -146,7 +147,7 @@ def test_tool_specs_are_valid_and_match_the_manifest():
     assert b"\r" not in raw
     fragment = json.loads(raw.decode("utf-8"))
     assert fragment["plugin_id"] == ms.PLUGIN_ID and fragment["package"] == ms.PACKAGE
-    assert fragment["source"] == {"repo": "y637F9QQ2x/magic-strings", "ref": "1.0.3"}
+    assert fragment["source"] == {"repo": "y637F9QQ2x/magic-strings", "ref": "1.0.4"}
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in ms.TOOLS}
 
@@ -613,6 +614,82 @@ def test_a_core_limit_marks_the_result_truncated(ms_registry, monkeypatch):
     assert result["ok"] is True and result["meta"]["truncated"] is True
     assert result["data"]["stats"]["truncated"] is True
     assert any("stopped collecting candidates" in item for item in result["warnings"])
+
+
+def test_a_wide_slice_at_the_reference_counts_code_units(ms_registry):
+    """Regression: as bn_adapter.collect, the slice length of a wide string counts characters, not bytes."""
+    analysis = {
+        "strings": [{"address": "0x1000", "value": "Net::Socket::connect trailing", "encoding": "Utf16String"}],
+        "xrefs": [{"from": "0x2000", "to": "0x1000", "function": "0x3000"}],
+        "functions": [{"address": "0x3000", "name": "sub_3000"}],
+        "call_sites": [{"caller": "0x3000", "address": "0x2000", "args": ["0x1000", 20]}],
+    }
+    result = resolve(ms_registry(), analysis, threshold=0.1)
+    assert result["ok"] is True, result["error"]
+    assert renames_of(result) == {"0x3000": "Net::Socket::connect"}  # 20 characters, not 20 bytes ("Net::Socke")
+    assert result["data"]["renames"]["items"][0]["evidence"]["excerpt"] == "Net::Socket::connect"
+    # The limit counts characters too: 40 exceeds the 29 characters of the string, so nothing is cut.
+    too_long = dict(analysis, call_sites=[dict(analysis["call_sites"][0], args=["0x1000", 40])])
+    assert renames_of(resolve(ms_registry(), too_long, threshold=0.1)) == {}
+
+
+def test_a_function_text_before_a_small_integer_stays_whole(ms_registry):
+    """Regression: as bn_adapter._argument_texts, __PRETTY_FUNCTION__ followed by __LINE__ is not cut."""
+    ms_registry()  # skips without a plugin checkout
+    classifiers = plugins.import_core(ms.PLUGIN_ID, ms.PACKAGE, "classifiers")
+    callsites = plugins.import_core(ms.PLUGIN_ID, ms.PACKAGE, "callsites")
+    signature = "void Net::Socket::connect(int)"
+    table = ms._StringTable({
+        0x500: (signature, True, ms._codec("AsciiString", signature)),
+        0x600: ("open_configfailed to open", True, ms._codec(None, "open_configfailed to open")),
+    }, 64)
+    sites = [callsites.CallSite(1, 2, None, ("log_msg",), (0x500, 12, 0x600, 11))]
+    texts = ms._argument_texts(sites, table, classifiers, callsites.is_function_text)
+    assert texts == {0x500: signature, 0x600: "open_config"}  # a slice that stays a name is still cut
+    analysis = {
+        "strings": [{"address": "0x5000", "value": signature}, {"address": "0x5100", "value": "%s:%d: bad"}],
+        "xrefs": [{"from": "0x1010", "to": "0x5000", "function": "0x1000"},
+                  {"from": "0x1014", "to": "0x5100", "function": "0x1000"}],
+        "functions": [{"address": "0x1000", "name": "sub_1000"}],
+        "call_sites": [{"caller": "0x1000", "address": "0x1020", "callee": "0x4000", "callee_names": ["log_msg"],
+                        "args": ["0x5100", "0x5000", 12]}],
+    }
+    result = resolve(ms_registry(), analysis, threshold=0.1)
+    assert result["ok"] is True, result["error"]
+    rename = result["data"]["renames"]["items"][0]
+    assert rename["new_name"] == "Net::Socket::connect" and rename["evidence"]["role"] == "name_arg"
+
+
+def test_data_references_poll_for_cancellation(ms_registry, monkeypatch):
+    """Regression: the follow_data_refs loop polls the call's cancellation instead of running every string."""
+    registry = ms_registry()
+    event = threading.Event()
+    calls = []
+
+    class CancellingEngine:
+        def __init__(self, real):
+            self._real = real
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+        def classify_for_naming(self, *args, **kwargs):
+            calls.append(None)
+            event.set()  # the call is cancelled while the first data-referenced string is classified
+            return self._real.classify_for_naming(*args, **kwargs)
+
+    real_import = plugins.import_core
+
+    def import_core(plugin_id, pkg, module=""):
+        real = real_import(plugin_id, pkg, module)
+        return CancellingEngine(real) if module == "engine" else real
+
+    monkeypatch.setattr(plugins, "import_core", import_core)
+    strings = [{"address": hex(0x10000 + 0x20 * index), "value": f"load_item_{index}", "data_ref_functions": ["0x1000"]}
+               for index in range(600)]
+    result = registry.dispatch(RESOLVE, {"analysis": {"strings": strings, "xrefs": []}}, cancel_event=event)
+    assert result["error"]["code"] == "cancelled"
+    assert len(calls) == 256  # stopped at the next poll, not after all 600 strings
 
 
 # ---------------------------------------------------------------------------

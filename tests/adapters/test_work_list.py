@@ -106,7 +106,7 @@ def test_tool_specs_are_valid():
 
 def test_manifest_lists_exactly_the_tools():
     fragment = {item["plugin_id"]: item for item in load_fragments()}["work-list"]
-    assert fragment["package"] == adapter.PACKAGE and fragment["source"]["ref"] == "1.0.2"
+    assert fragment["package"] == adapter.PACKAGE and fragment["source"]["ref"] == "1.0.3"
     listed = [(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]]
     assert listed == [(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS]
 
@@ -531,6 +531,50 @@ def test_merge_document_options(run, monkeypatch):
     assert any("merged_document is null" in warning for warning in result["warnings"])
 
 
+SMALL_RESPONSE = 64 * 1024
+
+
+@pytest.fixture
+def small_run(plugin_registry):
+    registry = plugin_registry("work-list", max_response_bytes=SMALL_RESPONSE)
+
+    def call(name, **arguments):
+        return registry.dispatch(f"work-list.{name}", arguments)
+
+    return call
+
+
+LONG_NOTES = [item(f"n{n:03d}", f"Long notes {n}", notes="x" * 4000) for n in range(40)]
+
+
+@pytest.mark.parametrize("tool, key", [("parse_list", "items"), ("find_items", "matches")])
+def test_item_pages_fit_the_response_limit(small_run, tool, key):
+    # 40 items of about 4 KB each do not fit a 64 KiB response: the page ends early instead of failing whole.
+    result = small_run(tool, document=document(LONG_NOTES))
+    page = ok(result)[key]
+    shown = [entry["id"] for entry in page["items"]]
+    assert 0 < len(shown) < 40 and page["returned"] == len(shown) and page["total"] == 40
+    assert page["truncated"] is True and page["next_offset"] == len(shown) and result["meta"]["truncated"] is True
+    assert any(f"continue with offset={len(shown)}" in warning for warning in result["warnings"])
+    rest = ok(small_run(tool, document=document(LONG_NOTES), offset=len(shown)))[key]["items"]
+    assert rest and not {entry["id"] for entry in rest} & set(shown)
+
+
+def test_merge_entries_and_document_fit_the_response_limit(small_run):
+    base = [item(f"m{n:03d}", f"Base {n}", notes="x" * 3000) for n in range(30)]
+    local = edited(base, {entry["id"]: {"title": f"Local {entry['id']}"} for entry in base})
+    remote = edited(base, {entry["id"]: {"title": f"Remote {entry['id']}"} for entry in base})
+    # Defaults only: 30 modify/modify conflicts of four 3 KB items each and a 90 KB merged document.
+    result = merge(small_run, local=local, remote=remote, base=base)
+    data = ok(result)
+    page = data["entries"]
+    assert data["summary"]["conflicts"] == 30 and page["total"] == 30
+    assert 0 < page["returned"] < 30 and page["next_offset"] == page["returned"] and page["truncated"] is True
+    assert page["items"][0]["conflict"]["remote"]["title"] == "Remote m000"
+    assert data["merged_document"] is None and result["meta"]["truncated"] is True
+    assert any("bytes of JSON" in warning and "merged_document is null" in warning for warning in result["warnings"])
+
+
 def test_merge_translates_core_merge_errors(plugin_registry, monkeypatch):
     registry = plugin_registry("work-list")
     real_import = plugins.import_core
@@ -566,6 +610,25 @@ def test_list_tags(run):
     ]
     paged = run("list_tags", document=shared, limit=1)
     assert ok(paged)["addresses"]["next_offset"] == 1 and paged["meta"]["truncated"] is True
+
+
+def test_list_tags_cuts_an_address_too_large_for_the_response(small_run):
+    # 300 open items at one address: paging over addresses cannot shrink that entry, so its texts are cut.
+    crowded = [item(f"t{n:03d}", "T" * 200, addr=IMAGE_BASE + 0x1000) for n in range(300)]
+    doc = document([*crowded, item("u1", "Alone", addr=IMAGE_BASE + 0x2000)])
+    result = small_run("list_tags", document=doc, limit=1)
+    data = ok(result)
+    assert data["tagged_items"] == 301
+    page = data["addresses"]
+    assert [entry["address"] for entry in page["items"]] == ["0x140001000"]
+    assert 0 < len(page["items"][0]["texts"]) < 300 and page["next_offset"] == 1
+    assert any("tag texts at 0x140001000" in warning for warning in result["warnings"])
+    assert result["meta"]["truncated"] is True
+    rest = ok(small_run("list_tags", document=doc, offset=1))["addresses"]["items"]
+    assert rest == [{"address": "0x140002000", "texts": ["To do, Medium: Alone [u1]"]}]
+    # A smaller address after the cut one still fits the same page.
+    both = ok(small_run("list_tags", document=doc))["addresses"]
+    assert [len(entry["texts"]) for entry in both["items"]] == [len(page["items"][0]["texts"]), 1]
 
 
 def test_list_tags_without_located_open_items(run):

@@ -123,6 +123,17 @@ def _parse_float(name: str, text: str) -> float:
     return value
 
 
+def _is_fully_absolute(path: str, pathmod: Any = os.path) -> bool:
+    """``os.path.isabs`` that also requires a drive (or UNC share) on Windows.
+
+    Before Python 3.13 ``ntpath.isabs`` accepts a root-relative path such as
+    ``\\samples``, whose drive is the one of the working directory at start-up.
+    """
+    if not pathmod.isabs(path):
+        return False
+    return pathmod.sep != "\\" or bool(pathmod.splitdrive(path)[0])
+
+
 def _parse_bool(name: str, text: str) -> bool:
     value = text.strip().lower()
     if value in _TRUE:
@@ -244,6 +255,10 @@ class Config:
                 return None
             return value
 
+        for entry in (env.get(plugins.ENV_EXTENSIONS_PATH) or "").split(os.pathsep):
+            entry = entry.strip()
+            if entry and not _is_fully_absolute(entry):
+                raise ConfigError(f"{plugins.ENV_EXTENSIONS_PATH} entry {entry!r} is not an absolute path")
         kwargs: Dict[str, Any] = {
             "extension_paths": plugins.search_paths_from_env(env, strict=True),
             "missing_extension_paths": plugins.missing_search_paths(env),
@@ -252,7 +267,7 @@ class Config:
         if roots is not None:
             entries = tuple(item.strip() for item in roots.split(os.pathsep) if item.strip())
             for entry in entries:
-                if not os.path.isabs(entry):
+                if not _is_fully_absolute(entry):
                     raise ConfigError(f"{ENV_ALLOWED_ROOTS} entry {entry!r} is not an absolute path")
             kwargs["allowed_roots"] = entries
         flag = get(ENV_ALLOW_ANY_PATH)

@@ -1329,7 +1329,11 @@ def _pattern_info(query: Any, pattern: Any, cores: Any) -> Dict[str, Any]:
 
 
 def _groups(match: Any, names: Sequence[Optional[str]]) -> List[Dict[str, Any]]:
-    """The capture groups of a regex match (spans relative to the match start)."""
+    """The capture groups of a regex match (spans relative to the match start).
+
+    A negative offset means the group lies (partly) before the match start, as a group captured inside a
+    lookbehind does; its bytes are not part of the match, so they are not shown (None).
+    """
     kept = match.matched_bytes
     result = []
     for number, span in enumerate(match.groups[:MAX_GROUPS], 1):
@@ -1337,7 +1341,8 @@ def _groups(match: Any, names: Sequence[Optional[str]]) -> List[Dict[str, Any]]:
         entry: Dict[str, Any] = {"group": number, "name": name, "offset": None, "length": None, "bytes": None}
         if span is not None:
             entry["offset"], entry["length"] = span[0], span[1] - span[0]
-            if span[1] <= len(kept):  # otherwise the group lies beyond the 4 KiB the core keeps of a match
+            # otherwise the group lies before the match (a lookbehind) or beyond the 4 KiB the core keeps of it
+            if 0 <= span[0] and span[1] <= len(kept):
                 entry["bytes"] = bytes_preview(kept[span[0] : span[1]], PREVIEW_BYTES)
         result.append(entry)
     return result
@@ -1387,14 +1392,17 @@ def _json_size(value: Any) -> int:
     return len(json.dumps(value, separators=(",", ":"))) + 1
 
 
-def _fit_page(ctx: CallContext, items: Sequence[Any], args: Dict[str, Any], what: str) -> Dict[str, Any]:
+def _fit_page(ctx: CallContext, items: Sequence[Any], args: Dict[str, Any], what: str,
+              rest: Any = None) -> Dict[str, Any]:
     """``ctx.page`` of ``items``, cut short (truncated, next_offset) when its JSON would not fit the response.
 
     A page of 1000 matches with 16 capture groups each, or of 1000 non-ASCII listing lines, can exceed the
     response limit; the call then still succeeds with the items that fit and says where to continue.
+    ``rest`` is the other data of the result (echoed query, pattern, ranges): its size comes off the page's
+    share, so a long echo cannot push the whole result over the limit.
     """
     selected = ctx.page(items, args["offset"], args["limit"])
-    budget = max(1024, int(ctx.config.max_response_bytes * PAGE_SHARE))
+    budget = max(1024, int(ctx.config.max_response_bytes * PAGE_SHARE) - _json_size(rest))
     kept: List[Any] = []
     used = 0
     for item in selected["items"]:
@@ -1456,13 +1464,14 @@ def _find_bytes(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
         item = _match_item(match, pattern, cores)
         item["file_offset"] = match.offset
         items.append(item)
-    return {
+    found: Dict[str, Any] = {
         "file": {"name": binary.name, "size": size, "format": binary.format},
         "pattern": _pattern_info(query, pattern, cores),
         "range": {"file_offset": start, "end_offset": end},
         "scan": _scan_facts(result, max_results),
-        "matches": _fit_page(ctx, items, args, "matches"),
     }
+    found["matches"] = _fit_page(ctx, items, args, "matches", found)
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -1530,7 +1539,7 @@ def _find_mapped_bytes(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]
         items.append(item)
     if blocks and not items:
         ctx.warn("no match in the supplied bytes; bytes that were not supplied were not searched")
-    return {
+    found: Dict[str, Any] = {
         "regions": {
             "supplied": len(regions),
             "empty": empty,
@@ -1540,8 +1549,9 @@ def _find_mapped_bytes(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]
         },
         "pattern": _pattern_info(query, pattern, cores),
         "scan": _scan_facts(result, max_results),
-        "matches": _fit_page(ctx, items, args, "matches"),
     }
+    found["matches"] = _fit_page(ctx, items, args, "matches", found)
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -1639,7 +1649,7 @@ def _find_text(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     if selected and not hits:
         ctx.warn("no supplied line matches; lines that were not supplied (other functions, other levels) were "
                  "not searched")
-    data = {
+    data: Dict[str, Any] = {
         "query": {
             "text": query.text,
             "label": query.label(200),
@@ -1655,9 +1665,9 @@ def _find_text(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
             "functions": len({function for _a, _t, function in selected if function is not None}),
             "lines_without_function": without_function,
         },
-        "matches": _fit_page(ctx, hits, args, "matching lines"),
-        "complete": complete,
     }
+    data["matches"] = _fit_page(ctx, hits, args, "matching lines", dict(data, complete=complete))
+    data["complete"] = complete
     return ToolResult(data)
 
 

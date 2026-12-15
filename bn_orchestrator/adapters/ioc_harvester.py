@@ -19,6 +19,7 @@ are the plugin's own.
 
 from __future__ import annotations
 
+import dataclasses
 import heapq
 import json
 from types import SimpleNamespace
@@ -63,9 +64,11 @@ IOC_TYPES: Tuple[str, ...] = (
 )
 #: ioc_harvester.bn_adapter.MAX_RANGE_BYTES: the largest selection the plugin scans in one go.
 MAX_SCAN_BYTES = 16 << 20
-#: Overlap suggested between consecutive scan windows; longer than the longest IOC the extractors report as a
-#: unit (a URL body is capped at 2048 characters, a path or registry key at 1024).
-SCAN_OVERLAP = 4096
+#: Overlap in bytes between consecutive scan windows; longer than the byte span of the longest text an extractor
+#: reads for one IOC in the widest view.  A URL body is capped at 2048 characters and the extractor reads one more
+#: to reject a longer one, so ``https://`` plus 2049 characters is 2057 characters: 4114 bytes in UTF-16LE, plus
+#: one byte for the odd alignment.  A path or registry key is capped at 1024 characters.
+SCAN_OVERLAP = 4608
 #: The byte views of ``bn_adapter.range_blobs``.
 SCAN_VIEWS = ("ascii", "utf-16-le")
 #: Longest supplied text for find_iocs (the core accepts 32 Mi characters; a model cannot relay that much).
@@ -317,6 +320,67 @@ SCAN_DATA_SCHEMA = {
 }
 
 
+def _view_blobs(core: SimpleNamespace, name: str, start: int, data: Any,
+                encodings: Sequence[str]) -> Tuple[List[Any], List[Dict[str, Any]]]:
+    """The views of ``ioc_harvester.bn_adapter.range_blobs`` over ``data`` (the bytes at file offset ``start``)."""
+    blobs: List[Any] = []
+    views: List[Dict[str, Any]] = []
+    try:
+        if data and "ascii" in encodings:
+            blobs.append(core.harvest.blob_from_bytes(start, data, "latin-1", ascii_only=True))
+            views.append({"encoding": "ascii", "file_offset": start})
+        if "utf-16-le" in encodings:
+            if len(data) >= 2:
+                blobs.append(core.harvest.blob_from_bytes(start, data, "utf-16-le", ascii_only=True))
+                views.append({"encoding": "utf-16-le", "file_offset": start})
+            if len(data) >= 3:
+                blobs.append(core.harvest.blob_from_bytes(start + 1, data[1:], "utf-16-le", ascii_only=True))
+                views.append({"encoding": "utf-16-le", "file_offset": start + 1})
+    except core.errors.ParseError as exc:
+        raise AnalysisError(f"the bytes of {name} could not be decoded for scanning: {exc}") from None
+    return blobs, views
+
+
+def _rescan_window_start(core: SimpleNamespace, binary: Any, start: int, end: int, encodings: Sequence[str],
+                         options: Any, ctx: CallContext, iocs: List[Any]) -> List[Any]:
+    """``iocs`` with those of the window's first SCAN_OVERLAP bytes taken from a harvest that sees the text before.
+
+    A window that starts inside an IOC (the previous window, which overlaps it, reports that IOC whole) sees
+    only its tail, which can read as an IOC of its own: the last 40 digits of a SHA-256 as a SHA-1, the end of
+    an e-mail address or of a URL host.  It also misses an IOC the core derives from one that starts before it,
+    such as the host of a URL.  So the IOCs at offsets in ``[start, start + SCAN_OVERLAP)`` come from a second
+    harvest of those bytes with SCAN_OVERLAP bytes of the text before them (and as much after them as the
+    longest IOC needs): the IOCs a scan of the whole file finds there.
+    """
+    edge = start + SCAN_OVERLAP
+    lead = max(0, start - SCAN_OVERLAP)
+    stop = min(end, edge + SCAN_OVERLAP)
+    blobs, _ = _view_blobs(core, binary.name, lead, binary.data[lead:stop], encodings)
+    # Every sighting counts here: deduplication would fold one in this window into an earlier one before it.
+    every = dataclasses.replace(options, dedupe=False)
+    try:
+        check = core.harvest.harvest(blobs, every, should_cancel=ctx.should_stop)
+    except core.errors.ParseError as exc:  # pragma: no cover - the same bytes already decoded for the window
+        raise AnalysisError(f"the IOC harvest of {binary.name} failed: {exc}") from None
+    if check.cancelled:
+        ctx.check()  # timeout or cancelled
+    if check.cancelled or check.truncated:  # pragma: no cover - a few KiB cannot reach the core's result limit
+        return iocs
+    merged: Dict[Tuple[Any, ...], Any] = {}
+    # The window's own IOCs past the edge, then the second harvest's within it, merged as harvest.harvest merges:
+    # with deduplication one per (type, value) at its lowest offset with the highest confidence seen.
+    for ioc in [ioc for ioc in iocs if ioc.offset >= edge] + [ioc for ioc in check.iocs if start <= ioc.offset < edge]:
+        key: Tuple[Any, ...] = (ioc.type, ioc.value) if options.dedupe else (ioc.type, ioc.value, ioc.offset)
+        current = merged.get(key)
+        if current is None:
+            merged[key] = ioc
+            continue
+        confidence = max(current.confidence, ioc.confidence)
+        kept = ioc if ioc.offset < current.offset else current
+        merged[key] = kept if kept.confidence == confidence else dataclasses.replace(kept, confidence=confidence)
+    return core.harvest.sort_iocs(merged.values())
+
+
 def _scan(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     binary = ctx.binary  # any format: IOCs are harvested from the bytes as text, like the plugin's selection scan
     core = _core(ctx)
@@ -332,37 +396,40 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     end = min(size, start + args["max_bytes"])
     data = binary.data[start:end]
     encodings = args["encodings"]
-    blobs: List[Any] = []
-    views: List[Dict[str, Any]] = []
-    try:  # the views of ioc_harvester.bn_adapter.range_blobs
-        if data and "ascii" in encodings:
-            blobs.append(core.harvest.blob_from_bytes(start, data, "latin-1", ascii_only=True))
-            views.append({"encoding": "ascii", "file_offset": start})
-        if "utf-16-le" in encodings:
-            if len(data) >= 2:
-                blobs.append(core.harvest.blob_from_bytes(start, data, "utf-16-le", ascii_only=True))
-                views.append({"encoding": "utf-16-le", "file_offset": start})
-            if len(data) >= 3:
-                blobs.append(core.harvest.blob_from_bytes(start + 1, data[1:], "utf-16-le", ascii_only=True))
-                views.append({"encoding": "utf-16-le", "file_offset": start + 1})
-    except core.errors.ParseError as exc:
-        raise AnalysisError(f"the bytes of {binary.name} could not be decoded for scanning: {exc}") from None
+    blobs, views = _view_blobs(core, binary.name, start, data, encodings)
     ctx.check()
     result = _run_harvest(core, blobs, options, ctx, binary.name, AnalysisError)
     end_of_file = end >= size
     next_offset: Optional[int] = None
+    reported = result.iocs
+    if start and not result.cancelled:
+        # The window starts inside the file, possibly inside an IOC the previous window reported whole.
+        reported = _rescan_window_start(core, binary, start, end, encodings, options, ctx, reported)
     if not end_of_file:
-        next_offset = end - SCAN_OVERLAP if end - start > 2 * SCAN_OVERLAP else end
+        # Overlap by SCAN_OVERLAP, or by half of a smaller window (so the next window still moves forward).
+        overlap = min(SCAN_OVERLAP, (end - start) // 2)
+        next_offset = end - overlap
+        # The next window scans [next_offset, end) again and finds those IOCs whole; reporting them here too would
+        # list an IOC cut at this window's end as a truncated value, and every other one twice.
+        reported = [ioc for ioc in reported if ioc.offset < next_offset]
+        if overlap >= SCAN_OVERLAP:
+            overlap_note = f"the windows overlap by {overlap} bytes so an IOC cut at this window's end is found whole"
+        elif overlap:
+            overlap_note = (f"this window is small, so the windows overlap by only {overlap} bytes and an IOC longer "
+                            "than that cut at this window's end may be reported truncated or missed; use a larger "
+                            "max_bytes")
+        else:
+            overlap_note = ("this window is too small to overlap the next one, so an IOC cut at this window's end may "
+                            "be reported truncated or missed; use a larger max_bytes")
         ctx.mark_truncated(
             f"only bytes {start}..{end} of {size} were scanned; call again with file_offset={next_offset} for "
-            f"the rest (the windows overlap by {end - next_offset} bytes so an IOC cut at this window's end is "
-            "found whole)"
+            f"the rest, which reports the IOCs starting at or after that offset ({overlap_note})"
         )
     if size and not result.iocs and not result.cancelled:
         ctx.warn("no IOC was found in the scanned bytes with these options; text that is compressed, encrypted "
                  "or built at run time is not visible to a byte scan")
     iocs = []
-    for ioc in result.iocs:
+    for ioc in reported:
         item = _ioc_fields(core, ioc)
         item["file_offset"] = ioc.offset
         iocs.append(item)
@@ -376,7 +443,7 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
         },
         "views": views,
         "options": _describe_options(options),
-        "counts": _counts(result.iocs),
+        "counts": _counts(reported),
         "total": len(iocs),
         "complete": end_of_file and not result.truncated and not result.cancelled,
         "iocs": _page_iocs(ctx, iocs, args["offset"], args["limit"]),

@@ -45,7 +45,8 @@ PLUGIN_ID = "nt-types"
 PACKAGE = "nt_types"
 
 # Caps taken from the core (nt_types.core.pe): the parsers never return more than these.
-MAX_SECTIONS = 96  # pe.MAX_SECTIONS
+MAX_SECTIONS = 0xFFFF  # pe.MAX_SECTIONS (NumberOfSections is a WORD)
+MAX_EXCEPTION_ENTRIES = 0x100000  # pe.MAX_EXCEPTION_ENTRIES (RUNTIME_FUNCTION entries counted)
 MAX_IMPORT_MODULES = 4096  # pe.MAX_IMPORT_DESCRIPTORS
 MAX_TLS_CALLBACKS = 1024  # pe.MAX_TLS_CALLBACKS
 MAX_DEBUG_ENTRIES = 64  # pe.MAX_DEBUG_ENTRIES
@@ -76,6 +77,9 @@ READER_CHECK_EVERY = 4096
 #: characters; 4096 of them would not fit a response).  list_imports pages through every import.
 MAX_SUMMARY_MODULES = 256
 MAX_LISTED_BOUND_IMPORTS = 256
+#: Most sections listed by parse_pe.  The core accepts up to MAX_SECTIONS (65535) sections; every one
+#: is parsed and counted in headers.number_of_sections, but a response listing all of them would not fit.
+MAX_LISTED_SECTIONS = 1024
 #: Largest integer JSON carries exactly (larger 64-bit values are emitted as hex strings).
 MAX_SAFE_INTEGER = (1 << 53) - 1
 #: Builds of nt_types.core.builds.BUILD_KEYS (oldest first); the core rejects any other value.
@@ -207,6 +211,11 @@ def _source_class(reader: Any) -> type:
     ``reader.ByteReader`` and adds two things the core lacks: a limit on reads and bytes per parse
     (:class:`_WorkLimit`) and polling of the call's deadline and cancellation, so a slow parse ends
     with ``timeout``/``cancelled`` instead of running on after the call was abandoned.
+
+    Every public ByteReader accessor is served from the buffer and counted, including one a newer core
+    adds that is not named below (it is wrapped generically after the class is built), and the paged
+    callback path of SourceReader reads from the buffer too, so no inherited method can reach a missing
+    callback or skip the budget.
     """
     base, plain = reader.SourceReader, reader.ByteReader
     cached = _SOURCE_CLASSES.get(base)
@@ -216,7 +225,6 @@ def _source_class(reader: Any) -> type:
     class _BudgetedSource(base):  # type: ignore[misc,valid-type]
         def __init__(self, data: bytes, ctx: CallContext, what: str) -> None:
             plain.__init__(self, data)  # data and size, as ByteReader
-            self._read = None
             self._pages = {}
             self.ctx = ctx
             self.what = what
@@ -257,6 +265,27 @@ def _source_class(reader: Any) -> type:
             raw = plain.cstring(self, offset, max_len, what)
             self._spend(len(raw) + 1)
             return raw
+
+        def _read(self, start: int, length: int) -> bytes:
+            # SourceReader's page callback (shadows its slot): any SourceReader method not served from
+            # ByteReader still reads this buffer, within the budget.
+            self._tick()
+            self._spend(length)
+            return self.data[max(start, 0):max(start, 0) + max(length, 0)]
+
+    def _counted(method: Callable[..., Any]) -> Callable[..., Any]:
+        def accessor(self: Any, *args: Any, **kwargs: Any) -> Any:
+            self._tick()
+            return method(self, *args, **kwargs)
+
+        accessor.__name__ = getattr(method, "__name__", "accessor")
+        accessor.__doc__ = getattr(method, "__doc__", None)
+        return accessor
+
+    for name in dir(plain):  # a ByteReader accessor added by a newer core, e.g. readable()
+        method = getattr(plain, name)
+        if not name.startswith("_") and callable(method) and name not in vars(_BudgetedSource):
+            setattr(_BudgetedSource, name, _counted(method))
 
     _SOURCE_CLASSES[base] = _BudgetedSource
     return _BudgetedSource
@@ -460,6 +489,11 @@ def _parse_pe(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     if ok_bound and len(bound) > MAX_LISTED_BOUND_IMPORTS:
         ctx.mark_truncated(f"bound_imports lists the first {MAX_LISTED_BOUND_IMPORTS} of {len(bound)} bound-import "
                            "entries")
+    if len(headers.sections) > MAX_LISTED_SECTIONS:
+        ctx.mark_truncated(f"sections lists the first {MAX_LISTED_SECTIONS} of {len(headers.sections)} sections")
+    if pdata is not None and pdata.truncated:
+        ctx.mark_truncated(f"the exception directory holds more than {pe.MAX_EXCEPTION_ENTRIES} entries; "
+                           f"exception_entries counts the first {pdata.count}")
 
     return {
         "layout": "memory_image" if image.mapped else "file",
@@ -488,7 +522,7 @@ def _parse_pe(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
              "virtual_size": section.virtual_size, "raw_offset": section.raw_offset, "raw_size": section.raw_size,
              "characteristics": hex_address(section.characteristics),
              "flags": _section_flags(section.characteristics)}
-            for section in headers.sections
+            for section in headers.sections[:MAX_LISTED_SECTIONS]
         ],
         "data_directories": [
             {"index": index, "name": _DIRECTORY_NAMES[index], "rva": hex_address(rva), "size": size}
@@ -552,7 +586,7 @@ PARSE_PE_DATA = {
             "properties": {"bitness": {"enum": [32, 64]}, "image_base": HEX, "entry_point_rva": HEX}},
         "image_kind": {"enum": ["user", "kernel", "no_teb", None]},
         "segment_structure": {"enum": ["TEB32", "TEB64", "KPCR32", "KPCR64", None]},
-        "sections": {"type": "array", "maxItems": MAX_SECTIONS},
+        "sections": {"type": "array", "maxItems": MAX_LISTED_SECTIONS},
         "data_directories": {"type": "array", "maxItems": MAX_DIRECTORIES},
         "exports": {"type": ["object", "null"]},
         "imports": _IMPORT_SUMMARY,
@@ -565,7 +599,7 @@ PARSE_PE_DATA = {
                 "value": {"anyOf": [INT, HEX, {"type": "null"}]}})}}},
         "debug": {"type": ["array", "null"], "maxItems": MAX_DEBUG_ENTRIES},
         "pdb": {"type": ["object", "null"]},
-        "exception_entries": INT_OR_NULL,
+        "exception_entries": {"type": ["integer", "null"], "minimum": 0, "maximum": MAX_EXCEPTION_ENTRIES},
         "relocations": {"type": ["object", "null"]},
         "resources": {"type": ["object", "null"]},
         "bound_imports": {"type": ["array", "null"], "maxItems": MAX_LISTED_BOUND_IMPORTS},
@@ -1193,7 +1227,8 @@ TOOLS = [
             "entries with the PDB (CodeView) record, and counts for exceptions, relocations, resources, bound "
             "imports, CLR header and certificates. A malformed directory (or one crafted to make the parser do "
             "excessive work) is skipped with a warning and listed in malformed. Import summaries list at most "
-            "256 modules (modules_truncated; nt-types.list_imports pages through all imports)."
+            "256 modules (modules_truncated; nt-types.list_imports pages through all imports); sections lists at "
+            "most 1024 sections and exception_entries counts at most 1048576 entries (both marked truncated)."
         ),
         requirement=RAW_BYTES,
         input_schema=object_schema({"path": dict(PATH_SCHEMA), "mapped": dict(MAPPED_SCHEMA)}, ["path"]),

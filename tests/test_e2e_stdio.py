@@ -302,6 +302,32 @@ def test_check_reports_unavailable_plugins(capsys, monkeypatch, no_suite):
     assert rows["pe-triage"]["state"] == "unavailable" and rows["pe-triage"]["tools"] == ["pe-triage.scan"]
 
 
+def test_check_fails_for_an_unavailable_plugin_cut_from_the_listing(capsys, monkeypatch, no_suite):
+    """BN_ORCH_MAX_LIST_ITEMS cuts the printed plugin rows; the verdict must still see every plugin."""
+    tool = define_tool(name="pe-triage.scan", title="Scan", description="Scan.", requirement=NONE,
+                       input_schema=object_schema({}), impl=lambda args, ctx: None)
+    monkeypatch.setattr(server_module.Registry, "discover",
+                        classmethod(lambda cls, config=None, **kwargs: Registry(builtin_tools() + [tool], config)))
+    monkeypatch.setenv("BN_ORCH_MAX_LIST_ITEMS", "1")
+    assert server_module.main(["--check"]) == 1
+    envelope = json.loads(capsys.readouterr().out)
+    assert envelope["meta"]["truncated"] is True
+    assert [row["plugin_id"] for row in envelope["data"]["plugins"]] != ["pe-triage"]  # its row was cut
+
+
+def test_check_output_does_not_depend_on_the_console_code_page(monkeypatch, no_suite, builtins_only, tmp_path):
+    """A non-cp1252 character in the report (here a configured path) must not crash a redirected --check."""
+    missing = str(tmp_path / "not-→-mounted")
+    monkeypatch.setenv("BN_EXTENSIONS_PATH", missing)
+    raw = io.BytesIO()
+    stdout = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", stdout)
+    assert server_module.main(["--check"]) == 0
+    stdout.flush()
+    envelope = json.loads(raw.getvalue().decode("ascii"))
+    assert envelope["data"]["config"]["missing_extension_paths"] == [missing]
+
+
 def test_a_missing_plugin_root_does_not_stop_the_server(capsys, caplog, monkeypatch, no_suite, builtins_only, tmp_path):
     missing = str(tmp_path / "not-mounted")
     monkeypatch.setenv("BN_EXTENSIONS_PATH", missing)

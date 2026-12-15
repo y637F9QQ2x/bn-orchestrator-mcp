@@ -62,6 +62,10 @@ MAX_OFFSET = 1_000_000_000  # far above any alert count; keeps the echoed offset
 # the alert page together RESPONSE_BUDGET_SHARE; the rest is left for warnings, diagnostics and the envelope.
 VARIABLES_BUDGET_SHARE = 0.25
 RESPONSE_BUDGET_SHARE = 0.75
+# The diagnostics lists (unmatched manual sources, unknown manual labels) may use DIAGNOSTICS_BUDGET_SHARE; they and
+# the rules' labels are measured and taken off the alert page's budget, so a small response limit still answers.
+DIAGNOSTICS_BUDGET_SHARE = 0.1
+CHECK_EVERY_VARS = 4096  # SSA variables built between two cancellation and deadline checks
 SEVERITIES = ("info", "low", "medium", "high", "critical")  # sinks.SEVERITIES
 SITE_KINDS = ("call", "indirect-call", "indirect-jump", "store-address", "load-address")  # models.SITE_KINDS
 DEF_KINDS = ("assign", "phi", "call", "load", "store", "param", "const")  # models.Kind
@@ -417,11 +421,17 @@ def _import(ctx: CallContext, *names: str) -> Dict[str, Any]:
 
 
 class _Builder:
-    """Turns the supplied JSON into core model objects, naming the JSON path of every rejected item."""
+    """Turns the supplied JSON into core model objects, naming the JSON path of every rejected item.
 
-    def __init__(self, core: Dict[str, Any]) -> None:
+    Cancellation and the deadline are checked every :data:`CHECK_EVERY_VARS` variables built, wherever they
+    come from: one item can carry thousands of variables, so checking per item alone leaves long gaps.
+    """
+
+    def __init__(self, core: Dict[str, Any], ctx: CallContext) -> None:
         self.models = core["models"]
         self.error = core["errors"].DataflowError
+        self.ctx = ctx
+        self.built = 0
 
     def make(self, where: str, factory: Any, *args: Any, **kwargs: Any) -> Any:
         try:
@@ -430,6 +440,9 @@ class _Builder:
             raise InputError(f"{where}: {exc}") from None
 
     def var(self, func: int, text: str, where: str) -> Any:
+        self.built += 1
+        if self.built % CHECK_EVERY_VARS == 0:
+            self.ctx.check()
         match = _VAR_TEXT.fullmatch(text)
         if match is None:
             raise InputError(f"{where}: {text[:80]!r} is not an SSA variable written as name#version")
@@ -539,7 +552,7 @@ def _build_call_sites(build: _Builder, items: List[Dict[str, Any]], ctx: CallCon
 
 def _build_program(core: Dict[str, Any], analysis: Dict[str, Any], ctx: CallContext) -> Tuple[Any, Dict[int, str]]:
     """The core ``Program`` the plugin's extractor would build from the same MLIL SSA, and the function names."""
-    build = _Builder(core)
+    build = _Builder(core, ctx)
     infos, names = _build_functions(build, analysis["functions"])
     defs = _build_definitions(build, analysis["defs"], ctx)
     sites = _build_call_sites(build, analysis.get("call_sites", []), ctx)
@@ -575,8 +588,8 @@ def _load_rules(core: Dict[str, Any], document: Optional[Dict[str, Any]]) -> Tup
         raise InputError(f"the rules document is invalid: {exc}") from None
 
 
-def _manual(core: Dict[str, Any], args: Dict[str, Any]) -> Tuple[Tuple[Any, ...], Tuple[Any, ...]]:
-    build = _Builder(core)
+def _manual(core: Dict[str, Any], args: Dict[str, Any], ctx: CallContext) -> Tuple[Tuple[Any, ...], Tuple[Any, ...]]:
+    build = _Builder(core, ctx)
     rules = core["rules"]
     sources = tuple(
         build.make(
@@ -659,6 +672,29 @@ def _fit(items: List[Dict[str, Any]], budget: int) -> int:
     return len(items)
 
 
+def _shrink_alert(item: Dict[str, Any], budget: int) -> bool:
+    """Cut one alert down to ``budget`` bytes of JSON (plus its separator); True when anything was dropped.
+
+    A lone alert can be larger than the whole page budget (four long traces, or hundreds of arguments each
+    with many labels), and no offset could then return it.  Its traces go first, then the argument entries and
+    the site labels from the end, and last the comment is clipped; the fixed fields always stay.
+    """
+    excess = _json_size(item) + 1 - budget
+    if excess <= 0:
+        return False
+    for key in ("traces", "arguments", "labels"):
+        entries = item[key]
+        while entries and excess > 0:
+            excess -= _json_size(entries.pop()) + 1
+        excess = _json_size(item) + 1 - budget  # exact again after the estimate
+        if excess <= 0:
+            return True
+    comment = item["comment"]
+    keep = len(comment) - excess - 3  # each character dropped saves at least one byte of JSON
+    item["comment"] = comment[:keep] + "..." if keep > 0 else ""
+    return True
+
+
 def _budget(core: Dict[str, Any], args: Dict[str, Any]) -> Any:
     options = {
         key: args[name]
@@ -671,7 +707,7 @@ def _budget(core: Dict[str, Any], args: Dict[str, Any]) -> Any:
 def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     core = _import(ctx, "errors", "models", "rules", "engine", "analysis", "reporter")
     rules, origin = _load_rules(core, args.get("rules"))
-    manual_sources, manual_sinks = _manual(core, args)
+    manual_sources, manual_sinks = _manual(core, args, ctx)
     program, names = _build_program(core, args["analysis"], ctx)
     budget = _budget(core, args)
     ctx.check()
@@ -734,17 +770,35 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         )
     variables_size = sum(_json_size(item) + 1 for item in listed)
 
-    # Only the requested page is converted; it is then shortened to the response budget left by the variables.
+    # The diagnostics lists get their own share; they and the rules' labels are measured, not assumed to fit.
+    unmatched_all = [
+        {"address": hex_address(source.address), "label": source.label, "target": source.target, "index": source.index}
+        for source in analysis.seeds.unmatched_manual
+    ]
+    unknown_all = list(analysis.seeds.unknown_manual_labels)
+    diagnostics_budget = int(response_bytes * DIAGNOSTICS_BUDGET_SHARE)
+    unmatched = unmatched_all[: _fit(unmatched_all, diagnostics_budget)]
+    unknown = unknown_all[: _fit(unknown_all, diagnostics_budget - sum(_json_size(item) + 1 for item in unmatched))]
+    rules_labels = [{"name": label.name, "color": label.color} for label in rules.labels]
+    fixed_size = _json_size(rules_labels) + _json_size(unmatched) + _json_size(unknown)
+
+    # Only the requested page is converted; it is then shortened to the response budget left by the rest.
     comment_for = core["analysis"].comment_for_alerts
     alert_page = ctx.page(ordered, args["offset"], args["limit"])
     alert_page["items"] = [_alert(alert, names, comment_for([alert])) for alert in alert_page["items"]]
-    kept = _fit(alert_page["items"], int(response_bytes * RESPONSE_BUDGET_SHARE) - variables_size)
+    alerts_budget = int(response_bytes * RESPONSE_BUDGET_SHARE) - variables_size - fixed_size
+    kept = _fit(alert_page["items"], alerts_budget)
     if kept < alert_page["returned"]:
         end = args["offset"] + kept
         alert_page.update(items=alert_page["items"][:kept], returned=kept, truncated=True, next_offset=end)
         ctx.mark_truncated(
             f"the alert page was shortened to {kept} alert(s) to stay within the server's response size limit; call "
             f"again with offset={end} for the next alerts"
+        )
+    if alert_page["items"] and _shrink_alert(alert_page["items"][0], alerts_budget):
+        ctx.mark_truncated(
+            f"the alert at {alert_page['items'][0]['address']} alone exceeds the server's response size limit; some of "
+            "its traces, arguments or labels were dropped (call with traces=false to leave more room)"
         )
 
     if total_labeled == 0:
@@ -757,21 +811,27 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
             "no labeled data reaches a sink in the supplied data; definitions, call sites or memory missing from "
             "it can hide real flows"
         )
-    unmatched = [
-        {"address": hex_address(source.address), "label": source.label, "target": source.target, "index": source.index}
-        for source in analysis.seeds.unmatched_manual
-    ]
-    if unmatched:
-        ctx.warn(f"{len(unmatched)} manual source(s) matched no variable of the supplied data")
-    if analysis.seeds.unknown_manual_labels:
+    if unmatched_all:
+        ctx.warn(f"{len(unmatched_all)} manual source(s) matched no variable of the supplied data")
+    if len(unmatched) < len(unmatched_all):
+        ctx.mark_truncated(
+            f"only {len(unmatched)} of {len(unmatched_all)} unmatched manual sources are listed to stay within the "
+            "server's response size limit"
+        )
+    if unknown_all:
         ctx.warn("some manual sources name labels the rules do not define; they were ignored")
+    if len(unknown) < len(unknown_all):
+        ctx.mark_truncated(
+            f"only {len(unknown)} of {len(unknown_all)} unknown manual labels are listed to stay within the server's "
+            "response size limit"
+        )
     if len(stats.skipped_functions) > 100:
         ctx.warn(f"{len(stats.skipped_functions)} functions were skipped by the variable budget; the first 100 are listed")
 
     data = {
         "rules": {
             "origin": origin,
-            "labels": [{"name": label.name, "color": label.color} for label in rules.labels],
+            "labels": rules_labels,
             "sources": len(rules.sources),
             "propagators": len(rules.propagators),
             "sanitizers": len(rules.sanitizers),
@@ -802,7 +862,7 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         },
         "diagnostics": {
             "unmatched_manual_sources": unmatched,
-            "unknown_manual_labels": list(analysis.seeds.unknown_manual_labels),
+            "unknown_manual_labels": unknown,
         },
     }
     return ToolResult(data)

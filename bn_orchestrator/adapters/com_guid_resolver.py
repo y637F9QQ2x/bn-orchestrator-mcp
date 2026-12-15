@@ -76,12 +76,15 @@ MAX_SHOWN_TEXT = 200
 MAX_CHAIN = 65  # com_guid.core.vtable.MAX_BASE_DEPTH + 1
 
 #: Shares of the server's response limit (BN_ORCH_MAX_RESPONSE_BYTES) that one page of items, the planned
-#: annotations of resolve_calls and the answers of resolve_guids may take as JSON.  Inputs the schemas allow (500
-#: calls with 16 MULTI_QI elements and long texts each, 2000 GUID queries of a format ID with dozens of property
-#: keys) would otherwise exceed the limit and fail the whole call with limit_exceeded; a list that does not fit is
-#: shortened (marked truncated, with next_offset for pages) instead.
+#: annotations and the unresolved call sites of resolve_calls and the answers of resolve_guids may take as JSON.
+#: Inputs the schemas allow (500 calls with 16 MULTI_QI elements and long texts each, 200 unresolved call sites
+#: with long API names, 2000 GUID queries of a format ID with dozens of property keys) would otherwise exceed the
+#: limit and fail the whole call with limit_exceeded; a list that does not fit is shortened (marked truncated,
+#: with next_offset for pages) instead.  Caller-supplied texts in one item are clipped to MAX_SHOWN_TEXT
+#: characters, so that even a single item stays below the smallest response limit.
 PAGE_BUDGET_SHARE = 0.5
 ANNOTATIONS_BUDGET_SHARE = 0.2
+UNRESOLVED_BUDGET_SHARE = 0.1
 ANSWERS_BUDGET_SHARE = 0.8
 
 #: Serializes the calls that touch the core's lazily filled module-level state (the bundled database cache, the
@@ -1000,7 +1003,7 @@ def _spec_for(core: SimpleNamespace, site: Mapping[str, Any], pointer_size: int)
     if "vtable_offset" in site or method_name:
         vtable = catalog.get(interface)
         if vtable is None:
-            return None, f"{interface} is not an interface of the bundled catalog of {len(catalog)} vtables"
+            return None, f"{_clip(interface)} is not an interface of the bundled catalog of {len(catalog)} vtables"
         if "vtable_offset" in site:
             offset = site["vtable_offset"]
             method = vtable.method_at_offset(offset, pointer_size)
@@ -1010,14 +1013,14 @@ def _spec_for(core: SimpleNamespace, site: Mapping[str, Any], pointer_size: int)
         else:
             method = vtable.method(method_name)
             if method is None:
-                return None, f"{interface} has no method {method_name}"
+                return None, f"{interface} has no method {_clip(method_name)}"
         spec = comcalls.method_spec(vtable, method)
         if spec is None:
             return None, f"{interface}::{method.name} has neither GUID parameters nor interface out-parameters"
         return spec, None
     name = comcalls.normalize_api_name(api, site.get("module"))
     if name is None:
-        return None, f"{api} is not one of the {len(comcalls.API_SPECS)} COM APIs the plugin models"
+        return None, f"{_clip(api)} is not one of the {len(comcalls.API_SPECS)} COM APIs the plugin models"
     return comcalls.API_SPECS[name], None
 
 
@@ -1038,9 +1041,9 @@ def _guid_arg(arg: Any, spec: Any) -> Dict[str, Any]:
         "symbol": arg.symbol,
         "known": arg.info is not None,
         "null_guid": arg.is_null,
-        "text": _clip(arg.text, 1024) if arg.text is not None else None,
-        "progid": arg.progid,
-        "local": arg.local if isinstance(arg.local, str) else None,
+        "text": _clip(arg.text) if arg.text is not None else None,
+        "progid": _clip(arg.progid) if isinstance(arg.progid, str) else arg.progid,
+        "local": _clip(arg.local) if isinstance(arg.local, str) else None,
         "element": arg.element,
     }
 
@@ -1070,7 +1073,7 @@ def _call_data(core: SimpleNamespace, call: Any) -> Dict[str, Any]:
         })
     return {
         "address": hex_address(call.site.address),
-        "function": call.site.function,
+        "function": _clip(call.site.function) if isinstance(call.site.function, str) else call.site.function,
         "api": spec.name,
         "kind": spec.kind,
         "module": spec.module or None,
@@ -1136,7 +1139,7 @@ def _resolve_calls(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
             address = parse_address(site["address"], f"{where}.address")
             spec, reason = _spec_for(core, site, pointer_size)
             if spec is None:
-                unresolved.append({"address": hex_address(address), "api": site["api"], "reason": reason})
+                unresolved.append({"address": hex_address(address), "api": _clip(site["api"]), "reason": reason})
                 continue
             call_site = comcalls.CallSite(
                 address,
@@ -1179,9 +1182,12 @@ def _resolve_calls(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         reason = "" if listed == MAX_ANNOTATIONS else " to stay within the server's response size limit"
         ctx.mark_truncated(f"{len(planned)} GUID annotations were planned; only the first {listed} (in address "
                            f"order) are listed{reason}")
-    if len(unresolved) > MAX_UNRESOLVED:
-        ctx.mark_truncated(f"{len(unresolved)} call sites were not resolved; only the first {MAX_UNRESOLVED} are "
-                           "listed")
+    shown_unresolved = unresolved[:MAX_UNRESOLVED]
+    unresolved_listed = _fitting(shown_unresolved, _budget(ctx, UNRESOLVED_BUDGET_SHARE))
+    if len(unresolved) > unresolved_listed:
+        reason = "" if unresolved_listed == MAX_UNRESOLVED else " to stay within the server's response size limit"
+        ctx.mark_truncated(f"{len(unresolved)} call sites were not resolved; only the first {unresolved_listed} are "
+                           f"listed{reason}")
     if not calls:
         ctx.warn("none of the supplied call sites was resolved; results only cover the supplied call sites")
     source = {(True, True): "memory_and_file", (True, False): "memory", (False, True): "file"}.get(
@@ -1189,7 +1195,7 @@ def _resolve_calls(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     return ToolResult({
         "calls": _page(ctx, items, args["offset"], args["limit"], "calls"),
         "annotations": annotations[:listed],
-        "unresolved": unresolved[:MAX_UNRESOLVED],
+        "unresolved": shown_unresolved[:unresolved_listed],
         "stats": {"call_sites": len(sites), "resolved": len(calls), "unresolved": len(unresolved),
                   "guid_arguments_unread": unread},
         "guid_source": source,

@@ -60,7 +60,7 @@ def validate_fragment(document: Any, filename: str) -> Dict[str, Any]:
     if document["manifest_version"] != FRAGMENT_VERSION or isinstance(document["manifest_version"], bool):
         raise _fail(filename, f"manifest_version must be {FRAGMENT_VERSION}")
     plugin_id = document["plugin_id"]
-    if plugin_id not in KNOWN_PLUGINS:
+    if not isinstance(plugin_id, str) or plugin_id not in KNOWN_PLUGINS:
         raise _fail(filename, f"unknown plugin id {plugin_id!r}")
     if filename != f"{plugin_id}.json":
         raise _fail(filename, f"must be named {plugin_id}.json")
@@ -71,9 +71,9 @@ def validate_fragment(document: Any, filename: str) -> Dict[str, Any]:
         not isinstance(source, dict)
         or set(source) != {"repo", "ref"}
         or not isinstance(source["repo"], str)
-        or not _REPO.match(source["repo"])
+        or not _REPO.fullmatch(source["repo"])
         or not isinstance(source["ref"], str)
-        or not _REF.match(source["ref"])
+        or not _REF.fullmatch(source["ref"])
     ):
         raise _fail(filename, "source must be {'repo': '<owner>/<name>', 'ref': '<release tag>'}")
     if "note" in document and (not isinstance(document["note"], str) or len(document["note"]) > 2000):
@@ -113,7 +113,7 @@ def load_fragments() -> List[Dict[str, Any]]:
             raise _fail(entry.name, f"is larger than {MAX_FRAGMENT_BYTES} bytes")
         try:
             document = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as exc:
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise _fail(entry.name, f"is not valid UTF-8 JSON ({exc})") from None
         fragments.append(validate_fragment(document, entry.name))
     return fragments

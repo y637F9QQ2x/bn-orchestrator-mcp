@@ -9,7 +9,7 @@ language, cross-references or decompiler output only ever uses the data it was
 given.
 """
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 
 #: Name the server reports in the MCP ``initialize`` handshake.
 SERVER_NAME = "bn-orchestrator-mcp"

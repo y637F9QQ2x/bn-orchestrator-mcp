@@ -42,9 +42,10 @@ input side:
   progress, so one valid request is always accepted.  A request whose ``id``
   is still in use by a request in progress is answered with ``-32600``
   (MCP forbids reusing an id within a session; the SDK would confuse the two).
-* **Clean shutdown.**  stdin is read by a daemon thread, so a blocked read
-  never keeps the process alive; responses already queued when the session
-  ends are still written (for at most a few seconds).
+* **Clean shutdown.**  stdin is read and stdout written by daemon threads,
+  so a blocked read or write never keeps the process alive; responses
+  already queued when the session ends are still written (for at most a few
+  seconds, even when the client stopped reading).
 
 Messages are newline-delimited UTF-8 JSON, one per line, as the MCP stdio
 transport specifies; blank lines are ignored.
@@ -106,7 +107,8 @@ _QUEUE_DEPTH = 16
 _PUMP_DEPTH = 2
 #: Bytes at the start of a refused line searched for its id.
 _PEEK_BYTES = 4096
-_PEEK_ID = re.compile(rb'"id"\s*:\s*(-?[0-9]{1,19}(?![0-9.eE])|"(?:[^"\\\x00-\x1f]|\\.){0,256}")')
+#: The key's opening quote must not be escaped: in ``"x\"id":7`` the ``"id"`` is the end of another key.
+_PEEK_ID = re.compile(rb'(?<!\\)"id"\s*:\s*(-?[0-9]{1,19}(?![0-9.eE])|"(?:[^"\\\x00-\x1f]|\\.){0,256}")')
 _DRAIN_TIMEOUT_S = 5.0
 _log = logging.getLogger("bn_orchestrator.transport")
 
@@ -170,6 +172,78 @@ class _StdinPump:
             self._queue.put_nowait(_EOF)
         except queue.Full:
             pass
+
+
+class _Write:
+    """One line handed to :class:`_StdoutPump`: done once written (``error`` holds what writing raised)."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.error: Optional[BaseException] = None
+        self.done = threading.Event()
+
+    def wait(self) -> None:
+        self.done.wait()
+
+
+class _StdoutPump:
+    """Writes lines on a daemon thread, so a write blocked on a full pipe never keeps the process alive.
+
+    The caller hands over one line at a time and waits for it (abandoning the wait when cancelled); at shutdown
+    :meth:`close` releases every waiter, so the drain timeout really ends the transport.
+    """
+
+    def __init__(self, stream: BinaryIO) -> None:
+        self._stream = stream
+        self._queue: "queue.Queue[Optional[_Write]]" = queue.Queue()
+        self._lock = threading.Lock()
+        self._jobs: Set[_Write] = set()
+        self._closed = False
+        self._thread = threading.Thread(target=self._run, name="bn-orchestrator-stdout", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def _run(self) -> None:
+        while True:
+            job = self._queue.get()
+            if job is None:
+                return
+            try:
+                self._stream.write(job.data)
+                self._stream.flush()
+            except BaseException as exc:  # reported to the waiting writer, which decides what it means
+                job.error = exc
+            self._finish(job)
+
+    def _finish(self, job: _Write) -> None:
+        with self._lock:
+            self._jobs.discard(job)
+        job.done.set()
+
+    def submit(self, data: bytes) -> _Write:
+        """Queue ``data`` for writing; the returned job is done once it was written (or the pump closed)."""
+        job = _Write(data)
+        with self._lock:
+            if self._closed:
+                job.error = ValueError("stdout is closed")
+                job.done.set()
+                return job
+            self._jobs.add(job)
+        self._queue.put(job)
+        return job
+
+    def close(self) -> None:
+        """Stop the thread once it is idle and release every waiter (used at shutdown)."""
+        with self._lock:
+            self._closed = True
+            jobs = list(self._jobs)
+            self._jobs.clear()
+        for job in jobs:
+            if not job.done.is_set():
+                job.error = ValueError("stdout is closed")
+                job.done.set()
+        self._queue.put(None)
 
 
 def _error_line(request_id: Any, code: int, message: str) -> str:
@@ -243,7 +317,9 @@ def _peek_id(line: bytes) -> Any:
     """The top-level ``id`` of a line that is not parsed, when it can be read safely; else None.
 
     Only the start of the line before any nested object or array is searched, so an ``"id"`` key found there
-    belongs to the message itself (inside a JSON string a quote is always escaped, so no string matches).
+    belongs to the message itself: a quote inside a JSON string is escaped, and the match may not start with an
+    escaped quote, while a key's own opening quote follows ``{``, ``,`` or whitespace, never a backslash (a
+    string's closing quote followed by ``id"`` is not valid JSON).
     """
     head = line[:_PEEK_BYTES]
     start = head.find(b"{")
@@ -321,6 +397,7 @@ async def stdio_transport(
     write_send, write_receive = anyio.create_memory_object_stream(_QUEUE_DEPTH)
     raw_send = write_send.clone()
     pump = _StdinPump(source, max_message_bytes)
+    out = _StdoutPump(sink)
     writer_done = anyio.Event()
     # Requests the server sent to the client and the client has not answered yet (see _request_key).
     pending: Set[Any] = set()
@@ -447,9 +524,11 @@ async def stdio_transport(
                 if not await forward(message):
                     return
 
-    def write_all(data: bytes) -> None:
-        sink.write(data)
-        sink.flush()
+    async def write_all(data: bytes) -> None:
+        job = out.submit(data)
+        await anyio.to_thread.run_sync(job.wait, abandon_on_cancel=True)
+        if job.error is not None:
+            raise job.error
 
     async def writer() -> None:
         try:
@@ -462,7 +541,7 @@ async def stdio_transport(
                         continue
                     line = item if isinstance(item, str) else item.message.model_dump_json(by_alias=True, exclude_none=True)
                     try:
-                        await anyio.to_thread.run_sync(write_all, (line + "\n").encode("utf-8"))
+                        await write_all((line + "\n").encode("utf-8"))
                     except (OSError, ValueError) as exc:  # the client went away
                         _log.warning("writing stdout failed: %s", exc)
                         return
@@ -470,6 +549,7 @@ async def stdio_transport(
             writer_done.set()
 
     pump.start()
+    out.start()
     try:
         async with anyio.create_task_group() as group:
             group.start_soon(reader)
@@ -482,5 +562,7 @@ async def stdio_transport(
                 with anyio.move_on_after(_DRAIN_TIMEOUT_S, shield=True):
                     await writer_done.wait()
                 group.cancel_scope.cancel()
+                out.close()  # releases a writer still waiting on a blocked write, so the group can end
     finally:
         pump.close()
+        out.close()

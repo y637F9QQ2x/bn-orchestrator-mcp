@@ -329,8 +329,19 @@ def _hex(value: int) -> str:
     return hex_address(value)
 
 
+def _wrapped(value: int) -> int:
+    """``value`` modulo 2**64: the key under which an address the core computed is shown (see :func:`_hex`)."""
+    return value & MAX_ADDRESS
+
+
 def _hex_or_none(value: Optional[int]) -> Optional[str]:
+    """For fields where the core uses 0 as its 'absent' sentinel (type elem/key, method ifn/tfn, entry)."""
     return _hex(value) if value else None
+
+
+def _hex_if_found(value: Optional[int]) -> Optional[str]:
+    """For locations where 0 is a real address (raw bytes are mapped at 0); only ``None`` means not found."""
+    return _hex(value) if value is not None else None
 
 
 def _number(value: Optional[int]) -> Optional[int]:
@@ -412,7 +423,7 @@ def _analyze(args: Dict[str, Any], ctx: CallContext, core: _Core, **options: Any
         raise
     except core.errors.ParseError as exc:  # documented never to escape analyze_file; translated if it ever does
         raise AnalysisError(f"the Go metadata of {binary.name} could not be decoded: {exc}") from None
-    except _CORE_DEFECTS as exc:  # a hostile file can still trip the core (e.g. an image base near 2**64)
+    except _CORE_DEFECTS as exc:  # a hostile file can still trip the core (arithmetic on corrupt 64-bit fields)
         raise AnalysisError(_core_failure(binary.name, exc)) from None
     for warning in meta.warnings:
         ctx.warn(core.text(warning.replace("(setting go_recover.maxTypes)", "(argument max_types)"), 1000))
@@ -451,7 +462,7 @@ def _identity(meta: Any, file_info: Dict[str, Any], core: _Core) -> Dict[str, An
     buildinfo = None
     if info is not None:
         buildinfo = {
-            "address": _hex_or_none(meta.buildinfo_address),
+            "address": _hex_if_found(meta.buildinfo_address),
             "main_package": core.text(info.path),
             "main_module": core.text(info.module_path),
             "main_version": core.text(info.main.version) if info.main is not None else None,
@@ -605,7 +616,7 @@ def _parse_buildinfo(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
         "found": info is not None,
         "go_version": core.text(meta.go_version),
         "go_version_source": _label(meta.go_version_source, _VERSION_SOURCES),
-        "address": _hex_or_none(meta.buildinfo_address),
+        "address": _hex_if_found(meta.buildinfo_address),
         "format": fmt,
         "main_package": core.text(info.path) if info is not None else None,
         "main_module": _module(core, info.main) if info is not None else None,
@@ -781,7 +792,14 @@ def _resolve_lines(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     meta, file_info = _analyze(args, ctx, core, functions=True, entry_positions=False, types=False, itabs=False,
                                scan_types=False)
     table = _require_pclntab(meta, ctx.binary.name, "line table")
-    entry = table.find(address)
+    pc = address
+    entry = table.find(pc)
+    if entry is None:
+        # A corrupt image base near 2**64 puts the core's addresses past 2**64; they are shown modulo 2**64
+        # (see _hex), so an address in that shown form is looked up where the core keeps it.
+        entry = table.find(address + MAX_ADDRESS + 1)
+        if entry is not None:
+            pc = address + MAX_ADDRESS + 1
     if entry is None:
         raise InputError(f"{_hex(address)} is not inside any function of the Go pclntab of {ctx.binary.name}",
                          details={"address": _hex(address)})
@@ -793,7 +811,7 @@ def _resolve_lines(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
         raise AnalysisError(_core_failure(ctx.binary.name, exc)) from None
     if not ranges:
         ctx.warn(f"the pclntab has no source lines for {core.text(entry.name)}")
-    at = next((item for item in ranges if item.start <= address < item.end), None)
+    at = next((item for item in ranges if item.start <= pc < item.end), None)
     page = ctx.page(ranges, args["offset"], args["limit"])
     page["items"] = [_range(core, item) for item in page["items"]]
     return {
@@ -830,9 +848,10 @@ def _resolve_functions(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]
     plan = []
     entries = set()
     for func in meta.functions:
-        entries.add(func.address)
+        shown = _wrapped(func.address)  # Binary Ninja addresses are matched in the form the plan shows them
+        entries.add(shown)
         symbol = names.sanitize_symbol(func.name)
-        current = supplied.get(func.address)
+        current = supplied.get(shown)
         # bn_adapter._apply_functions / _name_function: create missing functions, replace only analysis names
         if current is None:
             action = "create"

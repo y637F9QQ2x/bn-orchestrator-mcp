@@ -18,9 +18,10 @@ The searches are the ones the plugin's own commands run (``plugin.py``: "Paths b
 "Sinks reachable from here", "Sources to sinks", "Recursive function groups"); the graph is what
 ``bn_adapter.build_snapshot`` feeds them, here supplied by the caller instead.
 
-Bounds: only the requested page is rendered, and a page (or the list of paths) that would not fit in half of
-the server's response limit is cut short, with ``truncated`` / ``next_offset`` and a warning, instead of
-failing the call.  Long loops check the deadline every :data:`CHECK_EVERY` iterations.
+Bounds: only the requested page is rendered, and a page (or the list of paths, or the redundant list) that
+would not fit in half of the server's response limit is cut short, with ``truncated`` / ``next_offset`` and a
+warning, instead of failing the call; an entry that alone does not fit is left out (the list may then be
+empty).  Long loops check the deadline every :data:`CHECK_EVERY` iterations.
 """
 
 from __future__ import annotations
@@ -418,7 +419,12 @@ def _response_budget(ctx: CallContext) -> int:
 
 
 def _fit(ctx: CallContext, entries: Sequence[Any], render: Callable[[Any], Any], budget: int) -> List[Any]:
-    """``render`` of the leading ``entries`` whose JSON fits in ``budget`` bytes (always at least one)."""
+    """``render`` of the leading ``entries`` whose JSON fits in ``budget`` bytes.
+
+    The result may be empty: an entry that alone exceeds the budget (or a budget already used up by other
+    fields) is left out rather than forced in, because a forced entry would push the whole response over the
+    server's limit and fail the call with limit_exceeded.
+    """
     out: List[Any] = []
     used = 0
     tick = _ticker(ctx)
@@ -426,7 +432,7 @@ def _fit(ctx: CallContext, entries: Sequence[Any], render: Callable[[Any], Any],
         tick()
         item = render(entry)
         size = _json_size(item)
-        if out and used + size > budget:
+        if used + size > budget:
             break
         out.append(item)
         used += size
@@ -446,10 +452,16 @@ def _render_page(
     items = _fit(ctx, selected["items"], render, budget)
     if len(items) < selected["returned"]:
         end = selected["offset"] + len(items)
-        ctx.mark_truncated(
-            f"only {len(items)} of the {selected['returned']} requested {what} fit the response size limit; "
-            f"continue with offset={end}"
-        )
+        if items:
+            ctx.mark_truncated(
+                f"only {len(items)} of the {selected['returned']} requested {what} fit the response size limit; "
+                f"continue with offset={end}"
+            )
+        else:
+            ctx.mark_truncated(
+                f"the {what} at offset={end} alone does not fit the response size limit, so none is listed; "
+                f"raise BN_ORCH_MAX_RESPONSE_BYTES to see it, or skip it with offset={end + 1}"
+            )
         selected.update(returned=len(items), truncated=True, next_offset=end)
     selected["items"] = items
     return selected
@@ -563,17 +575,22 @@ def _find_paths(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
                 f"no {what} of at most {depth} calls exists in the supplied graph; calls missing from the supplied "
                 "data (indirect calls, unresolved targets, callbacks) can hide real paths"
             )
+    endpoints = {"source": data.node(source), "target": data.node(target), "via": data.nodes(via)}
     paths = _fit(ctx, result.paths, lambda item: {"length": len(item) - 1, "nodes": data.nodes(item)},
-                 _response_budget(ctx))
-    if len(paths) < len(result.paths):
+                 _response_budget(ctx) - _json_size(endpoints))
+    if not paths and result.paths:
+        ctx.mark_truncated(
+            f"the shortest of the {len(result.paths)} paths found ({len(result.paths[0]) - 1} calls) alone does "
+            "not fit the response size limit, so no path is listed; raise BN_ORCH_MAX_RESPONSE_BYTES or lower "
+            "max_depth"
+        )
+    elif len(paths) < len(result.paths):
         ctx.mark_truncated(
             f"only the {len(paths)} shortest of the {len(result.paths)} paths found fit the response size limit; "
             f"lower k to {len(paths)} or lower max_depth"
         )
     return {
-        "source": data.node(source),
-        "target": data.node(target),
-        "via": data.nodes(via),
+        **endpoints,
         "mode": mode,
         "paths": paths,
         "exhaustive": not result.truncated,
@@ -631,9 +648,11 @@ def _redundant(ctx: CallContext, data: _Graph, nodes: Sequence[int], noun: str) 
             f"{len(ordered)} {noun} reached only through a matching function of the same name (a wrapper or thunk "
             "of the same API) are not listed separately (see redundant)"
         )
-    if len(ordered) > MAX_REDUNDANT_SHOWN:
-        ctx.mark_truncated(f"redundant lists the first {MAX_REDUNDANT_SHOWN} of {len(ordered)} entries")
-    return {"count": len(ordered), "items": data.nodes(ordered[:MAX_REDUNDANT_SHOWN])}
+    # The list may take at most half of the listing budget, so the page beside it always keeps the other half.
+    items = _fit(ctx, ordered[:MAX_REDUNDANT_SHOWN], data.node, _response_budget(ctx) // 2)
+    if len(items) < len(ordered):
+        ctx.mark_truncated(f"redundant lists the first {len(items)} of {len(ordered)} entries")
+    return {"count": len(ordered), "items": items}
 
 
 def _find_sinks(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:

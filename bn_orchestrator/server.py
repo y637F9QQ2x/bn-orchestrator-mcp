@@ -47,7 +47,7 @@ import mcp.types as types
 from mcp.server.lowlevel import Server
 from mcp.shared.exceptions import McpError
 
-from . import SERVER_NAME, __version__
+from . import SERVER_NAME, __version__, plugins
 from .adapters.base import REQUIREMENT_HELP, ToolSpec
 from .config import Config
 from .envelope import BN_ANALYSIS, envelope_schema, to_json
@@ -254,6 +254,8 @@ async def run_tool(registry: Registry, spec: ToolSpec, arguments: Any, slots: Co
         with anyio.fail_after(max(0.0, deadline + HARD_TIMEOUT_GRACE_S - time.monotonic())):
             await _wait_for(finished)
     except TimeoutError:
+        if finished.is_set() and "envelope" in outcome:  # it finished during the last poll: keep its result
+            return outcome["envelope"]
         give_up("timeout")
         _log.warning("%s overran its hard time limit; the call was abandoned (its worker stays busy until it ends)",
                      spec.name)
@@ -368,6 +370,22 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _check_healthy(registry: Registry, envelope: Dict[str, Any]) -> bool:
+    """The ``--check`` verdict: the status call succeeded and every plugin that has tools is available.
+
+    Read from the plugin manager as well as from the envelope, because the envelope's plugin rows are cut at
+    BN_ORCH_MAX_LIST_ITEMS and an unavailable plugin past the cut must still make the check fail.
+    """
+    if not envelope["ok"]:
+        return False
+    if any(row["tools"] and row["state"] != plugins.STATE_AVAILABLE for row in envelope["data"]["plugins"]):
+        return False
+    manager = plugins.default_manager()
+    with_tools = sorted({spec.plugin for spec in registry.list_tools()} & set(plugins.KNOWN_PLUGINS))
+    # The status call probed every plugin, so this reads the recorded outcome without importing again.
+    return all(manager.status(plugin_id, probe=False).state == plugins.STATE_AVAILABLE for plugin_id in with_tools)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Console entry point ``bn-orchestrator-mcp``."""
     args = _parse_args(argv)
@@ -385,11 +403,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     if args.check:
         envelope = registry.dispatch("orchestrator.status", {"probe_plugins": True})
-        print(to_json(envelope, indent=2))
-        healthy = envelope["ok"] and not any(
-            row["tools"] and row["state"] != "available" for row in envelope["data"]["plugins"]
-        )
-        return 0 if healthy else 1
+        # ASCII-escaped (like --list-tools), so the report never depends on the console's code page.
+        print(json.dumps(envelope, sort_keys=True, indent=2, allow_nan=False))
+        return 0 if _check_healthy(registry, envelope) else 1
     if config.file_access == FILE_ACCESS_DISABLED:
         _log.warning("file access is disabled; set BN_ORCH_ALLOWED_ROOTS so raw_bytes tools can read files")
     protocol_out = _isolate_stdout()

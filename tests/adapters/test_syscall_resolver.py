@@ -264,7 +264,7 @@ def test_manifest_fragment_matches_the_adapter():
     fragment = validate_fragment(json.loads(raw.decode("utf-8")), "syscall-resolver.json")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS}
-    assert fragment["package"] == adapter.PACKAGE and fragment["source"]["ref"] == "1.0.2"
+    assert fragment["package"] == adapter.PACKAGE and fragment["source"]["ref"] == "1.0.3"
 
 
 def test_missing_plugin_still_lists_the_tools(tmp_path):
@@ -625,6 +625,36 @@ def test_scan_reports_core_caps_as_truncation(registry_for, tmp_path, monkeypatc
     result = registry.dispatch(SCAN, {"path": write(tmp_path, "blob.bin", x64_stub(0xF)), "arch": "x64"})
     assert ok(result)["findings"]["total"] == 0 and result["meta"]["truncated"] is True
     assert any("skipped 32 bytes at 0x0 (file)" in item for item in result["warnings"])
+
+
+def test_scan_caps_the_findings_across_chunks(registry_for, tmp_path, monkeypatch):
+    """The core's MAX_STUBS caps one chunk; the adapter stops after the chunk that reaches MAX_FINDINGS."""
+    monkeypatch.setattr(adapter, "CHUNK_SIZE", 0x40)  # two stubs per chunk: 16 stubs make 8 chunks
+    monkeypatch.setattr(adapter, "MAX_FINDINGS", 4)
+    path = write(tmp_path, "blob.bin", b"".join(x64_stub(ssn) for ssn in range(16)))
+    result = registry_for().dispatch(SCAN, {"path": path, "arch": "x64"})
+    data = ok(result)
+    assert 4 <= data["findings"]["total"] < 16 and result["meta"]["truncated"] is True
+    assert any(item.startswith("stopped after ") for item in result["warnings"])
+    assert [item["ssn"] for item in data["findings"]["items"]] == list(range(data["findings"]["total"]))
+
+
+def test_scan_formats_only_the_returned_page(registry_for, tmp_path, monkeypatch):
+    """Findings outside the requested page get no annotation or byte preview built for them."""
+    formatted = []
+    original = adapter._finding
+
+    def counting(core, result, region):
+        formatted.append(result.address)
+        return original(core, result, region)
+
+    monkeypatch.setattr(adapter, "_finding", counting)
+    path = write(tmp_path, "blob.bin", b"".join(x64_stub(ssn) for ssn in range(16)))
+    result = registry_for().dispatch(SCAN, {"path": path, "arch": "x64", "offset": 3, "limit": 2})
+    page = ok(result)["findings"]
+    assert page["total"] == 16 and page["returned"] == 2 and page["next_offset"] == 5
+    assert [item["ssn"] for item in page["items"]] == [3, 4]
+    assert formatted == [3 * 32, 4 * 32]
 
 
 def test_scan_timeout(registry_for, tmp_path):
