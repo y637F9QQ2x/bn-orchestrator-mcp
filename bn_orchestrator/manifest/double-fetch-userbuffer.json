@@ -1,0 +1,37 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "double-fetch-userbuffer",
+  "package": "double_fetch_userbuffer",
+  "source": {
+    "repo": "y637F9QQ2x/double-fetch-userbuffer",
+    "ref": "main"
+  },
+  "tools": [
+    {
+      "name": "double-fetch-userbuffer.scan",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_ssa_def",
+        "bn_ssa_uses",
+        "bn_var_refs",
+        "get_il",
+        "bn_guards",
+        "bn_dominators",
+        "bn_sinks",
+        "bn_possible_values",
+        "bn_backward_slice"
+      ]
+    },
+    {
+      "name": "double-fetch-userbuffer.classify_carriers",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "double-fetch-userbuffer.list_carriers",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ],
+  "note": "local-only, unpublished: the adapter is tested against the local checkout read via BN_EXTENSIONS_PATH, so source.ref is empty (no release tag). User-Buffer Double-Fetch Finder (Windows validate-then-reopen double fetch on a user-mutable carrier). scan: run the detector over one function's supplied facts; input analysis = {function {name, address}, ssa_defuse [{def, uses}], mem_accesses [{node, base, offset}], guards [{on_node, dominates}], sinks [{node, kind}], base_origins [{base, origin, carrier}], carriers [{base, carrier}]} built from SSA def/use, dataflow, guard dominance and sink classification (bn_ssa_def, bn_ssa_uses, get_il, bn_guards, bn_dominators, bn_sinks, bn_possible_values, bn_backward_slice); output: ranked (validate, re-read, guard) triples with base+offset, sink kind, origin and carrier. Core entry point: detect.analyze_function. classify_carriers and list_carriers (none): classify carrier tags and list the carrier taxonomy and rank bands (carrier.classify_carrier, carrier.CARRIER_TAXONOMY). The core has no byte-level parser, so there is no raw_bytes tool; an export-file input for the plugin's own analysis snapshot would be wanted."
+}

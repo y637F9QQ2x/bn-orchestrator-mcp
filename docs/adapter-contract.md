@@ -28,7 +28,7 @@ Contents
 15. [Tests, coverage and CI](#15-tests-coverage-and-ci)
 16. [Worked example A: a raw_bytes tool (pe-triage)](#16-worked-example-a-a-raw_bytes-tool-pe-triage)
 17. [Worked example B: a bn_analysis tool (call-paths)](#17-worked-example-b-a-bn_analysis-tool-call-paths)
-18. [The 40 plugins](#18-the-40-plugins)
+18. [The 50 plugins](#18-the-50-plugins)
 
 ---
 
@@ -107,7 +107,7 @@ nothing but `path`; renaming one of those tools or making another argument requi
   tool-name limit of common LLM APIs. *(enforced)* Aim for at most 40: clients prefix MCP tool names
   (for example `mcp__<server>__<tool>`), and every character of yours is one they cannot use.
 - `<verb>` is an imperative verb, optionally followed by its object. Use the vocabulary below, so that
-  tools of the same kind have the same verb across all 40 plugins; coin a new verb only when none fits.
+  tools of the same kind have the same verb across all 51 plugins; coin a new verb only when none fits.
   Names are API: renaming one is a breaking change.
 
 | verb | use it for |
@@ -1210,7 +1210,7 @@ cancellation the call did not ask for, a defect path). With `k: 1` on `GRAPH` th
 Both examples were run against the real plugin cores, with the tests above, before this document was
 written.
 
-## 18. The 40 plugins
+## 18. The 51 plugins
 
 Every plugin of the suite has an adapter. The table counts each plugin's tools by requirement; the
 [tool catalog in the README](../README.md#tool-catalog) lists every tool with its requirement and purpose,
@@ -1226,11 +1226,14 @@ against, with a note on what the adapter covers and what it leaves out.
 | boilerplate-hider | boilerplate_hider | 0 | 2 | 1 | 3 |
 | byte-atlas | byte_atlas | 3 | 0 | 1 | 4 |
 | call-paths | call_paths | 1 | 4 | 0 | 5 |
+| coercion-gadget-finder | coercion_gadget_finder | 0 | 1 | 0 | 1 |
 | com-guid-resolver | com_guid | 1 | 2 | 3 | 6 |
+| com-mta-race | com_mta_race | 0 | 1 | 1 | 2 |
 | container-pack | container_pack | 3 | 0 | 0 | 3 |
 | coverage-explorer | coverage_explorer | 2 | 3 | 0 | 5 |
 | dataflow-labels | dataflow_labels | 0 | 1 | 1 | 2 |
 | deep-search | deep_search | 1 | 2 | 1 | 4 |
+| double-fetch-userbuffer | double_fetch_userbuffer | 0 | 1 | 2 | 3 |
 | driver-triage | driver_triage | 2 | 2 | 1 | 5 |
 | entry-finder | entry_finder | 3 | 1 | 0 | 4 |
 | exception-flow | exception_flow | 3 | 1 | 0 | 4 |
@@ -1239,11 +1242,16 @@ against, with a note on what the adapter covers and what it leaves out.
 | hashforge | hashforge | 2 | 1 | 3 | 6 |
 | heap-lens | heap_lens | 5 | 1 | 1 | 7 |
 | il-rewrite-rules | il_rewrite | 0 | 1 | 2 | 3 |
+| impersonation-discipline | impersonation_discipline | 0 | 1 | 0 | 1 |
 | ioc-harvester | ioc_harvester | 1 | 1 | 2 | 4 |
+| ioctl-amm-pairing | ioctl_amm_pairing | 0 | 1 | 0 | 1 |
 | legacy-demangler | legacy_demangler | 0 | 1 | 1 | 2 |
 | lib-fingerprint | lib_fingerprint | 1 | 1 | 1 | 3 |
 | log-timeline | log_timeline | 2 | 0 | 0 | 2 |
 | magic-strings | magic_strings | 1 | 2 | 0 | 3 |
+| minifilter-forced-access | minifilter_forced_access | 0 | 2 | 0 | 2 |
+| ndr-count-invariant | ndr_count_invariant | 1 | 0 | 1 | 2 |
+| ndr-union-discriminant | ndr_union_discriminant | 1 | 0 | 1 | 2 |
 | nt-types | nt_types | 4 | 1 | 4 | 9 |
 | ordinal-resolver | ordinal_resolver | 4 | 1 | 0 | 5 |
 | patch-ledger | patch_ledger | 4 | 0 | 1 | 5 |
@@ -1252,15 +1260,18 @@ against, with a note on what the adapter covers and what it leaves out.
 | plugin-devkit | plugin_devkit | 1 | 0 | 6 | 7 |
 | quick-actions | quick_actions | 1 | 1 | 4 | 6 |
 | quick-rename | quick_rename | 1 | 2 | 1 | 4 |
+| rpc-interface-inventory | rpc_interface_inventory | 1 | 0 | 0 | 1 |
+| rpc-opnum-range-gap | rpc_opnum_range_gap | 0 | 1 | 0 | 1 |
 | string-decoder | string_decoder | 3 | 1 | 4 | 8 |
 | string-recognizers | string_recognizers | 5 | 1 | 1 | 7 |
 | struct-merge | struct_merge | 0 | 3 | 0 | 3 |
 | symbol-exporter | symbol_exporter | 3 | 1 | 1 | 5 |
 | syscall-resolver | syscall_resolver | 4 | 1 | 0 | 5 |
 | upx-unpacker | upx_unpacker | 2 | 0 | 0 | 2 |
+| wire-identity-trust | wire_identity_trust | 0 | 2 | 2 | 4 |
 | work-list | work_list | 0 | 0 | 4 | 4 |
 | xref-inspector | xref_inspector | 0 | 3 | 0 | 3 |
-| **all 40** | | **82** | **47** | **52** | **181** |
+| **all 51** | | **85** | **57** | **59** | **201** |
 
 Before the adapters existed, this section held a survey of each core's public API as a starting point;
 the shipped adapters supersede it (for example `autosave` and `quick-actions`, once expected to offer

@@ -57,7 +57,7 @@ def test_the_stated_counts_match_the_catalogue():
     plugin = collections.Counter(spec.requirement for spec in specs if spec.plugin != "orchestrator")
     own = len(specs) - sum(plugin.values())
     assert (f"It offers **{len(specs)} tools**: {own} `orchestrator.*` tools of its own and {sum(plugin.values())} "
-            "tools over the cores of the 40 plugins.") in text
+            "tools over the cores of the 51 plugins.") in text
     assert (f"By requirement, {every['raw_bytes']} tools read a file (`raw_bytes`), {every['bn_analysis']} take data "
             f"from Binary Ninja (`bn_analysis`) and {every['none']} need only their arguments (`none`)") in text
     assert (f"{len(specs)} tools: {own} `orchestrator.*` tools") in text
@@ -86,7 +86,7 @@ def test_every_setting_is_documented():
 
 def test_the_adapter_contract_counts_every_plugin_tool():
     with open(os.path.join(REPO_ROOT, "docs", "adapter-contract.md"), encoding="utf-8") as handle:
-        section = handle.read().split("\n## 18. The 40 plugins\n", 1)[1]
+        section = handle.read().split("\n## 18. The 51 plugins\n", 1)[1]
     counts = collections.defaultdict(collections.Counter)
     for spec in shipped():
         if spec.plugin != "orchestrator":
@@ -96,7 +96,7 @@ def test_the_adapter_contract_counts_every_plugin_tool():
     expected = {plugin: (c["raw_bytes"], c["bn_analysis"], c["none"], sum(c.values())) for plugin, c in counts.items()}
     assert found == expected
     total = tuple(sum(values[index] for values in expected.values()) for index in range(4))
-    assert "| **all 40** | | **%d** | **%d** | **%d** | **%d** |" % total in section
+    assert "| **all 51** | | **%d** | **%d** | **%d** | **%d** |" % total in section
 
 
 def test_the_clone_loop_names_every_plugin_at_its_pinned_tag():

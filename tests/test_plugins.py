@@ -27,8 +27,8 @@ def manager_for(*roots) -> PluginManager:
 # ---------------------------------------------------------------------------
 
 def test_known_plugins_are_well_formed():
-    assert len(KNOWN_PLUGINS) == 40
-    assert len(set(KNOWN_PLUGINS.values())) == 40
+    assert len(KNOWN_PLUGINS) == 51
+    assert len(set(KNOWN_PLUGINS.values())) == 51
     for plugin_id, pkg in KNOWN_PLUGINS.items():
         assert plugins.PLUGIN_ID_PATTERN.match(plugin_id), plugin_id
         assert plugins.PACKAGE_PATTERN.match(pkg), pkg

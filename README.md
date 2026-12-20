@@ -1,6 +1,6 @@
 # bn-orchestrator-mcp
 
-An [MCP](https://modelcontextprotocol.io) server that lets an LLM orchestrate a suite of 40 Binary Ninja
+An [MCP](https://modelcontextprotocol.io) server that lets an LLM orchestrate a suite of 51 Binary Ninja
 reverse-engineering extensions (`pe-triage`, `deep-search`, `call-paths`,
 `go-recover`, ...). It exposes the pure-Python analysis cores of those plugins as MCP tools, so that one
 model, in one conversation, can triage a binary, recover its metadata, resolve API hashes, ordinals and
@@ -10,9 +10,9 @@ It speaks JSON-RPC 2.0 over stdio and is built on the official MCP Python SDK.
 The orchestrator contains **no Binary Ninja**. It never disassembles, lifts or decompiles anything by
 itself, and it never fabricates analysis: every tool states exactly what it needs.
 
-It offers **187 tools**: 6 `orchestrator.*` tools of its own and 181 tools over the cores of the 40
-plugins. By requirement, 84 tools read a file (`raw_bytes`), 47 take data from Binary Ninja
-(`bn_analysis`) and 56 need only their arguments (`none`); the [tool catalog](#tool-catalog) lists them
+It offers **207 tools**: 6 `orchestrator.*` tools of its own and 201 tools over the cores of the 51
+plugins. By requirement, 87 tools read a file (`raw_bytes`), 57 take data from Binary Ninja
+(`bn_analysis`) and 63 need only their arguments (`none`); the [tool catalog](#tool-catalog) lists them
 all, grouped by area.
 
 At a glance:
@@ -37,11 +37,11 @@ At a glance:
          |-- raw_bytes tools: read files under BN_ORCH_ALLOWED_ROOTS (read-only)
          |-- bn_analysis tools: compute on exactly the `analysis` data the model passes
          |                      (fetched from the Binary Ninja MCP server)
-         '-- runs the 40 plugin cores from the checkouts under BN_EXTENSIONS_PATH
+         '-- runs the 51 plugin cores from the checkouts under BN_EXTENSIONS_PATH
 ```
 
 > **Status:** 1.1.2. The server, the requirement model, the secure file loader, the plugin importer, the
-> registry, the result envelope, the built-in tools, the orchestration meta-tools and adapters for all 40
+> registry, the result envelope, the built-in tools, the orchestration meta-tools and adapters for all 51
 > plugins of the suite are implemented and tested. New tools follow
 > [docs/adapter-contract.md](docs/adapter-contract.md).
 
@@ -65,14 +65,18 @@ directory named after its plugin id:
 ```sh
 mkdir -p ~/bn-extensions && cd ~/bn-extensions
 for spec in anti-analysis-seeker@1.0.4 api-typer@1.0.3 autosave@1.0.3 boilerplate-hider@1.0.3 \
-    byte-atlas@1.0.3 call-paths@1.0.2 com-guid-resolver@1.0.3 container-pack@1.0.3 \
-    coverage-explorer@1.0.4 dataflow-labels@1.0.3 deep-search@1.0.2 driver-triage@1.0.2 \
-    entry-finder@1.0.3 exception-flow@1.1.3 flirt-loader@1.0.3 go-recover@1.2.2 hashforge@1.0.4 \
-    heap-lens@1.0.3 il-rewrite-rules@1.0.3 ioc-harvester@1.0.3 legacy-demangler@1.0.3 \
-    lib-fingerprint@1.2.3 log-timeline@1.0.3 magic-strings@1.0.4 nt-types@1.1.3 ordinal-resolver@1.0.4 \
+    byte-atlas@1.0.3 call-paths@1.0.2 coercion-gadget-finder@main com-guid-resolver@1.0.3 \
+    com-mta-race@main container-pack@1.0.3 coverage-explorer@1.0.4 dataflow-labels@1.0.3 \
+    deep-search@1.0.2 double-fetch-userbuffer@main driver-triage@1.0.2 entry-finder@1.0.3 \
+    exception-flow@1.1.3 flirt-loader@1.0.3 go-recover@1.2.2 hashforge@1.0.4 heap-lens@1.0.3 \
+    il-rewrite-rules@1.0.3 impersonation-discipline@main ioc-harvester@1.0.3 ioctl-amm-pairing@main \
+    legacy-demangler@1.0.3 \
+    lib-fingerprint@1.2.3 log-timeline@1.0.3 magic-strings@1.0.4 minifilter-forced-access@main \
+    ndr-count-invariant@main ndr-union-discriminant@main nt-types@1.1.3 ordinal-resolver@1.0.4 \
     patch-ledger@1.0.3 pe-rebuilder@1.0.4 pe-triage@1.1.4 plugin-devkit@1.1.1 quick-actions@1.0.3 \
-    quick-rename@1.0.3 string-decoder@1.0.3 string-recognizers@1.0.3 struct-merge@1.0.3 \
-    symbol-exporter@1.0.2 syscall-resolver@1.0.3 upx-unpacker@1.0.2 work-list@1.0.3 xref-inspector@1.1.3; do
+    quick-rename@1.0.3 rpc-interface-inventory@main rpc-opnum-range-gap@main string-decoder@1.0.3 \
+    string-recognizers@1.0.3 struct-merge@1.0.3 symbol-exporter@1.0.2 syscall-resolver@1.0.3 \
+    upx-unpacker@1.0.2 wire-identity-trust@main work-list@1.0.3 xref-inspector@1.1.3; do
   id=${spec%@*}; ref=${spec#*@}
   git clone --quiet --depth 1 --branch "$ref" "https://github.com/y637F9QQ2x/$id.git" "$id"
 done
@@ -229,7 +233,7 @@ or, running the module with a particular Python (useful when the console script 
 
 ### Together with a Binary Ninja MCP server
 
-The 47 `bn_analysis` tools need data that only Binary Ninja has: functions, call graphs, cross-references,
+The 57 `bn_analysis` tools need data that only Binary Ninja has: functions, call graphs, cross-references,
 IL, decompiler output, strings. Run a Binary Ninja MCP server next to this one and let the model fetch the
 data there and hand it over in the `analysis` argument. Every `bn_analysis` tool names Binary Ninja MCP
 tools that provide its data (its `bn_sources`, shown in its description and by `orchestrator.catalog`),
@@ -330,10 +334,10 @@ plugin whose core is not found (or does not import) answer `plugin_unavailable`,
 
 ## Tool catalog
 
-187 tools: 6 `orchestrator.*` tools ([built-in tools](#built-in-tools) and
-[meta-tools](#orchestration-meta-tools)) and 181 plugin tools, of which 82 read a file (`raw_bytes`), 47
-take Binary Ninja data (`bn_analysis`) and 52 need only their arguments (`none`). Counting the
-orchestrator's own: 84 `raw_bytes`, 47 `bn_analysis`, 56 `none`. Each tool's description and argument
+207 tools: 6 `orchestrator.*` tools ([built-in tools](#built-in-tools) and
+[meta-tools](#orchestration-meta-tools)) and 201 plugin tools, of which 85 read a file (`raw_bytes`), 57
+take Binary Ninja data (`bn_analysis`) and 59 need only their arguments (`none`). Counting the
+orchestrator's own: 87 `raw_bytes`, 57 `bn_analysis`, 63 `none`. Each tool's description and argument
 schema (`tools/list`, `orchestrator.list_capabilities`) say exactly what it takes and returns; the purpose
 column is its title.
 
@@ -508,6 +512,7 @@ column is its title.
 | il-rewrite-rules (IL Rewrite Rules) | `il-rewrite-rules.find_simplifications` | `bn_analysis` | Find simplifications in MLIL expressions |
 |  | `il-rewrite-rules.list_rules` | `none` | List the bundled rewrite rule packs |
 |  | `il-rewrite-rules.verify_rules` | `none` | Verify rewrite rules for equivalence |
+| impersonation-discipline (Impersonation Discipline Verdict) | `impersonation-discipline.classify` | `bn_analysis` | Classify a Windows handler's impersonation discipline |
 | quick-actions (Quick Actions) | `quick-actions.compute_nop_padding` | `none` | Compute NOP padding for a shortened instruction |
 |  | `quick-actions.find_immediates` | `raw_bytes` | Find immediate fields of an instruction in a file |
 |  | `quick-actions.find_next_use` | `bn_analysis` | Find the next use of a variable |
@@ -565,6 +570,35 @@ column is its title.
 |  | `plugin-devkit.list_rules` | `none` | List the plugin lint rules |
 |  | `plugin-devkit.verify_version` | `none` | Verify a plugin version string |
 
+### Windows local-IPC and kernel logic
+
+These adapters serve a Windows local-privilege-escalation and logic-flaw research workflow: RPC/COM
+attack-surface inventory and NDR wire-contract auditing over `raw_bytes`, and higher-order trust-boundary
+analyses (coercion gadgets, wire-identity trust, MTA races, IOCTL access-mode mismatches, mini-filter
+forced-access omissions, user-buffer double fetches) over Binary Ninja `bn_analysis` data.
+
+| plugin | tool | requirement | purpose |
+|--------|------|-------------|---------|
+| rpc-interface-inventory (RPC Interface Inventory) | `rpc-interface-inventory.scan` | `raw_bytes` | List RPC server interfaces embedded in a PE file |
+| rpc-opnum-range-gap (RPC Opnum Range-Gap Finder) | `rpc-opnum-range-gap.find_gaps` | `bn_analysis` | Find RPC opnums that escape the callback range check |
+| ndr-count-invariant (NDR Count-Invariant Checker) | `ndr-count-invariant.decode_type_string` | `none` | Decode an NDR type format string and check count/size invariants |
+|  | `ndr-count-invariant.scan` | `raw_bytes` | Scan a PE for NDR count/size invariant violations in RPC interfaces |
+| ndr-union-discriminant (NDR Union Discriminant Auditor) | `ndr-union-discriminant.scan` | `raw_bytes` | Audit NDR union discriminants in a PE |
+|  | `ndr-union-discriminant.scan_bytes` | `none` | Audit NDR union discriminants in a byte region |
+| coercion-gadget-finder (Coercion Gadget Finder) | `coercion-gadget-finder.scan` | `bn_analysis` | Find RPC forced-authentication coercion gadgets |
+| wire-identity-trust (Wire-Identity Trust Flagger) | `wire-identity-trust.classify_calls` | `bn_analysis` | Classify a handler's identity-related API calls |
+|  | `wire-identity-trust.classify_sources` | `none` | Classify authorization source-kind names as wire or local |
+|  | `wire-identity-trust.flag` | `bn_analysis` | Flag a handler that trusts a wire-supplied caller identity |
+|  | `wire-identity-trust.list_source_kinds` | `none` | List the recognized wire-identity source kinds |
+| com-mta-race (COM MTA Shared-State Race Finder) | `com-mta-race.classify_model` | `none` | Classify a COM ThreadingModel for MTA concurrency |
+|  | `com-mta-race.find_races` | `bn_analysis` | Find MTA shared-state races in a COM object |
+| ioctl-amm-pairing (Access-Mode-Mismatch Pairing) | `ioctl-amm-pairing.find_pairings` | `bn_analysis` | Find access-mode-mismatch IOCTL open/handler pairings |
+| minifilter-forced-access (Mini-Filter Forced-Access-Check Omission) | `minifilter-forced-access.list_sites` | `bn_analysis` | List mini-filter re-opens with their access-check state |
+|  | `minifilter-forced-access.scan` | `bn_analysis` | Find forced-access-check omissions in mini-filter re-opens |
+| double-fetch-userbuffer (User-Buffer Double-Fetch Finder) | `double-fetch-userbuffer.classify_carriers` | `none` | Classify user-buffer carrier tags |
+|  | `double-fetch-userbuffer.list_carriers` | `none` | List the user-buffer carrier taxonomy |
+|  | `double-fetch-userbuffer.scan` | `bn_analysis` | Find validate-then-reopen user-buffer double fetches |
+
 ## Results
 
 Every tool returns the same JSON envelope, both as `structuredContent` and as JSON text:
@@ -602,7 +636,7 @@ Every tool returns the same JSON envelope, both as `structuredContent` and as JS
 
 | tool | requirement | purpose |
 |------|-------------|---------|
-| `orchestrator.status` | `none` | server version, configuration, and for each of the 40 plugins whether its core is available, where it was found and which tools use it; the tool calls the server gave up on (time limit or cancellation) that still occupy a worker |
+| `orchestrator.status` | `none` | server version, configuration, and for each of the 51 plugins whether its core is available, where it was found and which tools use it; the tool calls the server gave up on (time limit or cancellation) that still occupy a worker |
 | `orchestrator.catalog` | `none` | every tool with its requirement, `bn_sources` and arguments |
 | `orchestrator.file_info` | `raw_bytes` | format (PE, MZ, ELF, Mach-O, fat Mach-O, raw, empty) with header facts, size and MD5/SHA-1/SHA-256, without returning content |
 

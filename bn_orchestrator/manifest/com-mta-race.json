@@ -1,0 +1,27 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "com-mta-race",
+  "package": "com_mta_race",
+  "source": {
+    "repo": "y637F9QQ2x/com-mta-race",
+    "ref": "main"
+  },
+  "tools": [
+    {
+      "name": "com-mta-race.find_races",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "get_il",
+        "bn_decompile",
+        "get_type_info"
+      ]
+    },
+    {
+      "name": "com-mta-race.classify_model",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ],
+  "note": "local-only, unpublished. COM MTA Shared-State Race Finder: finds the method pairs of one in-process COM coclass that can race on its shared this+offset state when COM runs the object concurrently in the MTA. find_races is bn_analysis and wraps core.report.analyze; classify_model is none and wraps core.apartment.classify_threading_model. Input for find_races: analysis = {coclass?, threading_model?, methods: [{name, members: [{offset, op, dominated_by_lock?, lock?, atomic?, seq?}]}]}, where the member accesses, their lock dominance and their atomicity come from a Binary Ninja High Level IL walk of each method (the local loader reads the checkout via BN_EXTENSIONS_PATH). Lock dominance is the caller's decision; results are only as complete as the supplied data. The whole-view scan the plugin's bn_adapter does (grouping functions into coclasses and walking every method) needs a live Binary Ninja session and is not exposed."
+}

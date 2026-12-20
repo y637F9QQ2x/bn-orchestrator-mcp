@@ -1,0 +1,17 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "rpc-interface-inventory",
+  "package": "rpc_interface_inventory",
+  "source": {
+    "repo": "y637F9QQ2x/rpc-interface-inventory",
+    "ref": "main"
+  },
+  "note": "local-only, unpublished: this plugin is not released, so it is not cloned by CI; the local loader reads the checkout via BN_EXTENSIONS_PATH and the ref is the default branch placeholder, not a release tag. RPC Interface Inventory parses a Windows PE file and enumerates the RPC_SERVER_INTERFACE structures a MIDL-generated server embeds. raw_bytes: rpc-interface-inventory.scan (path, offset, limit; module facts (architecture, pointer size, image base, NDR64 presence) and a paginated list of interfaces, each with its UUID and version, transfer syntax, flags, section, opnum count and the RVAs of the dispatch table, interpreter information, proc and type format strings and per-opnum handler routines). Per-interface handler RVAs are capped for display and a capped record reports 'at least N' (handler_rvas_at_least).",
+  "tools": [
+    {
+      "name": "rpc-interface-inventory.scan",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    }
+  ]
+}

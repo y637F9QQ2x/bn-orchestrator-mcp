@@ -1,0 +1,23 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "ioctl-amm-pairing",
+  "package": "ioctl_amm_pairing",
+  "source": {
+    "repo": "y637F9QQ2x/ioctl-amm-pairing",
+    "ref": "main"
+  },
+  "note": "local-only, unpublished: not released on GitHub, so source.ref is empty and the local loader reads the checkout through BN_EXTENSIONS_PATH. Access-Mode-Mismatch pairing analyzer. bn_analysis: ioctl-amm-pairing.find_pairings (analysis.call_sites = forced-access-check file-open call sites with their flag constants, analysis.prev_mode_refs = requestor-previous-mode reads, analysis.guards = IO_STACK_LOCATION flag-bit tests, analysis.call_graph adjacency, analysis.reachability edges; offset, limit). It cross-joins every reachable Initiator (IO_FORCE_ACCESS_CHECK without OBJ_FORCE_ACCESS_CHECK) with every reachable unguarded Receiver (previous-mode branch missing SL_FORCE_ACCESS_CHECK) into the Initiator x Receiver pairing table, each pairing marked direct when a call path connects the two. The classifier runs on MLIL/HLIL facts the caller reads in Binary Ninja; nothing is lifted or decompiled from bytes, so results are only as complete as the supplied data.",
+  "tools": [
+    {
+      "name": "ioctl-amm-pairing.find_pairings",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "bn_callees",
+        "get_il",
+        "bn_il_search",
+        "decompile_function"
+      ]
+    }
+  ]
+}
