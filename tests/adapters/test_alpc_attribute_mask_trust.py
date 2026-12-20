@@ -210,8 +210,8 @@ def test_manifest_fragment_matches_the_tools():
     fragment = json.loads(raw.decode("utf-8"))
     assert fragment["plugin_id"] == "alpc-attribute-mask-trust"
     assert fragment["package"] == "alpc_attribute_mask_trust"
-    assert fragment["source"] == {"repo": "y637F9QQ2x/alpc-attribute-mask-trust", "ref": "main"}
-    assert "local-only, unpublished; loaded via BN_EXTENSIONS_PATH" in fragment["note"]
+    assert fragment["source"] == {"repo": "y637F9QQ2x/alpc-attribute-mask-trust", "ref": "1.0.0"}
+    assert "Released on GitHub at the 1.0.0 tag" in fragment["note"] and "BN_EXTENSIONS_PATH" in fragment["note"]
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in amt.TOOLS}
 

@@ -2,11 +2,34 @@
   "manifest_version": 1,
   "plugin_id": "security-verdict-discipline",
   "package": "security_verdict_discipline",
-  "source": {"repo": "y637F9QQ2x/security-verdict-discipline", "ref": "main"},
-  "note": "local-only, unpublished; loaded via BN_EXTENSIONS_PATH",
+  "source": {
+    "repo": "y637F9QQ2x/security-verdict-discipline",
+    "ref": "1.0.0"
+  },
+  "note": "Released on GitHub at the 1.0.0 tag; also loadable locally via BN_EXTENSIONS_PATH.",
   "tools": [
-    {"name": "security-verdict-discipline.classify", "requirement": "bn_analysis", "bn_sources": ["bn_functions", "decompile_function", "bn_xrefs", "bn_dominators", "get_il", "bn_ssa_uses", "bn_cfg"]},
-    {"name": "security-verdict-discipline.classify_predicates", "requirement": "none", "bn_sources": []},
-    {"name": "security-verdict-discipline.list_families", "requirement": "none", "bn_sources": []}
+    {
+      "name": "security-verdict-discipline.classify",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "decompile_function",
+        "bn_xrefs",
+        "bn_dominators",
+        "get_il",
+        "bn_ssa_uses",
+        "bn_cfg"
+      ]
+    },
+    {
+      "name": "security-verdict-discipline.classify_predicates",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "security-verdict-discipline.list_families",
+      "requirement": "none",
+      "bn_sources": []
+    }
   ]
 }

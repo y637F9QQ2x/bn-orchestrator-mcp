@@ -4,7 +4,7 @@
   "package": "endpoint_object_squattability",
   "source": {
     "repo": "y637F9QQ2x/endpoint-object-squattability",
-    "ref": "main"
+    "ref": "1.0.0"
   },
   "tools": [
     {
@@ -20,5 +20,5 @@
       ]
     }
   ],
-  "note": "local-only, unpublished; loaded via BN_EXTENSIONS_PATH. Endpoint And Named-Object Squattability Map: one first-writer squattability map over two surfaces a caller read from Binary Ninja. scan (bn_analysis): input analysis.registrations = the RpcEpRegister* and RpcServerUseProtseq* / RpcServerUseAllProtseqs sites with the resolved endpoint operand, and analysis.objects = the named pipe / ALPC port / event / mutex / section / semaphore / timer / job creation sites with the resolved creation-flag, security-descriptor and name operands; output the squattability rows (EPM-dynamic-first-writer, pipe-without-FIRST_PIPE_INSTANCE, port/object-without-SD) with the inventory counts and per-category and per-severity totals (core.report.analyze + core.report.to_summary). The core consumes Binary Ninja facts and never parses bytes or reads a file, so the tool is bn_analysis and there is no raw_bytes tool. The ref pins the main branch because this plugin is unpublished; the orchestrator loads the checkout from BN_EXTENSIONS_PATH."
+  "note": "Released on GitHub at the 1.0.0 tag; also loadable locally via BN_EXTENSIONS_PATH. Endpoint And Named-Object Squattability Map: one first-writer squattability map over two surfaces a caller read from Binary Ninja. scan (bn_analysis): input analysis.registrations = the RpcEpRegister* and RpcServerUseProtseq* / RpcServerUseAllProtseqs sites with the resolved endpoint operand, and analysis.objects = the named pipe / ALPC port / event / mutex / section / semaphore / timer / job creation sites with the resolved creation-flag, security-descriptor and name operands; output the squattability rows (EPM-dynamic-first-writer, pipe-without-FIRST_PIPE_INSTANCE, port/object-without-SD) with the inventory counts and per-category and per-severity totals (core.report.analyze + core.report.to_summary). The core consumes Binary Ninja facts and never parses bytes or reads a file, so the tool is bn_analysis and there is no raw_bytes tool. The ref pins the main branch because this plugin is unpublished; the orchestrator loads the checkout from BN_EXTENSIONS_PATH."
 }

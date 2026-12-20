@@ -4,7 +4,7 @@
   "package": "rpc_callback_triviality",
   "source": {
     "repo": "y637F9QQ2x/rpc-callback-triviality",
-    "ref": "main"
+    "ref": "1.0.0"
   },
   "tools": [
     {
@@ -19,5 +19,5 @@
       ]
     }
   ],
-  "note": "local-only, unpublished; loaded via BN_EXTENSIONS_PATH. RPC Security-Callback Triviality Verdict: classify each RPC interface registration's security callback into a strength class (always-allow, attribute-blind, real-check) or no-callback from Binary Ninja facts. classify (bn_analysis): input analysis.registrations = each {interface, callback_address (bn_resolve_dispatch), callback: {returns (bn_possible_values value-sets), callees (bn_callees), branches (bn_guards)}, flags}; output one verdict per registration with the deciding return sites, call-attribute reads and authorization branches, plus the per-class counts (core.classify.classify + core.report.verdict_to_dict). always-allow is the LSM denial-of-service shape (every resolved return site returns only RPC_S_OK, CVE-2022-37998 / CVE-2022-37973). The core consumes supplied facts and never parses bytes or reads a file, so no tool is raw_bytes."
+  "note": "Released on GitHub at the 1.0.0 tag; also loadable locally via BN_EXTENSIONS_PATH. RPC Security-Callback Triviality Verdict: classify each RPC interface registration's security callback into a strength class (always-allow, attribute-blind, real-check) or no-callback from Binary Ninja facts. classify (bn_analysis): input analysis.registrations = each {interface, callback_address (bn_resolve_dispatch), callback: {returns (bn_possible_values value-sets), callees (bn_callees), branches (bn_guards)}, flags}; output one verdict per registration with the deciding return sites, call-attribute reads and authorization branches, plus the per-class counts (core.classify.classify + core.report.verdict_to_dict). always-allow is the LSM denial-of-service shape (every resolved return site returns only RPC_S_OK, CVE-2022-37998 / CVE-2022-37973). The core consumes supplied facts and never parses bytes or reads a file, so no tool is raw_bytes."
 }

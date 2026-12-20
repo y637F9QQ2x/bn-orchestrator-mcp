@@ -4,7 +4,7 @@
   "package": "reparse_redirection_guard_posture",
   "source": {
     "repo": "y637F9QQ2x/reparse-redirection-guard-posture",
-    "ref": "main"
+    "ref": "1.0.0"
   },
   "tools": [
     {
@@ -20,5 +20,5 @@
       ]
     }
   ],
-  "note": "local-only, unpublished; loaded via BN_EXTENSIONS_PATH. bn_analysis: reparse-redirection-guard-posture.scan (analysis.opens = each file-open call site with kind, addr, name_influence, reparse opt-out and impersonation state; analysis.redirection_trust = the binary-wide Redirection Guard opt-in; analysis.mitigation_sites = the opt-in addresses) composes a per-open reparse-follow posture from the fixed taxonomy (confused-deputy, scoped-follow, guarded-follow, undetermined). The facts come from Binary Ninja; the plugin parses no bytes and reads no file. source.ref is main because the plugin is not yet published; bump it to the release tag when it ships."
+  "note": "Released on GitHub at the 1.0.0 tag; also loadable locally via BN_EXTENSIONS_PATH. bn_analysis: reparse-redirection-guard-posture.scan (analysis.opens = each file-open call site with kind, addr, name_influence, reparse opt-out and impersonation state; analysis.redirection_trust = the binary-wide Redirection Guard opt-in; analysis.mitigation_sites = the opt-in addresses) composes a per-open reparse-follow posture from the fixed taxonomy (confused-deputy, scoped-follow, guarded-follow, undetermined). The facts come from Binary Ninja; the plugin parses no bytes and reads no file. source.ref is main because the plugin is not yet published; bump it to the release tag when it ships."
 }
