@@ -4,7 +4,7 @@
   "package": "ndr_count_invariant",
   "source": {
     "repo": "y637F9QQ2x/ndr-count-invariant",
-    "ref": "main"
+    "ref": "1.0.0"
   },
   "tools": [
     {
@@ -18,5 +18,5 @@
       "bn_sources": []
     }
   ],
-  "note": "local-only, unpublished. NDR Count-Invariant Checker. This plugin is not released: it has no GitHub repository or release tag yet, so source.ref names the default branch rather than a release tag, and the local loader reads the checkout through BN_EXTENSIONS_PATH; set a release tag here when the plugin is published. scan (raw_bytes, input: path; scan_fallback, offset/limit) parses a PE, locates every RPC/COM interface through the NDR transfer-syntax anchor (NDR20 8a885d04-1ceb-11c9-9fe8-08002b104860 v2.0, NDR64 71710533-beba-4937-8319-b5dbef9ccc36 v1.0), decodes each NDR20 interface's MIDL procedure and type format strings via core.analyze.analyze_bytes, applies the count/size invariants (offset-mismatch, size-multiply-wrap, client-length-bound) and pages the findings; NDR64 is detected but not decoded; non-PE input is unsupported_binary and a PE the core cannot parse is analysis_failed. decode_type_string (none, input: type_string_hex; robust, offset/limit) runs core.fmt.TypeDecoder and core.fmt.scan_records over a raw TypeFormatString buffer and applies core.invariants.array_findings/struct_findings, so a type format string lifted from a live process or Binary Ninja can be checked without a PE; decoded records are capped at 10000 with a non-silent stop note. The Binary Ninja UI command (comment located interfaces back into a view) needs a running Binary Ninja and is not exposed."
+  "note": "Released: NDR Count-Invariant Checker. source.ref pins the 1.0.0 release tag; CI clones that tag and the local loader can also read the checkout through BN_EXTENSIONS_PATH. scan (raw_bytes, input: path; scan_fallback, offset/limit) parses a PE, locates every RPC/COM interface through the NDR transfer-syntax anchor (NDR20 8a885d04-1ceb-11c9-9fe8-08002b104860 v2.0, NDR64 71710533-beba-4937-8319-b5dbef9ccc36 v1.0), decodes each NDR20 interface's MIDL procedure and type format strings via core.analyze.analyze_bytes, applies the count/size invariants (offset-mismatch, size-multiply-wrap, client-length-bound) and pages the findings; NDR64 is detected but not decoded; non-PE input is unsupported_binary and a PE the core cannot parse is analysis_failed. decode_type_string (none, input: type_string_hex; robust, offset/limit) runs core.fmt.TypeDecoder and core.fmt.scan_records over a raw TypeFormatString buffer and applies core.invariants.array_findings/struct_findings, so a type format string lifted from a live process or Binary Ninja can be checked without a PE; decoded records are capped at 10000 with a non-silent stop note. The Binary Ninja UI command (comment located interfaces back into a view) needs a running Binary Ninja and is not exposed."
 }

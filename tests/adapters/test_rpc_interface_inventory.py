@@ -262,8 +262,8 @@ def test_tool_spec_is_valid():
 def test_manifest_fragment_matches_the_tools():
     fragment = next(item for item in load_fragments() if item["plugin_id"] == "rpc-interface-inventory")
     assert fragment["package"] == "rpc_interface_inventory"
-    assert fragment["source"] == {"repo": "y637F9QQ2x/rpc-interface-inventory", "ref": "main"}
-    assert "local-only, unpublished" in fragment["note"]
+    assert fragment["source"] == {"repo": "y637F9QQ2x/rpc-interface-inventory", "ref": "1.0.0"}
+    assert "the 1.0.0 release tag" in fragment["note"]
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in rii.TOOLS}
     path = os.path.join(os.path.dirname(rii.__file__), "..", "manifest", "rpc-interface-inventory.json")

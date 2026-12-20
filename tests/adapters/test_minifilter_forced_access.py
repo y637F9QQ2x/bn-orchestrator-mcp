@@ -191,8 +191,8 @@ def test_manifest_matches_the_adapter():
     assert b"\r" not in raw
     document = json.loads(raw.decode("utf-8"))
     assert document["plugin_id"] == adapter.PLUGIN_ID and document["package"] == adapter.PACKAGE
-    assert document["source"] == {"repo": "y637F9QQ2x/minifilter-forced-access", "ref": "main"}
-    assert "local-only, unpublished" in document["note"]
+    assert document["source"] == {"repo": "y637F9QQ2x/minifilter-forced-access", "ref": "1.0.0"}
+    assert "the 1.0.0 release tag" in document["note"]
     assert document["tools"] == [
         {"name": spec.name, "requirement": spec.requirement, "bn_sources": list(spec.bn_sources)}
         for spec in adapter.TOOLS

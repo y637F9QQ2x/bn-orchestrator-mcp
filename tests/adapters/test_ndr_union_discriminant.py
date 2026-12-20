@@ -230,8 +230,8 @@ def test_tool_specs_are_valid():
 def test_manifest_fragment_matches_the_tools():
     fragment = next(item for item in load_fragments() if item["plugin_id"] == "ndr-union-discriminant")
     assert fragment["package"] == "ndr_union_discriminant"
-    assert fragment["source"] == {"repo": "y637F9QQ2x/ndr-union-discriminant", "ref": "main"}
-    assert "local-only" in fragment["note"]
+    assert fragment["source"] == {"repo": "y637F9QQ2x/ndr-union-discriminant", "ref": "1.0.0"}
+    assert "the 1.0.0 release tag" in fragment["note"]
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in nud.TOOLS}
     path = os.path.join(os.path.dirname(nud.__file__), "..", "manifest", "ndr-union-discriminant.json")

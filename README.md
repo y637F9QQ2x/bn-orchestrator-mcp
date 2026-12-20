@@ -65,18 +65,18 @@ directory named after its plugin id:
 ```sh
 mkdir -p ~/bn-extensions && cd ~/bn-extensions
 for spec in anti-analysis-seeker@1.0.4 api-typer@1.0.3 autosave@1.0.3 boilerplate-hider@1.0.3 \
-    byte-atlas@1.0.3 call-paths@1.0.2 coercion-gadget-finder@main com-guid-resolver@1.0.3 \
+    byte-atlas@1.0.3 call-paths@1.0.2 coercion-gadget-finder@1.0.0 com-guid-resolver@1.0.3 \
     com-mta-race@main container-pack@1.0.3 coverage-explorer@1.0.4 dataflow-labels@1.0.3 \
-    deep-search@1.0.2 double-fetch-userbuffer@main driver-triage@1.0.2 entry-finder@1.0.3 \
+    deep-search@1.0.2 double-fetch-userbuffer@1.0.0 driver-triage@1.0.2 entry-finder@1.0.3 \
     exception-flow@1.1.3 flirt-loader@1.0.3 go-recover@1.2.2 hashforge@1.0.4 heap-lens@1.0.3 \
-    il-rewrite-rules@1.0.3 impersonation-discipline@main ioc-harvester@1.0.3 ioctl-amm-pairing@main \
+    il-rewrite-rules@1.0.3 impersonation-discipline@1.0.0 ioc-harvester@1.0.3 ioctl-amm-pairing@1.0.0 \
     legacy-demangler@1.0.3 \
-    lib-fingerprint@1.2.3 log-timeline@1.0.3 magic-strings@1.0.4 minifilter-forced-access@main \
-    ndr-count-invariant@main ndr-union-discriminant@main nt-types@1.1.3 ordinal-resolver@1.0.4 \
+    lib-fingerprint@1.2.3 log-timeline@1.0.3 magic-strings@1.0.4 minifilter-forced-access@1.0.0 \
+    ndr-count-invariant@1.0.0 ndr-union-discriminant@1.0.0 nt-types@1.1.3 ordinal-resolver@1.0.4 \
     patch-ledger@1.0.3 pe-rebuilder@1.0.4 pe-triage@1.1.4 plugin-devkit@1.1.1 quick-actions@1.0.3 \
-    quick-rename@1.0.3 rpc-interface-inventory@main rpc-opnum-range-gap@main string-decoder@1.0.3 \
+    quick-rename@1.0.3 rpc-interface-inventory@1.0.0 rpc-opnum-range-gap@1.0.0 string-decoder@1.0.3 \
     string-recognizers@1.0.3 struct-merge@1.0.3 symbol-exporter@1.0.2 syscall-resolver@1.0.3 \
-    upx-unpacker@1.0.2 wire-identity-trust@main work-list@1.0.3 xref-inspector@1.1.3; do
+    upx-unpacker@1.0.2 wire-identity-trust@1.0.0 work-list@1.0.3 xref-inspector@1.1.3; do
   id=${spec%@*}; ref=${spec#*@}
   git clone --quiet --depth 1 --branch "$ref" "https://github.com/y637F9QQ2x/$id.git" "$id"
 done

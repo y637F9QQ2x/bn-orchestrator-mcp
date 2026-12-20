@@ -4,7 +4,7 @@
   "package": "rpc_opnum_range_gap",
   "source": {
     "repo": "y637F9QQ2x/rpc-opnum-range-gap",
-    "ref": "main"
+    "ref": "1.0.0"
   },
   "tools": [
     {
@@ -16,5 +16,5 @@
       ]
     }
   ],
-  "note": "RPC Opnum Range-Gap Finder: finds the opnums of an RPC interface's dispatch table that no security-callback range check gates (the CVE-2022-30216 shape). The one tool, find_gaps, is bn_analysis: the core never reads file bytes. Input: analysis = {opnum_count: int (the dispatch table size, e.g. the range bn_possible_values gives the dispatch index), callback_guards?: [{operand?, relation: '<='|'>='|'=='|'range', lo?, hi?}] (the ProcNum checks from bn_guards)}, plus combine ('union' default, or 'intersection'). It folds the guards into the enforced opnum set and returns the enforced and uncovered opnums as intervals with counts, the uncovered opnums enumerated (paged) and the guards that did not constrain the opnum. local-only, unpublished: the loader reads the checkout via BN_EXTENSIONS_PATH, so source.ref is empty (no release tag)."
+  "note": "RPC Opnum Range-Gap Finder: finds the opnums of an RPC interface's dispatch table that no security-callback range check gates (the CVE-2022-30216 shape). The one tool, find_gaps, is bn_analysis: the core never reads file bytes. Input: analysis = {opnum_count: int (the dispatch table size, e.g. the range bn_possible_values gives the dispatch index), callback_guards?: [{operand?, relation: '<='|'>='|'=='|'range', lo?, hi?}] (the ProcNum checks from bn_guards)}, plus combine ('union' default, or 'intersection'). It folds the guards into the enforced opnum set and returns the enforced and uncovered opnums as intervals with counts, the uncovered opnums enumerated (paged) and the guards that did not constrain the opnum. Released: source.ref pins the 1.0.0 release tag; CI clones that tag and the loader can also read the checkout via BN_EXTENSIONS_PATH."
 }

@@ -4,7 +4,7 @@
   "package": "wire_identity_trust",
   "source": {
     "repo": "y637F9QQ2x/wire-identity-trust",
-    "ref": "main"
+    "ref": "1.0.0"
   },
   "tools": [
     {
@@ -35,5 +35,5 @@
       "bn_sources": []
     }
   ],
-  "note": "local-only, unpublished. Wire-Identity Trust Flagger: the confused-deputy tell where an authorization decision trusts a wire-supplied identity (an [in] PID/SID/string/handle, an RpcServerInqCallAttributes ClientPID, a GetNamedPipeClientProcessId result or a request-buffer field) without impersonating the caller (CWE-807, CWE-290, CWE-441). The core consumes Binary Ninja facts and never parses bytes, so no tool is raw_bytes. flag (bn_analysis): input analysis.authz_slice from bn_backward_slice plus impersonation_sites on the deciding path; output the verdict, the strongest wire source, the decision site and the slice breakdown (core.verdict.flag). classify_calls (bn_analysis): the coarse in-view screen over a handler's bn_callees names (core.apis + core.verdict.flag). classify_sources (none): classify supplied source-kind names (core.sources.classify). list_source_kinds (none): the source-kind reference table (core.sources.canonical_kinds). ref is empty because the plugin is an untracked local checkout read via BN_EXTENSIONS_PATH, not a published release."
+  "note": "local-only, unpublished. Wire-Identity Trust Flagger: the confused-deputy tell where an authorization decision trusts a wire-supplied identity (an [in] PID/SID/string/handle, an RpcServerInqCallAttributes ClientPID, a GetNamedPipeClientProcessId result or a request-buffer field) without impersonating the caller (CWE-807, CWE-290, CWE-441). The core consumes Binary Ninja facts and never parses bytes, so no tool is raw_bytes. flag (bn_analysis): input analysis.authz_slice from bn_backward_slice plus impersonation_sites on the deciding path; output the verdict, the strongest wire source, the decision site and the slice breakdown (core.verdict.flag). classify_calls (bn_analysis): the coarse in-view screen over a handler's bn_callees names (core.apis + core.verdict.flag). classify_sources (none): classify supplied source-kind names (core.sources.classify). list_source_kinds (none): the source-kind reference table (core.sources.canonical_kinds). Released: source.ref pins the 1.0.0 release tag; CI clones that tag and the loader can also read the checkout via BN_EXTENSIONS_PATH."
 }
