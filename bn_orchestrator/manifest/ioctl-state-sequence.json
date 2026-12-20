@@ -1,0 +1,24 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "ioctl-state-sequence",
+  "package": "ioctl_state_sequence",
+  "source": {
+    "repo": "y637F9QQ2x/ioctl-state-sequence",
+    "ref": "main"
+  },
+  "tools": [
+    {
+      "name": "ioctl-state-sequence.scan",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "decompile_function",
+        "get_il",
+        "bn_dominators",
+        "bn_var_refs",
+        "bn_callees"
+      ]
+    }
+  ],
+  "note": "local-only, unpublished; loaded via BN_EXTENSIONS_PATH. source.ref is main (the plugin has no GitHub release yet); the orchestrator loads the checkout from BN_EXTENSIONS_PATH. bn_analysis: ioctl-state-sequence.scan (analysis.handlers = each IOCTL handler with its state-field writes (establishes), state-field checks (gates, each with the dominator fact), and whether it is privileged and reachable) composes a cross-IOCTL state-machine sequencing verdict from the fixed taxonomy (missing-gate, bypassable-gate, partial-gate), naming privileged handlers reachable with a required gate state unset. The facts come from Binary Ninja; the plugin parses no bytes and reads no file."
+}

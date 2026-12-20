@@ -1,0 +1,24 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "alpc-custom-dispatcher-impgap",
+  "package": "alpc_custom_dispatcher_impgap",
+  "source": {
+    "repo": "y637F9QQ2x/alpc-custom-dispatcher-impgap",
+    "ref": "main"
+  },
+  "tools": [
+    {
+      "name": "alpc-custom-dispatcher-impgap.scan",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "bn_callees",
+        "bn_forward_reach",
+        "bn_sinks",
+        "bn_dominators",
+        "bn_call_paths"
+      ]
+    }
+  ],
+  "note": "local-only, unpublished; loaded via BN_EXTENSIONS_PATH. source.ref is 'main' because the manifest validator requires a non-empty ref; the plugin has no release tag and its core is loaded from the checkout on BN_EXTENSIONS_PATH, not cloned. bn_analysis: alpc-custom-dispatcher-impgap.scan (analysis.dispatchers = each candidate function with its alpc_apis set, forward_reach edges to sinks, impersonation_calls, the NDR-path flag and impersonation dominator facts) composes a per-dispatcher impersonation-gap verdict from the fixed taxonomy (impersonation-gap, likely-gap, impersonation-dominated, unresolved-dispatch, ndr-dispatch, no-privileged-sink, not-a-dispatcher). The facts come from Binary Ninja; the plugin parses no bytes and reads no file."
+}

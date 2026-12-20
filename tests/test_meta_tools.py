@@ -310,9 +310,9 @@ def test_list_capabilities(capability_registry):
     assert summary["by_requirement"] == {"raw_bytes": 4, "bn_analysis": 1, "none": 4}
     assert summary["by_availability"] == {"available": 7, "unavailable": 2, "not_probed": 0}
     assert summary["plugins_available"] == ["pe-triage"] and summary["plugins_not_probed"] == []
-    assert "go-recover" in summary["plugins_unavailable"] and len(summary["plugins_unavailable"]) == 50
+    assert "go-recover" in summary["plugins_unavailable"] and len(summary["plugins_unavailable"]) == 63
     rows = {row["plugin_id"]: row for row in data["plugins"]}
-    assert len(rows) == 51
+    assert len(rows) == 64
     assert rows["pe-triage"] == {"plugin_id": "pe-triage", "name": "PE Anomaly Triage", "version": "1.2.0",
                                  "state": "available", "reason": None, "tools": 1}
     assert rows["go-recover"]["state"] == "unavailable" and "broken on purpose" in rows["go-recover"]["reason"]
@@ -1128,5 +1128,5 @@ def test_real_capabilities(plugin_registry):
     assert result["ok"] is True, result["error"]
     summary = result["data"]["summary"]
     assert summary["tools"] == len(registry.names()) == result["data"]["tools"]["total"]
-    assert len(summary["plugins_available"]) == 51 and summary["plugins_unavailable"] == []
+    assert len(summary["plugins_available"]) == 64 and summary["plugins_unavailable"] == []
     assert summary["by_availability"]["available"] == summary["tools"]

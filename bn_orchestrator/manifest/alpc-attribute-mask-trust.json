@@ -1,0 +1,34 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "alpc-attribute-mask-trust",
+  "package": "alpc_attribute_mask_trust",
+  "source": {
+    "repo": "y637F9QQ2x/alpc-attribute-mask-trust",
+    "ref": "main"
+  },
+  "tools": [
+    {
+      "name": "alpc-attribute-mask-trust.audit",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "decompile_function",
+        "bn_callees",
+        "bn_xrefs",
+        "bn_dominators",
+        "bn_guards",
+        "bn_backward_slice"
+      ]
+    },
+    {
+      "name": "alpc-attribute-mask-trust.classify_flags",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "alpc-attribute-mask-trust.list_flags",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ],
+  "note": "local-only, unpublished; loaded via BN_EXTENSIONS_PATH. source.ref is 'main' (not a released tag); the orchestrator loads the checkout from BN_EXTENSIONS_PATH. bn_analysis: alpc-attribute-mask-trust.audit (analysis.attribute_sites = each ALPC message-attribute consume site with its flag, mask_tested, honors_null and trusted role; analysis.mask_guards = the dominating ValidAttributes-test guards; analysis.create_port_allowed_mask = the NtAlpcCreatePort allowed-attribute mask) composes a per-handler attribute-mask-trust verdict (attribute-mask-untrusted, mask-validated, no-trusted-attribute-consume, indeterminate-truncated). none: classify_flags and list_flags expose the attribute-flag classification table. The facts come from Binary Ninja; the plugin parses no bytes and reads no file."
+}

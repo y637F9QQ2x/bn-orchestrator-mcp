@@ -1,0 +1,23 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "registry-reglink-deputy",
+  "package": "registry_reglink_deputy",
+  "source": {
+    "repo": "y637F9QQ2x/registry-reglink-deputy",
+    "ref": "main"
+  },
+  "tools": [
+    {
+      "name": "registry-reglink-deputy.scan",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "bn_backward_slice",
+        "bn_possible_values",
+        "bn_forward_reach",
+        "bn_sinks"
+      ]
+    }
+  ],
+  "note": "local-only, unpublished; loaded via BN_EXTENSIONS_PATH. Registry REG_LINK Confused-Deputy Sites: it composes four Binary Ninja facts per registry key-open site (the open API and family, the caller-influence of the opened subpath operand from a backward slice, the open-link flag value REG_OPTION_OPEN_LINK / OBJ_OPENLINK as set vs omitted, and the strongest forward-reach use on the resolved handle) into a per-site REG_LINK confused-deputy verdict. A caller-influenced open without the open-link flag that then performs a privileged use on the resolved handle transparently follows an attacker-planted symbolic-link key (CWE-59, CWE-441). The core parses no bytes and reads no registry, so the single tool is bn_analysis. scan (bn_analysis): analysis.sites = the key-open sites, each with its api, subpath (or influence), open_link flag and forward_reach uses; output the per-site verdict, influence class, open-link state, reached uses and reasons, the verdict counts and the deputy-candidate indices (core.report.analyze_sites). Not published: source.ref is main and the orchestrator loads the checkout from BN_EXTENSIONS_PATH; bump source.ref to a release tag when the plugin is published."
+}

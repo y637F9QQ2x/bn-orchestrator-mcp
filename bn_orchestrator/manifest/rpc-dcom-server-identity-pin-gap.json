@@ -1,0 +1,23 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "rpc-dcom-server-identity-pin-gap",
+  "package": "rpc_dcom_server_identity_pin_gap",
+  "source": {
+    "repo": "y637F9QQ2x/rpc-dcom-server-identity-pin-gap",
+    "ref": "main"
+  },
+  "note": "Local-only, unpublished; loaded via BN_EXTENSIONS_PATH. source.ref is set to \"main\" (not a release tag) because the manifest validator requires a non-empty ref and no GitHub release exists yet; the orchestrator loads the checkout from BN_EXTENSIONS_PATH. bn_analysis: rpc-dcom-server-identity-pin-gap.scan (analysis.sites = each RPC client binding / DCOM unmarshal call site with its auth-info/QOS slice facts (set_auth_info, authn_level, required_server_sid, server_princ_name), DCOM reachability (attacker_reachable, exporter_pinned) and reach/dominance facts (privileged_sink, reaches_privileged, pin_dominates_sink)) composes a per-call-site server-identity pin-gap verdict (pin-gap, likely-pin-gap, weak-pin, unresolved, pinned, no-sink, not-applicable). The facts come from Binary Ninja; the plugin parses no bytes and reads no file.",
+  "tools": [
+    {
+      "name": "rpc-dcom-server-identity-pin-gap.scan",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "bn_callees",
+        "bn_backward_slice",
+        "bn_call_paths",
+        "bn_dominators"
+      ]
+    }
+  ]
+}

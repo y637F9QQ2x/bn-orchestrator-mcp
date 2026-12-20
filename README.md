@@ -1,6 +1,6 @@
 # bn-orchestrator-mcp
 
-An [MCP](https://modelcontextprotocol.io) server that lets an LLM orchestrate a suite of 51 Binary Ninja
+An [MCP](https://modelcontextprotocol.io) server that lets an LLM orchestrate a suite of 64 Binary Ninja
 reverse-engineering extensions (`pe-triage`, `deep-search`, `call-paths`,
 `go-recover`, ...). It exposes the pure-Python analysis cores of those plugins as MCP tools, so that one
 model, in one conversation, can triage a binary, recover its metadata, resolve API hashes, ordinals and
@@ -10,9 +10,9 @@ It speaks JSON-RPC 2.0 over stdio and is built on the official MCP Python SDK.
 The orchestrator contains **no Binary Ninja**. It never disassembles, lifts or decompiles anything by
 itself, and it never fabricates analysis: every tool states exactly what it needs.
 
-It offers **207 tools**: 6 `orchestrator.*` tools of its own and 201 tools over the cores of the 51
-plugins. By requirement, 87 tools read a file (`raw_bytes`), 57 take data from Binary Ninja
-(`bn_analysis`) and 63 need only their arguments (`none`); the [tool catalog](#tool-catalog) lists them
+It offers **224 tools**: 6 `orchestrator.*` tools of its own and 218 tools over the cores of the 64
+plugins. By requirement, 87 tools read a file (`raw_bytes`), 70 take data from Binary Ninja
+(`bn_analysis`) and 67 need only their arguments (`none`); the [tool catalog](#tool-catalog) lists them
 all, grouped by area.
 
 At a glance:
@@ -37,11 +37,11 @@ At a glance:
          |-- raw_bytes tools: read files under BN_ORCH_ALLOWED_ROOTS (read-only)
          |-- bn_analysis tools: compute on exactly the `analysis` data the model passes
          |                      (fetched from the Binary Ninja MCP server)
-         '-- runs the 51 plugin cores from the checkouts under BN_EXTENSIONS_PATH
+         '-- runs the 64 plugin cores from the checkouts under BN_EXTENSIONS_PATH
 ```
 
 > **Status:** 1.1.2. The server, the requirement model, the secure file loader, the plugin importer, the
-> registry, the result envelope, the built-in tools, the orchestration meta-tools and adapters for all 51
+> registry, the result envelope, the built-in tools, the orchestration meta-tools and adapters for all 64
 > plugins of the suite are implemented and tested. New tools follow
 > [docs/adapter-contract.md](docs/adapter-contract.md).
 
@@ -64,18 +64,26 @@ directory named after its plugin id:
 
 ```sh
 mkdir -p ~/bn-extensions && cd ~/bn-extensions
-for spec in anti-analysis-seeker@1.0.4 api-typer@1.0.3 autosave@1.0.3 boilerplate-hider@1.0.3 \
+for spec in alpc-attribute-mask-trust@main alpc-custom-dispatcher-impgap@main \
+    anti-analysis-seeker@1.0.4 api-typer@1.0.3 autosave@1.0.3 boilerplate-hider@1.0.3 \
     byte-atlas@1.0.3 call-paths@1.0.2 coercion-gadget-finder@1.0.0 com-guid-resolver@1.0.3 \
     com-mta-race@1.0.0 container-pack@1.0.3 coverage-explorer@1.0.4 dataflow-labels@1.0.3 \
-    deep-search@1.0.2 double-fetch-userbuffer@1.0.0 driver-triage@1.0.2 entry-finder@1.0.3 \
+    deep-search@1.0.2 double-fetch-userbuffer@1.0.0 driver-triage@1.0.2 \
+    endpoint-object-squattability@main entry-finder@1.0.3 \
     exception-flow@1.1.3 flirt-loader@1.0.3 go-recover@1.2.2 hashforge@1.0.4 heap-lens@1.0.3 \
-    il-rewrite-rules@1.0.3 impersonation-discipline@1.0.0 ioc-harvester@1.0.3 ioctl-amm-pairing@1.0.0 \
+    il-rewrite-rules@1.0.3 impersonation-discipline@1.0.0 ioc-harvester@1.0.3 \
+    ioctl-access-effect-divergence@main ioctl-amm-pairing@1.0.0 ioctl-state-sequence@main \
     legacy-demangler@1.0.3 \
     lib-fingerprint@1.2.3 log-timeline@1.0.3 magic-strings@1.0.4 minifilter-forced-access@1.0.0 \
-    ndr-count-invariant@1.0.0 ndr-union-discriminant@1.0.0 nt-types@1.1.3 ordinal-resolver@1.0.4 \
+    ndr-count-invariant@1.0.0 ndr-union-discriminant@1.0.0 nt-types@1.1.3 \
+    ob-handle-accessmode-confusion@main ordinal-resolver@1.0.4 \
     patch-ledger@1.0.3 pe-rebuilder@1.0.4 pe-triage@1.1.4 plugin-devkit@1.1.1 quick-actions@1.0.3 \
-    quick-rename@1.0.3 rpc-interface-inventory@1.0.0 rpc-opnum-range-gap@1.0.0 string-decoder@1.0.3 \
+    quick-rename@1.0.3 registry-reglink-deputy@main reparse-redirection-guard-posture@main \
+    rpc-callback-triviality@main rpc-dcom-server-identity-pin-gap@main rpc-interface-inventory@1.0.0 \
+    rpc-opnum-range-gap@1.0.0 rpc-transport-reachability@main security-verdict-discipline@main \
+    string-decoder@1.0.3 \
     string-recognizers@1.0.3 struct-merge@1.0.3 symbol-exporter@1.0.2 syscall-resolver@1.0.3 \
+    trust-boundary-provenance@main \
     upx-unpacker@1.0.2 wire-identity-trust@1.0.0 work-list@1.0.3 xref-inspector@1.1.3; do
   id=${spec%@*}; ref=${spec#*@}
   git clone --quiet --depth 1 --branch "$ref" "https://github.com/y637F9QQ2x/$id.git" "$id"
@@ -233,7 +241,7 @@ or, running the module with a particular Python (useful when the console script 
 
 ### Together with a Binary Ninja MCP server
 
-The 57 `bn_analysis` tools need data that only Binary Ninja has: functions, call graphs, cross-references,
+The 70 `bn_analysis` tools need data that only Binary Ninja has: functions, call graphs, cross-references,
 IL, decompiler output, strings. Run a Binary Ninja MCP server next to this one and let the model fetch the
 data there and hand it over in the `analysis` argument. Every `bn_analysis` tool names Binary Ninja MCP
 tools that provide its data (its `bn_sources`, shown in its description and by `orchestrator.catalog`),
@@ -334,10 +342,10 @@ plugin whose core is not found (or does not import) answer `plugin_unavailable`,
 
 ## Tool catalog
 
-207 tools: 6 `orchestrator.*` tools ([built-in tools](#built-in-tools) and
-[meta-tools](#orchestration-meta-tools)) and 201 plugin tools, of which 85 read a file (`raw_bytes`), 57
-take Binary Ninja data (`bn_analysis`) and 59 need only their arguments (`none`). Counting the
-orchestrator's own: 87 `raw_bytes`, 57 `bn_analysis`, 63 `none`. Each tool's description and argument
+224 tools: 6 `orchestrator.*` tools ([built-in tools](#built-in-tools) and
+[meta-tools](#orchestration-meta-tools)) and 218 plugin tools, of which 85 read a file (`raw_bytes`), 70
+take Binary Ninja data (`bn_analysis`) and 63 need only their arguments (`none`). Counting the
+orchestrator's own: 87 `raw_bytes`, 70 `bn_analysis`, 67 `none`. Each tool's description and argument
 schema (`tools/list`, `orchestrator.list_capabilities`) say exactly what it takes and returns; the purpose
 column is its title.
 
@@ -599,6 +607,37 @@ forced-access omissions, user-buffer double fetches) over Binary Ninja `bn_analy
 |  | `double-fetch-userbuffer.list_carriers` | `none` | List the user-buffer carrier taxonomy |
 |  | `double-fetch-userbuffer.scan` | `bn_analysis` | Find validate-then-reopen user-buffer double fetches |
 
+### Windows logic-flaw verdicts (RPC, ALPC, registry, IOCTL, object manager)
+
+These adapters serve the same Windows logic-flaw research workflow at the verdict level: each composes
+Binary Ninja facts the caller supplies (`bn_analysis`) into a per-site or per-handler classification, so
+they never parse bytes. They cover RPC security-callback triviality, RPC transport reachability, RPC/DCOM
+server-identity pin gaps, RPC-endpoint and named-object squattability, custom ALPC dispatcher
+impersonation gaps, ALPC attribute-mask trust, registry REG_LINK confused-deputy sites, IOCTL
+access-effect divergence and state-gate sequencing, Ob-handle AccessMode confusion, reparse redirection
+guard posture, security-verdict discipline and trust-boundary provenance. A few also expose their
+classification tables as `none` tools.
+
+| plugin | tool | requirement | purpose |
+|--------|------|-------------|---------|
+| alpc-attribute-mask-trust (ALPC Attribute Mask Trust Audit) | `alpc-attribute-mask-trust.audit` | `bn_analysis` | Audit ALPC attribute-mask trust in a message-attribute handler |
+|  | `alpc-attribute-mask-trust.classify_flags` | `none` | Classify ALPC message-attribute flag names by trust category |
+|  | `alpc-attribute-mask-trust.list_flags` | `none` | List the recognized ALPC message-attribute flags |
+| alpc-custom-dispatcher-impgap (Custom ALPC Dispatcher Impersonation Gap) | `alpc-custom-dispatcher-impgap.scan` | `bn_analysis` | Audit custom ALPC dispatchers for an impersonation gap |
+| endpoint-object-squattability (Endpoint And Named-Object Squattability Map) | `endpoint-object-squattability.scan` | `bn_analysis` | Map RPC-endpoint and named-object first-writer squattability |
+| ioctl-access-effect-divergence (IOCTL Access-Effect Divergence) | `ioctl-access-effect-divergence.scan` | `bn_analysis` | Scan IOCTL handlers for declared-access vs wielded-effect divergence |
+| ioctl-state-sequence (IOCTL State Sequencing) | `ioctl-state-sequence.scan` | `bn_analysis` | Scan a driver's IOCTL handlers for state-gate bypasses |
+| ob-handle-accessmode-confusion (Ob-Handle AccessMode Confusion) | `ob-handle-accessmode-confusion.scan` | `bn_analysis` | Find Ob-handle AccessMode KernelMode confusions |
+| registry-reglink-deputy (Registry REG_LINK Confused-Deputy Sites) | `registry-reglink-deputy.scan` | `bn_analysis` | Scan registry key opens for REG_LINK confused-deputy sites |
+| reparse-redirection-guard-posture (Reparse Redirection Guard Posture) | `reparse-redirection-guard-posture.scan` | `bn_analysis` | Assess a binary's reparse-follow and Redirection Guard posture |
+| rpc-callback-triviality (RPC Security-Callback Triviality Verdict) | `rpc-callback-triviality.classify` | `bn_analysis` | Classify RPC security-callback authorization triviality |
+| rpc-dcom-server-identity-pin-gap (Server Identity Pin Gap) | `rpc-dcom-server-identity-pin-gap.scan` | `bn_analysis` | Scan a client module for RPC/DCOM server-identity pin gaps |
+| rpc-transport-reachability (RPC Transport Reachability) | `rpc-transport-reachability.scan` | `bn_analysis` | Map RPC server transports to interfaces and flag network exposure |
+| security-verdict-discipline (Security Verdict Discipline) | `security-verdict-discipline.classify` | `bn_analysis` | Classify a Windows handler's security-verdict discipline |
+|  | `security-verdict-discipline.classify_predicates` | `none` | Classify callee names as security predicates or impersonation APIs |
+|  | `security-verdict-discipline.list_families` | `none` | List the recognized security-predicate families |
+| trust-boundary-provenance (Trust-Boundary Provenance Map) | `trust-boundary-provenance.scan` | `bn_analysis` | Map a component's per-handler input trust tiers and boundary reads |
+
 ## Results
 
 Every tool returns the same JSON envelope, both as `structuredContent` and as JSON text:
@@ -636,7 +675,7 @@ Every tool returns the same JSON envelope, both as `structuredContent` and as JS
 
 | tool | requirement | purpose |
 |------|-------------|---------|
-| `orchestrator.status` | `none` | server version, configuration, and for each of the 51 plugins whether its core is available, where it was found and which tools use it; the tool calls the server gave up on (time limit or cancellation) that still occupy a worker |
+| `orchestrator.status` | `none` | server version, configuration, and for each of the 64 plugins whether its core is available, where it was found and which tools use it; the tool calls the server gave up on (time limit or cancellation) that still occupy a worker |
 | `orchestrator.catalog` | `none` | every tool with its requirement, `bn_sources` and arguments |
 | `orchestrator.file_info` | `raw_bytes` | format (PE, MZ, ELF, Mach-O, fat Mach-O, raw, empty) with header facts, size and MD5/SHA-1/SHA-256, without returning content |
 
