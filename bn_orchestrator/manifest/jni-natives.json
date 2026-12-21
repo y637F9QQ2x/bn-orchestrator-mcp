@@ -1,0 +1,27 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "jni-natives",
+  "package": "jni_natives",
+  "source": {
+    "repo": "y637F9QQ2x/jni-natives",
+    "ref": "1.0.1"
+  },
+  "tools": [
+    {
+      "name": "jni-natives.scan_tables",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "jni-natives.parse_descriptor",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "jni-natives.decode_export",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ],
+  "note": "JNI Native Map. Maps Java native methods to their implementing functions. scan_tables is raw_bytes: it takes an ELF shared object (Android .so) at path, maps it into memory with Android packed and RELR relocations applied, sweeps the non-executable data for JNINativeMethod {name, signature, fnPtr} tables and [class name][table] data records, and returns the native-method map (class when a record names it, Java method name, JVM signature, implementing function, JNI export name and C prototype), the tables with their entries, the data records, shared-function conflicts and notes. Optional max_scan_bytes and scan_ranges bound and target the sweep. elf.map_image is ELF-only, so PE and Mach-O are not handled; the headless scan has no RegisterNatives-resolved class names (needs IL) and no Java_ export methods (needs dynsym parsing). parse_descriptor is none: it parses a JVM method descriptor into its field descriptors, JNI C types, the full C prototype and, with class_name and method_name, the JNI short and long export names. decode_export is none: it decodes a Java_ export symbol into its class name, method name and (for a long name) argument descriptor."
+}

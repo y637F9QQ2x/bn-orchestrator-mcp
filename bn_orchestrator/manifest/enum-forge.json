@@ -1,0 +1,27 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "enum-forge",
+  "package": "enum_forge",
+  "source": {
+    "repo": "y637F9QQ2x/enum-forge",
+    "ref": "1.0.4"
+  },
+  "tools": [
+    {
+      "name": "enum-forge.plan_enum",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "enum-forge.parse_enum_text",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "enum-forge.render_enum",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ],
+  "note": "Enum Forge. The core is pure stdlib and builds an enumeration from the constants a variable is switched on, compared with, bit-tested against or assigned; it reads no file and needs no live Binary Ninja session, so these tools are all none (pure computation). plan_enum: pass observations (the constants and how each was used: case, equal, bit_test, bit_set, bit_clear, assign) and options (variable name/width/signedness, prefix, enum name, forced kind, votes, taken names, max members), plus the file existing_enums and other_types for context; it returns the chosen name, kind (flags or sequential), width, signedness, members with per-kind evidence, flag combinations, values that did not fit, the merge outcome into an existing enumeration, summary and notes lines, and the C enum text (core.forge.propose). parse_enum_text: read one C enum declaration into mode (create or replace), name, width, signedness, members and notes (core.forge.decision_from_text). render_enum: render (name, value) members as a C enum declaration (core.cenum.render_c_enum). Not exposed (live Binary Ninja only): collecting observations from a function HLIL SSA and ranking its variables, applying a decision (defining the type and retyping the variable), and the interactive preview."
+}

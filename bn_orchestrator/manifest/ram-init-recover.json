@@ -1,0 +1,32 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "ram-init-recover",
+  "package": "ram_init_recover",
+  "source": {
+    "repo": "y637F9QQ2x/ram-init-recover",
+    "ref": "1.0.1"
+  },
+  "tools": [
+    {
+      "name": "ram-init-recover.recover",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "ram-init-recover.decode_selection",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "ram-init-recover.scan_startup_at",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "ram-init-recover.decompress",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ],
+  "note": "RAM Init Recovery. The core finds and decodes the startup RAM initialization of 32-bit little-endian Arm firmware (Arm Compiler armlink scatter-load tables, IAR __iar_data_init3 tables and GNU .data/.bss startup loops) on a mapped memory image, so the recovery tools are raw_bytes: the adapter maps an ELF/AXF file with core.elf.file_regions, or a raw .bin as one region at the given base_address. It runs with no Binary Ninja symbols and no name lookup (the live plugin reads those from the view), so tables are found by the anchor scan and classified by their handler routines' code fingerprint; nothing live-BN is exposed (no view mutation, no symbol reads). recover: find every init table, its entries and the RAM regions they create (base_address for a raw .bin; optional thumb, scan, max_region_mib, executable_copies; entries paged). decode_selection: read a chosen start/length range as an armlink or IAR table (manual fallback). scan_startup_at: read the init tables and GNU copy/zero loops of the routine at an address. All three return the same shape (image, summary, tables, entries, region_plans, stats, warnings, budget_note); decoded bytes are not emitted, only region plans with a has_data flag. decompress (none): decode one armlink RW data compression stream, format A (__decompress1) or B (__decompress2), from data_hex and the expected size, returning a preview of the decoded bytes and the input bytes consumed."
+}

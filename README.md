@@ -1,6 +1,6 @@
 # bn-orchestrator-mcp
 
-An [MCP](https://modelcontextprotocol.io) server that lets an LLM orchestrate a suite of 64 Binary Ninja
+An [MCP](https://modelcontextprotocol.io) server that lets an LLM orchestrate a suite of 83 Binary Ninja
 reverse-engineering extensions (`pe-triage`, `deep-search`, `call-paths`,
 `go-recover`, ...). It exposes the pure-Python analysis cores of those plugins as MCP tools, so that one
 model, in one conversation, can triage a binary, recover its metadata, resolve API hashes, ordinals and
@@ -10,9 +10,9 @@ It speaks JSON-RPC 2.0 over stdio and is built on the official MCP Python SDK.
 The orchestrator contains **no Binary Ninja**. It never disassembles, lifts or decompiles anything by
 itself, and it never fabricates analysis: every tool states exactly what it needs.
 
-It offers **224 tools**: 6 `orchestrator.*` tools of its own and 218 tools over the cores of the 64
-plugins. By requirement, 87 tools read a file (`raw_bytes`), 70 take data from Binary Ninja
-(`bn_analysis`) and 67 need only their arguments (`none`); the [tool catalog](#tool-catalog) lists them
+It offers **283 tools**: 6 `orchestrator.*` tools of its own and 277 tools over the cores of the 83
+plugins. By requirement, 119 tools read a file (`raw_bytes`), 78 take data from Binary Ninja
+(`bn_analysis`) and 86 need only their arguments (`none`); the [tool catalog](#tool-catalog) lists them
 all, grouped by area.
 
 At a glance:
@@ -37,11 +37,11 @@ At a glance:
          |-- raw_bytes tools: read files under BN_ORCH_ALLOWED_ROOTS (read-only)
          |-- bn_analysis tools: compute on exactly the `analysis` data the model passes
          |                      (fetched from the Binary Ninja MCP server)
-         '-- runs the 64 plugin cores from the checkouts under BN_EXTENSIONS_PATH
+         '-- runs the 83 plugin cores from the checkouts under BN_EXTENSIONS_PATH
 ```
 
 > **Status:** 1.2.0. The server, the requirement model, the secure file loader, the plugin importer, the
-> registry, the result envelope, the built-in tools, the orchestration meta-tools and adapters for all 64
+> registry, the result envelope, the built-in tools, the orchestration meta-tools and adapters for all 83
 > plugins of the suite are implemented and tested. New tools follow
 > [docs/adapter-contract.md](docs/adapter-contract.md).
 
@@ -84,7 +84,12 @@ for spec in alpc-attribute-mask-trust@1.0.0 alpc-custom-dispatcher-impgap@1.0.0 
     string-decoder@1.0.3 \
     string-recognizers@1.0.3 struct-merge@1.0.3 symbol-exporter@1.0.2 syscall-resolver@1.0.3 \
     trust-boundary-provenance@1.0.0 \
-    upx-unpacker@1.0.2 wire-identity-trust@1.0.0 work-list@1.0.3 xref-inspector@1.1.3; do
+    upx-unpacker@1.0.2 wire-identity-trust@1.0.0 work-list@1.0.3 xref-inspector@1.1.3 \
+    btf-import@1.0.1 constant-use@1.0.1 cortexm-bringup@1.0.1 crypto-finder@1.0.1 \
+    enum-forge@1.0.4 func-patterns@1.0.1 jni-natives@1.0.1 jumptable-solver@1.0.1 \
+    kernel-image-loader@1.0.1 map-import@1.0.1 net-order@1.0.4 nim-recover@1.0.4 \
+    proto-recover@1.0.4 qt-meta@1.0.4 ram-init-recover@1.0.1 swift-recover@1.0.1 \
+    symbolic-constants@1.0.0 trace-replay@1.0.4 vtable-hunter@1.0.1; do
   id=${spec%@*}; ref=${spec#*@}
   git clone --quiet --depth 1 --branch "$ref" "https://github.com/y637F9QQ2x/$id.git" "$id"
 done
@@ -241,7 +246,7 @@ or, running the module with a particular Python (useful when the console script 
 
 ### Together with a Binary Ninja MCP server
 
-The 70 `bn_analysis` tools need data that only Binary Ninja has: functions, call graphs, cross-references,
+The 78 `bn_analysis` tools need data that only Binary Ninja has: functions, call graphs, cross-references,
 IL, decompiler output, strings. Run a Binary Ninja MCP server next to this one and let the model fetch the
 data there and hand it over in the `analysis` argument. Every `bn_analysis` tool names Binary Ninja MCP
 tools that provide its data (its `bn_sources`, shown in its description and by `orchestrator.catalog`),
@@ -342,10 +347,10 @@ plugin whose core is not found (or does not import) answer `plugin_unavailable`,
 
 ## Tool catalog
 
-224 tools: 6 `orchestrator.*` tools ([built-in tools](#built-in-tools) and
-[meta-tools](#orchestration-meta-tools)) and 218 plugin tools, of which 85 read a file (`raw_bytes`), 70
-take Binary Ninja data (`bn_analysis`) and 63 need only their arguments (`none`). Counting the
-orchestrator's own: 87 `raw_bytes`, 70 `bn_analysis`, 67 `none`. Each tool's description and argument
+283 tools: 6 `orchestrator.*` tools ([built-in tools](#built-in-tools) and
+[meta-tools](#orchestration-meta-tools)) and 277 plugin tools, of which 117 read a file (`raw_bytes`), 78
+take Binary Ninja data (`bn_analysis`) and 82 need only their arguments (`none`). Counting the
+orchestrator's own: 119 `raw_bytes`, 78 `bn_analysis`, 86 `none`. Each tool's description and argument
 schema (`tools/list`, `orchestrator.list_capabilities`) say exactly what it takes and returns; the purpose
 column is its title.
 
@@ -422,6 +427,9 @@ column is its title.
 |  | `deep-search.find_mapped_bytes` | `bn_analysis` | Find a byte pattern in mapped memory |
 |  | `deep-search.find_text` | `bn_analysis` | Find text in disassembly or IL listings |
 |  | `deep-search.parse_pattern` | `none` | Parse and explain a search pattern |
+| crypto-finder (Crypto Finder) | `crypto-finder.scan_file` | `raw_bytes` | Scan a file for cryptographic constant tables |
+|  | `crypto-finder.score_functions` | `bn_analysis` | Rank cryptographic algorithms per function from MLIL |
+|  | `crypto-finder.identify_constant` | `none` | Identify a value as a named cryptographic constant |
 
 ### Hashing, API and system-call resolution
 
@@ -505,6 +513,9 @@ column is its title.
 | boilerplate-hider (Boilerplate Hider) | `boilerplate-hider.find_boilerplate` | `bn_analysis` | Find compiler boilerplate in one function's HLIL |
 |  | `boilerplate-hider.list_patterns` | `none` | List the boilerplate patterns |
 |  | `boilerplate-hider.scan` | `bn_analysis` | Scan many functions for compiler boilerplate |
+| jumptable-solver (Jump Table Solver) | `jumptable-solver.decode_table` | `none` | Decode a switch jump table from an idiom |
+|  | `jumptable-solver.parse_idiom` | `none` | Parse and validate a switch idiom text |
+|  | `jumptable-solver.validate_targets` | `bn_analysis` | Validate decoded jump targets against the view |
 
 ### Renaming, types and IL rewriting
 
@@ -527,6 +538,20 @@ column is its title.
 |  | `quick-actions.parse_value` | `none` | Parse a constant value as Edit Constant does |
 |  | `quick-actions.plan_edit` | `none` | Plan an in-place constant edit of instruction bytes |
 |  | `quick-actions.render_displays` | `none` | Render a constant in every integer display |
+| enum-forge (Enum Forge) | `enum-forge.plan_enum` | `none` | Plan an enumeration from observed constants |
+|  | `enum-forge.parse_enum_text` | `none` | Parse C enum text into a definition |
+|  | `enum-forge.render_enum` | `none` | Render enum members as C text |
+| net-order (Network Order Constants) | `net-order.render_constant` | `bn_analysis` | Render a network-order constant as htons, htonl or inet_addr |
+|  | `net-order.classify_type` | `none` | Classify a struct field or type as network order |
+|  | `net-order.decode_data` | `bn_analysis` | Decode raw bytes as a sockaddr and network-order values |
+|  | `net-order.list_rules` | `none` | List the built-in network-order field and type rules |
+| symbolic-constants (Symbolic Constants) | `symbolic-constants.lookup_value` | `none` | List the named constants an integer value can stand for |
+|  | `symbolic-constants.parse_number` | `none` | Parse an integer literal and show its signed and unsigned views |
+|  | `symbolic-constants.parse_header_defines` | `raw_bytes` | Extract the integer #define constants of a C header |
+| constant-use (Constant Use) | `constant-use.decode_string` | `none` | Decode a string from bytes at a pointer |
+|  | `constant-use.render_enum` | `none` | Name an integer as enumeration members |
+| vtable-hunter (VTable Hunter) | `vtable-hunter.find_tables` | `bn_analysis` | Find and plan C++ virtual tables from Binary Ninja facts |
+|  | `vtable-hunter.parse_vtable_symbol` | `none` | Parse a C++ virtual table symbol name |
 
 ### Signatures and symbols
 
@@ -539,6 +564,11 @@ column is its title.
 |  | `symbol-exporter.list_symbols` | `raw_bytes` | List the symbols of an ELF symbol file |
 |  | `symbol-exporter.parse_map` | `raw_bytes` | Parse a linker map file |
 |  | `symbol-exporter.verify_script` | `none` | Verify a GDB or LLDB symbol-loading script |
+| map-import (Symbol Map Import) | `map-import.detect` | `raw_bytes` | Identify a linker map or symbol list dialect |
+|  | `map-import.plan` | `bn_analysis` | Plan a symbol map import onto a view layout |
+| func-patterns (Function Start Patterns) | `func-patterns.scan` | `raw_bytes` | Scan code bytes for Ghidra function-start patterns |
+|  | `func-patterns.parse_pattern_file` | `raw_bytes` | Parse a Ghidra function-start pattern file |
+|  | `func-patterns.list_architectures` | `none` | List Ghidra pattern architectures and context rules |
 
 ### Debugging, heap, patches and logs
 
@@ -558,6 +588,50 @@ column is its title.
 |  | `patch-ledger.verify_patches` | `raw_bytes` | Verify which patches a binary holds |
 | log-timeline (Log Timeline) | `log-timeline.find_entries` | `raw_bytes` | Find entries in a Log Timeline file |
 |  | `log-timeline.parse_timeline` | `raw_bytes` | Parse a Log Timeline file |
+| trace-replay (Tenet Trace Explorer) | `trace-replay.summarize` | `raw_bytes` | Summarize a Tenet execution trace |
+|  | `trace-replay.registers_at` | `raw_bytes` | Read trace registers at a step |
+|  | `trace-replay.memory_at` | `raw_bytes` | Reconstruct trace memory at a step |
+|  | `trace-replay.accesses_at` | `raw_bytes` | List a trace step's memory accesses |
+|  | `trace-replay.find_execution` | `raw_bytes` | Find a trace step executing an address |
+|  | `trace-replay.find_access` | `raw_bytes` | Find a trace step accessing an address |
+|  | `trace-replay.step_over` | `raw_bytes` | Step over a call in a trace |
+|  | `trace-replay.execution_count` | `raw_bytes` | Count a trace address's executions |
+
+### Metadata and format recovery
+
+| plugin | tool | requirement | purpose |
+|--------|------|-------------|---------|
+| qt-meta (Qt Metadata Recovery) | `qt-meta.recover` | `raw_bytes` | Recover Qt meta objects from a binary |
+|  | `qt-meta.parse_class_at` | `raw_bytes` | Decode the Qt meta object at an address |
+| proto-recover (Protobuf Descriptor Recovery) | `proto-recover.recover` | `raw_bytes` | Recover embedded protobuf descriptors |
+|  | `proto-recover.export_proto` | `raw_bytes` | Export recovered descriptors as .proto source |
+|  | `proto-recover.descriptor_set` | `raw_bytes` | Export a protobuf FileDescriptorSet |
+|  | `proto-recover.decode_descriptor` | `raw_bytes` | Decode one protobuf descriptor at an address |
+| swift-recover (Swift Metadata Recover) | `swift-recover.recover` | `raw_bytes` | Recover Swift 5 reflection metadata |
+|  | `swift-recover.report` | `raw_bytes` | Dump recovered Swift declarations |
+|  | `swift-recover.locate_sections` | `none` | Classify Swift reflection sections |
+| nim-recover (Nim Recover) | `nim-recover.demangle` | `none` | Demangle Nim symbol names |
+|  | `nim-recover.analyze` | `raw_bytes` | Recover Nim information from a binary |
+|  | `nim-recover.classify_symbols` | `bn_analysis` | Classify Nim symbols into modules |
+| btf-import (BTF Type Import) | `btf-import.parse_btf` | `raw_bytes` | Parse Linux BTF and plan the type import |
+| jni-natives (JNI Native Map) | `jni-natives.scan_tables` | `raw_bytes` | Map JNI native methods from an ELF shared object |
+|  | `jni-natives.parse_descriptor` | `none` | Parse a JVM method descriptor into a JNI prototype |
+|  | `jni-natives.decode_export` | `none` | Decode a JNI Java_ export name |
+
+### Firmware and embedded
+
+| plugin | tool | requirement | purpose |
+|--------|------|-------------|---------|
+| cortexm-bringup (Cortex-M Bring-up) | `cortexm-bringup.analyze` | `raw_bytes` | Bring up a raw Cortex-M firmware image |
+|  | `cortexm-bringup.parse_svd` | `raw_bytes` | Parse a CMSIS-SVD file for Cortex-M bring-up |
+|  | `cortexm-bringup.decode_register_writes` | `bn_analysis` | Decode Cortex-M VTOR, MPU and SAU register writes |
+| kernel-image-loader (Kernel Image Loader) | `kernel-image-loader.analyze` | `raw_bytes` | Analyze a raw Linux kernel image |
+|  | `kernel-image-loader.list_symbols` | `raw_bytes` | List a kernel image's kallsyms symbols |
+|  | `kernel-image-loader.report` | `raw_bytes` | Report a kernel image load as text |
+| ram-init-recover (RAM Init Recovery) | `ram-init-recover.recover` | `raw_bytes` | Recover Arm firmware startup RAM init tables |
+|  | `ram-init-recover.decode_selection` | `raw_bytes` | Decode an init table in a chosen byte range |
+|  | `ram-init-recover.scan_startup_at` | `raw_bytes` | Read init tables from startup code at an address |
+|  | `ram-init-recover.decompress` | `none` | Decompress an armlink RW data stream |
 
 ### Work tracking and plugin development
 
@@ -675,7 +749,7 @@ Every tool returns the same JSON envelope, both as `structuredContent` and as JS
 
 | tool | requirement | purpose |
 |------|-------------|---------|
-| `orchestrator.status` | `none` | server version, configuration, and for each of the 64 plugins whether its core is available, where it was found and which tools use it; the tool calls the server gave up on (time limit or cancellation) that still occupy a worker |
+| `orchestrator.status` | `none` | server version, configuration, and for each of the 83 plugins whether its core is available, where it was found and which tools use it; the tool calls the server gave up on (time limit or cancellation) that still occupy a worker |
 | `orchestrator.catalog` | `none` | every tool with its requirement, `bn_sources` and arguments |
 | `orchestrator.file_info` | `raw_bytes` | format (PE, MZ, ELF, Mach-O, fat Mach-O, raw, empty) with header facts, size and MD5/SHA-1/SHA-256, without returning content |
 

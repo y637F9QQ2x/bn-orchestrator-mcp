@@ -28,7 +28,7 @@ Contents
 15. [Tests, coverage and CI](#15-tests-coverage-and-ci)
 16. [Worked example A: a raw_bytes tool (pe-triage)](#16-worked-example-a-a-raw_bytes-tool-pe-triage)
 17. [Worked example B: a bn_analysis tool (call-paths)](#17-worked-example-b-a-bn_analysis-tool-call-paths)
-18. [The 64 plugins](#18-the-64-plugins)
+18. [The 83 plugins](#18-the-83-plugins)
 
 ---
 
@@ -107,7 +107,7 @@ nothing but `path`; renaming one of those tools or making another argument requi
   tool-name limit of common LLM APIs. *(enforced)* Aim for at most 40: clients prefix MCP tool names
   (for example `mcp__<server>__<tool>`), and every character of yours is one they cannot use.
 - `<verb>` is an imperative verb, optionally followed by its object. Use the vocabulary below, so that
-  tools of the same kind have the same verb across all 64 plugins; coin a new verb only when none fits.
+  tools of the same kind have the same verb across all 83 plugins; coin a new verb only when none fits.
   Names are API: renaming one is a breaking change.
 
 | verb | use it for |
@@ -1210,7 +1210,7 @@ cancellation the call did not ask for, a defect path). With `k: 1` on `GRAPH` th
 Both examples were run against the real plugin cores, with the tests above, before this document was
 written.
 
-## 18. The 64 plugins
+## 18. The 83 plugins
 
 Every plugin of the suite has an adapter. The table counts each plugin's tools by requirement; the
 [tool catalog in the README](../README.md#tool-catalog) lists every tool with its requirement and purpose,
@@ -1226,21 +1226,27 @@ against, with a note on what the adapter covers and what it leaves out.
 | api-typer | api_typer | 0 | 1 | 5 | 6 |
 | autosave | autosave | 1 | 0 | 2 | 3 |
 | boilerplate-hider | boilerplate_hider | 0 | 2 | 1 | 3 |
+| btf-import | btf_import | 1 | 0 | 0 | 1 |
 | byte-atlas | byte_atlas | 3 | 0 | 1 | 4 |
 | call-paths | call_paths | 1 | 4 | 0 | 5 |
 | coercion-gadget-finder | coercion_gadget_finder | 0 | 1 | 0 | 1 |
 | com-guid-resolver | com_guid | 1 | 2 | 3 | 6 |
 | com-mta-race | com_mta_race | 0 | 1 | 1 | 2 |
+| constant-use | constant_use | 0 | 0 | 2 | 2 |
 | container-pack | container_pack | 3 | 0 | 0 | 3 |
+| cortexm-bringup | cortexm_bringup | 2 | 1 | 0 | 3 |
 | coverage-explorer | coverage_explorer | 2 | 3 | 0 | 5 |
+| crypto-finder | crypto_finder | 1 | 1 | 1 | 3 |
 | dataflow-labels | dataflow_labels | 0 | 1 | 1 | 2 |
 | deep-search | deep_search | 1 | 2 | 1 | 4 |
 | double-fetch-userbuffer | double_fetch_userbuffer | 0 | 1 | 2 | 3 |
 | driver-triage | driver_triage | 2 | 2 | 1 | 5 |
 | endpoint-object-squattability | endpoint_object_squattability | 0 | 1 | 0 | 1 |
 | entry-finder | entry_finder | 3 | 1 | 0 | 4 |
+| enum-forge | enum_forge | 0 | 0 | 3 | 3 |
 | exception-flow | exception_flow | 3 | 1 | 0 | 4 |
 | flirt-loader | flirt_loader | 1 | 1 | 0 | 2 |
+| func-patterns | func_patterns | 2 | 0 | 1 | 3 |
 | go-recover | go_recover | 7 | 1 | 0 | 8 |
 | hashforge | hashforge | 2 | 1 | 3 | 6 |
 | heap-lens | heap_lens | 5 | 1 | 1 | 7 |
@@ -1250,13 +1256,19 @@ against, with a note on what the adapter covers and what it leaves out.
 | ioctl-access-effect-divergence | ioctl_access_effect_divergence | 0 | 1 | 0 | 1 |
 | ioctl-amm-pairing | ioctl_amm_pairing | 0 | 1 | 0 | 1 |
 | ioctl-state-sequence | ioctl_state_sequence | 0 | 1 | 0 | 1 |
+| jni-natives | jni_natives | 1 | 0 | 2 | 3 |
+| jumptable-solver | jumptable_solver | 0 | 1 | 2 | 3 |
+| kernel-image-loader | kernel_image_loader | 3 | 0 | 0 | 3 |
 | legacy-demangler | legacy_demangler | 0 | 1 | 1 | 2 |
 | lib-fingerprint | lib_fingerprint | 1 | 1 | 1 | 3 |
 | log-timeline | log_timeline | 2 | 0 | 0 | 2 |
 | magic-strings | magic_strings | 1 | 2 | 0 | 3 |
+| map-import | map_import | 1 | 1 | 0 | 2 |
 | minifilter-forced-access | minifilter_forced_access | 0 | 2 | 0 | 2 |
 | ndr-count-invariant | ndr_count_invariant | 1 | 0 | 1 | 2 |
 | ndr-union-discriminant | ndr_union_discriminant | 1 | 0 | 1 | 2 |
+| net-order | net_order | 0 | 2 | 2 | 4 |
+| nim-recover | nim_recover | 1 | 1 | 1 | 3 |
 | nt-types | nt_types | 4 | 1 | 4 | 9 |
 | ob-handle-accessmode-confusion | ob_handle_accessmode_confusion | 0 | 1 | 0 | 1 |
 | ordinal-resolver | ordinal_resolver | 4 | 1 | 0 | 5 |
@@ -1264,8 +1276,11 @@ against, with a note on what the adapter covers and what it leaves out.
 | pe-rebuilder | pe_rebuilder | 4 | 2 | 0 | 6 |
 | pe-triage | pe_triage | 5 | 0 | 0 | 5 |
 | plugin-devkit | plugin_devkit | 1 | 0 | 6 | 7 |
+| proto-recover | proto_recover | 4 | 0 | 0 | 4 |
+| qt-meta | qt_meta | 2 | 0 | 0 | 2 |
 | quick-actions | quick_actions | 1 | 1 | 4 | 6 |
 | quick-rename | quick_rename | 1 | 2 | 1 | 4 |
+| ram-init-recover | ram_init_recover | 3 | 0 | 1 | 4 |
 | registry-reglink-deputy | registry_reglink_deputy | 0 | 1 | 0 | 1 |
 | reparse-redirection-guard-posture | reparse_redirection_guard_posture | 0 | 1 | 0 | 1 |
 | rpc-callback-triviality | rpc_callback_triviality | 0 | 1 | 0 | 1 |
@@ -1277,14 +1292,18 @@ against, with a note on what the adapter covers and what it leaves out.
 | string-decoder | string_decoder | 3 | 1 | 4 | 8 |
 | string-recognizers | string_recognizers | 5 | 1 | 1 | 7 |
 | struct-merge | struct_merge | 0 | 3 | 0 | 3 |
+| swift-recover | swift_recover | 2 | 0 | 1 | 3 |
 | symbol-exporter | symbol_exporter | 3 | 1 | 1 | 5 |
+| symbolic-constants | symbolic_constants | 1 | 0 | 2 | 3 |
 | syscall-resolver | syscall_resolver | 4 | 1 | 0 | 5 |
+| trace-replay | trace_replay | 8 | 0 | 0 | 8 |
 | trust-boundary-provenance | trust_boundary_provenance | 0 | 1 | 0 | 1 |
 | upx-unpacker | upx_unpacker | 2 | 0 | 0 | 2 |
+| vtable-hunter | vtable_hunter | 0 | 1 | 1 | 2 |
 | wire-identity-trust | wire_identity_trust | 0 | 2 | 2 | 4 |
 | work-list | work_list | 0 | 0 | 4 | 4 |
 | xref-inspector | xref_inspector | 0 | 3 | 0 | 3 |
-| **all 64** | | **85** | **70** | **63** | **218** |
+| **all 83** | | **117** | **78** | **82** | **277** |
 
 Before the adapters existed, this section held a survey of each core's public API as a starting point;
 the shipped adapters supersede it (for example `autosave` and `quick-actions`, once expected to offer

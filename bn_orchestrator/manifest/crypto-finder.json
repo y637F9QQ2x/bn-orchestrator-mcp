@@ -1,0 +1,30 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "crypto-finder",
+  "package": "crypto_finder",
+  "source": {
+    "repo": "y637F9QQ2x/crypto-finder",
+    "ref": "1.0.1"
+  },
+  "tools": [
+    {
+      "name": "crypto-finder.scan_file",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "crypto-finder.score_functions",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "get_il",
+        "bn_functions"
+      ]
+    },
+    {
+      "name": "crypto-finder.identify_constant",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ],
+  "note": "Crypto Finder. The core generates every signature from the algorithm specifications on each run (no bundled database); the adapter builds that catalog once per process. scan_file is raw_bytes: it scans the file for cryptographic constant tables and the ML-KEM/ML-DSA NTT tables and returns the report inventory (algorithms, tables with layout and byte order, limits, stats). The whole file is mapped as one region at base 0, so every reported address is a FILE OFFSET; tables are paged and functions are always empty (no IL from raw bytes). score_functions is bn_analysis: analysis.functions carries each function's start and name (bn_functions) and its MLIL integer immediates and rotation/shift amounts (get_il); it scores each function and returns the implied algorithms and, per function, the claims with matched constants, fingerprints and labelled immediates (paged). identify_constant is a pure lookup: it lists the named cryptographic constants one integer value could be (plain, negated, byte-swapped, or a 32-bit half of a 64-bit constant). Live Binary Ninja features are not exposed: annotation, the constant renderer, stored state, table code-reference discovery and file hashing."
+}

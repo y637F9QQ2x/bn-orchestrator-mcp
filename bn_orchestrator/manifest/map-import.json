@@ -1,0 +1,26 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "map-import",
+  "package": "map_import",
+  "source": {
+    "repo": "y637F9QQ2x/map-import",
+    "ref": "1.0.1"
+  },
+  "tools": [
+    {
+      "name": "map-import.detect",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "map-import.plan",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "list_segments",
+        "list_sections",
+        "bn_binary_info"
+      ]
+    }
+  ],
+  "note": "Symbol Map Import. The core reads a linker map or text symbol list (Microsoft LINK /MAP, GNU ld, LLVM lld, Arm armlink, IAR, TI, splat, decomp-toolkit, nm and System.map and plain lists) from file bytes and fits its addresses onto the open view. detect is raw_bytes: it takes path and reports which dialect the file is (recognized with dialect, title, score and evidence), a recognized-but-declined format (declined, message and a pointer to the tool that reads it: Delphi, CodeWarrior, x64dbg, Open Watcom), or that it is unsupported. plan is bn_analysis: analysis.layout is the open view built from Binary Ninja (segments, sections, image base, address size and Thumb capability) and path is the map file; core.importer.analyze needs the layout to choose the address mapping, so there is no parse-only entry. plan returns the detected dialect, the address mappings tried and the one chosen (delta and fit), whether the mapping is trusted, and one primary symbol per address inside the view with its kind, data-variable size, Thumb flag, binding and aliases (paged), plus outside, unresolved, overlay and alias counts with examples. Applying the plan (names, functions, data variables, the per-address create/rename/keep decisions and the Binary Ninja demanglers) needs a live session and is not exposed."
+}

@@ -1,0 +1,22 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "qt-meta",
+  "package": "qt_meta",
+  "source": {
+    "repo": "y637F9QQ2x/qt-meta",
+    "ref": "1.0.4"
+  },
+  "tools": [
+    {
+      "name": "qt-meta.recover",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "qt-meta.parse_class_at",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    }
+  ],
+  "note": "Qt Metadata Recovery. The core recovers Qt meta objects from a pre-mapped image, not from a container, so both tools are raw_bytes: the adapter reads the file and maps its ELF, PE or Mach-O container into regions itself (the way com-guid-resolver maps a PE), then runs the core; a container it cannot map, or a raw file, is read as raw bytes at address 0 (addresses are then file offsets). Recovery is RTTI-free and uses no symbols. recover: every meta object of the binary (class name and kind, QMetaObject address, record layout and moc revision, superclass and related links, signals, slots, invokable methods and constructors with signatures, properties, enums and flag types, Q_CLASSINFO entries); classes are paged and each names its string table by an index into the string_tables returned with the page; addresses are hex strings. parse_class_at: the single QMetaObject at an address (same class shape, its string table, and a C++ declaration). Method-to-function binding, signal naming, connect()/emit recovery and all view mutation are IL-driven and live-Binary-Ninja only, so the export's functions and connections arrays are always empty, and the adapter applies no dynamic relocations (a position-independent binary is recovered less completely than inside Binary Ninja)."
+}

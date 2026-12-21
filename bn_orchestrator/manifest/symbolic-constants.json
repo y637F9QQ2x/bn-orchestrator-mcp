@@ -1,0 +1,27 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "symbolic-constants",
+  "package": "symbolic_constants",
+  "source": {
+    "repo": "y637F9QQ2x/symbolic-constants",
+    "ref": "1.0.0"
+  },
+  "tools": [
+    {
+      "name": "symbolic-constants.lookup_value",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "symbolic-constants.parse_number",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "symbolic-constants.parse_header_defines",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    }
+  ],
+  "note": "Symbolic Constants. The plugin names integer operands from four offline sources; its pure core exposes three capabilities that need no live Binary Ninja session, and this adapter ships exactly those. lookup_value (none): the names one integer value can stand for, from the bundled offline Windows (win32metadata) and Linux (musl) #define and enumeration constants. Input: value (int or C/listing number string), optional width (1/2/4/8, default the narrowest of 4 and 8), optional os (windows or linux; omit for all), optional arch (an architecture tag for Linux per-architecture values), include_other_os, name_contains, offset, limit. Output: the queried value and width, and a paged list of candidates, each with name, value (hex), family (id, name, title, os, flags, source), rank tier (0 to 6) and any flag decomposition parts. parse_number (none): one integer literal as written in C or a listing. Input: text, optional width. Output: the exact value as a decimal string and signed hex, and for each width of 1/2/4/8 bytes the signed value (decimal string), the unsigned value (hex string) and whether it fits. parse_header_defines (raw_bytes): the integer #define constants of a C header at path, evaluated under one data model (default LP64). Input: path, optional data_model (ILP32/LP64/LLP64), prefixes, family, stem, keep_reserved, offset, limit. Output: the file, the data model, whether it is empty, the directive and line counts, the conflicts and conflict examples, unresolved examples with reasons, a skipped-reason map, a family-to-count map, and a paged list of constants (name, value as a decimal string, hex). Not exposed (live Binary Ninja only): naming operands, the equates table, creating or importing enumerations, context ranking from the surrounding call, and the view's own enumerations and type libraries."
+}

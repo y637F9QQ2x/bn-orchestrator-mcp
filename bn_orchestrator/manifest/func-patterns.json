@@ -1,0 +1,27 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "func-patterns",
+  "package": "func_patterns",
+  "source": {
+    "repo": "y637F9QQ2x/func-patterns",
+    "ref": "1.0.1"
+  },
+  "tools": [
+    {
+      "name": "func-patterns.scan",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "func-patterns.parse_pattern_file",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "func-patterns.list_architectures",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ],
+  "note": "Function Start Patterns. The pure core matches Ghidra function bit patterns against code bytes; the funcstart decision (validcode, after, section and coverage rules) needs a live Binary Ninja disassembler and analysis and is not exposed, nor is applying functions to a view. scan is raw_bytes: it takes path and arch (plus an optional base, platform and language or compiler override), loads the bundled Ghidra patterns, selects the files for the architecture and compiler, and runs the byte matcher over the whole file mapped flat at base. It returns every raw match (function-start and match addresses, action kind, and the pattern's after/validcode/label/noreturn/thunk/section/align/context rules) before any live-disassembler filtering, with the selection and scan counts; hits are paged. parse_pattern_file is raw_bytes over a Ghidra/Patfind <patternlist> XML file at path: it returns the parsed patterns (length, mark, fixed bits, align and setcontext rules, and the action with its attributes, with from_pair), paged, plus the loader's skip counts. list_architectures is a none tool: it lists the Binary Ninja architectures mapped to Ghidra language and compiler ids, with their context rules and alignment, and resolves one target when arch is given."
+}

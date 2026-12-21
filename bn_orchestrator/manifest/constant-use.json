@@ -1,0 +1,22 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "constant-use",
+  "package": "constant_use",
+  "source": {
+    "repo": "y637F9QQ2x/constant-use",
+    "ref": "1.0.1"
+  },
+  "tools": [
+    {
+      "name": "constant-use.decode_string",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "constant-use.render_enum",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ],
+  "note": "Constant Use. The plugin's headline capability, tracing every value that reaches a function or import parameter at each call site, runs on an interactive Binary Ninja oracle (live MLIL SSA, possible-value sets, thunk chains and wrapper callers resolved on demand) and is not a pure snapshot, so it is not exposed and there is no bn_analysis variant. Only two pure helpers of the core are exposed, both none. decode_string: decode a short ASCII, UTF-8 or UTF-16LE string from the bytes at a pointer (data_hex, at most 4096 bytes; max_chars, min_chars); returns decoded {kind, text, terminated, byte_length} or null when the bytes are not printable text. render_enum: name an integer (value, unsigned and masked to size bytes) as a single enumeration member or a combination of disjoint flag members covering every bit, given members as {name, value} pairs (at most 4096); returns {value, size, text} where text is the member name, the flag names joined with ' | ', or null when nothing matches."
+}

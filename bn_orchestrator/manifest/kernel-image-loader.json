@@ -1,0 +1,27 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "kernel-image-loader",
+  "package": "kernel_image_loader",
+  "source": {
+    "repo": "y637F9QQ2x/kernel-image-loader",
+    "ref": "1.0.1"
+  },
+  "tools": [
+    {
+      "name": "kernel-image-loader.analyze",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "kernel-image-loader.list_symbols",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "kernel-image-loader.report",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    }
+  ],
+  "note": "Kernel Image Loader. The core unwraps a raw Linux or Android kernel image (bzImage, zImage, EFI zboot, arm64/RISC-V Image, ELF-wrapped vmlinuz, stripped vmlinux, or a whole gzip/xz/lzma/bzip2/lz4 stream), decodes its kallsyms tables without /proc/kallsyms, and plans the load address, memory regions, platform and function/data symbols (core.pipeline.analyze on the file bytes), so all three tools are raw_bytes and take path (plus an optional platform_override to force the Binary Ninja platform). Decoders are passed as none: gzip, xz (standard filters), lzma, bzip2 and the LZ4 legacy frame decode here, but zstd and exotic-BCJ xz streams need Binary Ninja's own transforms and are reported in the analysis errors, not decoded. Addresses are emitted as 0x hex strings. analyze: the identity and load plan summary (SHA-256, unwrapping layers and candidates, payload container and architecture, kallsyms layout, and the plan with platform, load address and how it was found, regions, sections, counts and banner); the symbol list is omitted. list_symbols: the planned kallsyms symbols (address, name, type letter, function/data kind, Thumb-2 flag, aliases), with name/kind/type filters, paged. report: the human-readable load report in Markdown or plain text. Not exposed (needs a live Binary Ninja session): applying the plan to the view (regions, sections, functions, symbols, types, comments, the view platform), the zstd and exotic-BCJ-xz decoders backed by Binary Ninja transforms, the open view's platform/pointer-size/endianness hint, the checks against the live view's mapping, and the summary stored in the view's metadata."
+}

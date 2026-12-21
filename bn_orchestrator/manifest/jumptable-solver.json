@@ -1,0 +1,33 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "jumptable-solver",
+  "package": "jumptable_solver",
+  "source": {
+    "repo": "y637F9QQ2x/jumptable-solver",
+    "ref": "1.0.1"
+  },
+  "tools": [
+    {
+      "name": "jumptable-solver.decode_table",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "jumptable-solver.parse_idiom",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "jumptable-solver.validate_targets",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "get_segments",
+        "bn_functions",
+        "is_offset_code_semantics",
+        "get_instruction_length",
+        "get_basic_blocks_at"
+      ]
+    }
+  ],
+  "note": "Jump Table Solver. The pure core resolves switch jump tables from a user-specified idiom, so the two none tools need no file and no Binary Ninja session. decode_table: decode a fully specified idiom against the supplied table bytes (positioned at the table address; plus an optional MSVC value table and, for base=pc idioms, the jump source) and return the normalized idiom, the cases (value, entry index, target; paged), the distinct targets, a switch label per target and any unreadable entries; the idiom is given as structured fields or as the one-line idiom_text. parse_idiom: turn the one-line idiom text (including the tbb and tbh Thumb-2 presets) into structured, validated fields plus the canonical text, naming the field at fault on a bad idiom. validate_targets is bn_analysis: analysis carries the segments (get_segments), the other and soft function starts and the function hull (bn_functions) and per-target code_facts the caller precomputes with is_offset_code_semantics, get_instruction_length and get_basic_blocks_at (replacing the live disassembler check); given the idiom and the decoded targets it returns a verdict per target (paged), the targets to apply and the reason the apply is blocked, if any. Not exposed (live Binary Ninja only): solve and scan (read the table and targets from the view), mirror and jump_tree (build the address expression from live SSA MLIL), and the truncation and shape analysis that depend on that expression tree and Binary Ninja value sets."
+}

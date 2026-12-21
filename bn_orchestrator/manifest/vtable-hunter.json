@@ -1,0 +1,33 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "vtable-hunter",
+  "package": "vtable_hunter",
+  "source": {
+    "repo": "y637F9QQ2x/vtable-hunter",
+    "ref": "1.0.1"
+  },
+  "tools": [
+    {
+      "name": "vtable-hunter.find_tables",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "list_segments",
+        "list_sections",
+        "get_symbols",
+        "bn_xrefs",
+        "bn_refs_from",
+        "get_il",
+        "bn_bytes_at",
+        "list_local_types",
+        "get_type_info"
+      ]
+    },
+    {
+      "name": "vtable-hunter.parse_vtable_symbol",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ],
+  "note": "VTable Hunter. Finds, scores and types C++ virtual tables in binaries with no RTTI. The search is one pure core pipeline (core.hunt.hunt) over facts gathered from Binary Ninja, so find_tables is bn_analysis: the analysis argument carries memory (mapped region bytes as hex plus ptrsize/big_endian and permission-only extents), codemap (function starts and spans, exec ranges, externs, pure-virtual stubs, alignment, thumb), scan_ranges (the read-only/RELRO data to search), symbols (vtable anchors), refs (code/data references per run), and optionally vptr_stores and ctor_calls from constructor/destructor IL, existing_types, function_names and type_states. It returns a paged list of every candidate table (status apply/fill/below-threshold/too-short/kept-*/shared, confidence, class name, Class::VTable type name, slots, member names, bases and evidence), the class structures, the recovered hierarchy edges, the functions to name and create, Thumb targets, notes and search statistics. explicit_start decodes only the table at one address. Nothing is applied to the view; apply, live fact gathering and hunt_view are live-Binary-Ninja only. parse_vtable_symbol is a none tool: it parses one MSVC/Itanium/Binary-Ninja vtable symbol into the class it names, the base it is for, and the pointer delta to the first slot."
+}

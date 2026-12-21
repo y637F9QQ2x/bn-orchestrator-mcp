@@ -1,0 +1,39 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "net-order",
+  "package": "net_order",
+  "source": {
+    "repo": "y637F9QQ2x/net-order",
+    "ref": "1.0.4"
+  },
+  "tools": [
+    {
+      "name": "net-order.render_constant",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "get_il",
+        "bn_binary_info"
+      ]
+    },
+    {
+      "name": "net-order.classify_type",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "net-order.decode_data",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_bytes_at",
+        "hexdump_address",
+        "bn_binary_info"
+      ]
+    },
+    {
+      "name": "net-order.list_rules",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ],
+  "note": "Network Order Constants. The pure core decides how network-byte-order constants display and decodes socket addresses, so no live Binary Ninja session is needed. render_constant is bn_analysis: given a constant (value, width) and where it appears (analysis.type_names, field or wide-store span and address from get_il, host_big_endian and platform from bn_binary_info), it returns the rendering the plugin would show (htons/htonl/inet_addr/__builtin_bswap, or a member-by-member composite), or rendered=false. classify_type is none: given type names or a structure field, it reports which kind the rules assign and whether a mark, a built-in field rule or a built-in type rule decided it. decode_data is bn_analysis: analysis.bytes_hex is the raw bytes at an address (bn_bytes_at / hexdump_address), decoded as a sockaddr_in/sockaddr_in6 and as a network-order port, IPv4 and IPv6 address. list_rules is none: the built-in field and type rules, the display kinds and the structure aliases, as a structured breakdown and Markdown. Optional user marks can be supplied inline to any tool but the renderer, ConstantContext building and the stored-marks lifecycle stay in the live plugin."
+}

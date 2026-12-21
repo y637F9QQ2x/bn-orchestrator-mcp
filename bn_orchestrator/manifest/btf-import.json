@@ -1,0 +1,17 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "btf-import",
+  "package": "btf_import",
+  "source": {
+    "repo": "y637F9QQ2x/btf-import",
+    "ref": "1.0.1"
+  },
+  "tools": [
+    {
+      "name": "btf-import.parse_btf",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    }
+  ],
+  "note": "BTF Type Import. The core does no file I/O: core.locate.from_bytes reads the BTF of a raw blob, an ELF with a .BTF section, or a gzip/xz/tar archive; core.locate.load parses it (relocating a split kernel-module blob onto a base when one is given); core.plan.build_plan turns it into an import plan. So parse_btf is raw_bytes: it takes path (the file with the BTF) and an optional base_path (the kernel's vmlinux or .BTF for a split module), plus ptr_size_hint, arch_hint and split_only. It returns the BTF header, the per-kind statistics, and the whole plan: the struct/union/enum/typedef definitions (name and class, paged), the function prototypes, the DATASEC variables (section, offset, size, type), and the renamed, skipped, named-only and ambiguous lists, with the inferred pointer size. Everything that needs a live Binary Ninja session (defining types, setting prototypes, typing the view's variables, mapping DATASEC variables to addresses, searching the open view for BTF) is left out; externs is always empty because it needs the view's imported-symbol names."
+}

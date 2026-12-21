@@ -1,0 +1,30 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "cortexm-bringup",
+  "package": "cortexm_bringup",
+  "source": {
+    "repo": "y637F9QQ2x/cortexm-bringup",
+    "ref": "1.0.1"
+  },
+  "tools": [
+    {
+      "name": "cortexm-bringup.analyze",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "cortexm-bringup.parse_svd",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "cortexm-bringup.decode_register_writes",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "get_il",
+        "bn_functions"
+      ]
+    }
+  ],
+  "note": "Cortex-M Bring-up. The core brings up a raw little-endian ARMv6-M, ARMv7-M or ARMv8-M firmware image mapped at a load address. analyze (raw_bytes) is pass 1 from the bytes alone: it takes path and load_address (plus the profile, max_sram_size and map_core_peripherals options and an optional svd_path), maps the image as one region, and returns core.report.metadata_summary of core.bringup.analyze: the profile and its source, whether it applies, the scored vector tables, the handler names, the typed core register blocks, the secure gateway veneers and the inferred SRAM and Non-secure Callable ranges (decoded is false). parse_svd (raw_bytes) reads the <cpu> and <interrupt> elements of a CMSIS-SVD file with core.svd.parse_svd (DOCTYPE and entities refused): device and CPU names, the implied profile, interrupt and NVIC priority counts, VTOR/MPU/FPU flags, SAU region count, and the interrupts (paged). decode_register_writes is bn_analysis: analysis.store_events and analysis.bitband_refs are the constant System Control Space stores and bit-band accesses the caller read from the Binary Ninja MLIL (the MLIL walk is live-Binary-Ninja only); with path and load_address the adapter re-derives pass 1 and core.bringup.finish decodes the VTOR, MPU and SAU writes, returning the same summary with decoded true. Not exposed: applying either pass to the view, the analysis wait, reading the view existing names, and the MLIL walk itself (supplied as analysis instead)."
+}

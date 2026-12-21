@@ -177,7 +177,7 @@ def test_server_module_lists_every_tool_when_plugins_are_missing(tmp_path):
         capabilities = client.call("orchestrator.list_capabilities", {"include_descriptions": False})
         summary = capabilities["structuredContent"]["data"]["summary"]
         assert capabilities["isError"] is False and summary["tools"] == FULL_CATALOGUE
-        assert summary["plugins_available"] == ["pe-triage"] and len(summary["plugins_unavailable"]) == 63
+        assert summary["plugins_available"] == ["pe-triage"] and len(summary["plugins_unavailable"]) == 82
         assert capabilities["structuredContent"]["data"]["tools"]["total"] == FULL_CATALOGUE
 
         analysis = client.call("orchestrator.analyze", {"path": TINY_PE, "now": 0})

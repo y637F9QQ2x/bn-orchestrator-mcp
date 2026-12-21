@@ -42,12 +42,12 @@ def test_status_with_plugins(tmp_path):
     assert data["plugin_search_paths"] == [str(tmp_path)]
     assert data["tools"] == {"total": 5, "by_requirement": {"raw_bytes": 1, "bn_analysis": 0, "none": 4}}
     rows = {row["plugin_id"]: row for row in data["plugins"]}
-    assert len(rows) == 64
+    assert len(rows) == 83
     assert rows["pe-triage"]["state"] == "available" and rows["pe-triage"]["tools"] == ["pe-triage.scan"]
     assert rows["pe-triage"]["name"] == "PE Anomaly Triage" and rows["pe-triage"]["version"] == "1.1.0"
     assert rows["go-recover"]["state"] == "unavailable" and "broken on purpose" in rows["go-recover"]["reason"]
     assert rows["xref-inspector"]["state"] == "unavailable" and rows["xref-inspector"]["tools"] == []
-    assert data["plugin_summary"] == {"available": 1, "unavailable": 63, "not_probed": 0}
+    assert data["plugin_summary"] == {"available": 1, "unavailable": 82, "not_probed": 0}
     assert any("go-recover" in item and "plugin_unavailable" in item for item in result["warnings"])
     assert any("file access is disabled" in item for item in result["warnings"])
 

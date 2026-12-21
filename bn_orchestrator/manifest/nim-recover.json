@@ -1,0 +1,31 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "nim-recover",
+  "package": "nim_recover",
+  "source": {
+    "repo": "y637F9QQ2x/nim-recover",
+    "ref": "1.0.4"
+  },
+  "tools": [
+    {
+      "name": "nim-recover.demangle",
+      "requirement": "none",
+      "bn_sources": []
+    },
+    {
+      "name": "nim-recover.analyze",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "nim-recover.classify_symbols",
+      "requirement": "bn_analysis",
+      "bn_sources": [
+        "bn_functions",
+        "get_symbols",
+        "list_data_items"
+      ]
+    }
+  ],
+  "note": "Nim Recover. demangle (none): decode one or more Nim mangled symbol names to module::name with kind, scheme, counter, resolved module path and any C++ wrapper parameters; no binary is needed. analyze (raw_bytes): map an ELF or PE file (skipping zero-fill memory) into the core image and recover whether it is a Nim program (score, evidence), the compiler version range, memory management and backend, the NimStringV1/NimStringV2 string literals (paged), the run-time type names (Nim 1.6 inheritance chains and Nim 2 TNimTypeV2 records) and the standard-library source paths; for ELF files the symbol table is demangled into functions grouped by module. classify_symbols (bn_analysis): analysis.symbols is Binary Ninja function and data symbols as {address, name, is_function} (bn_functions, get_symbols, list_data_items); it returns the read-only module::name rename plan and the module and component grouping, with a summary of whether the symbols identify a Nim binary. Applying the plan, defining data types and labels, the decompiler string recognizer and component creation need a live Binary Ninja session and are not exposed."
+}

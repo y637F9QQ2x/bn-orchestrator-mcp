@@ -1,0 +1,52 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "trace-replay",
+  "package": "trace_replay",
+  "source": {
+    "repo": "y637F9QQ2x/trace-replay",
+    "ref": "1.0.4"
+  },
+  "tools": [
+    {
+      "name": "trace-replay.summarize",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "trace-replay.registers_at",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "trace-replay.memory_at",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "trace-replay.accesses_at",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "trace-replay.find_execution",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "trace-replay.find_access",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "trace-replay.step_over",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "trace-replay.execution_count",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    }
+  ],
+  "note": "Tenet Trace Explorer. The core loads and indexes a Tenet-format execution trace (plain, UTF-16 or gzip text, one line per instruction) and answers stateless read-only queries; it reads only file objects, so every tool is raw_bytes and takes path (the trace file). The orchestrator is stateless, so each call re-indexes the whole trace in memory (the plugin keeps an on-disk cache to avoid this, which is file I/O outside the pure core and is not available here); the core index caps bound the work. All tools accept an optional architecture to force the register set (x86, x86_64, arm, aarch64) instead of detecting it, and take raw TRACE addresses (the trace-to-view mapping, the UI, bookmarks and the saved per-database state need a live Binary Ninja session and are not exposed). summarize: architecture, step count, read statistics and most-executed pages. registers_at: the register state at a step (values, which changed, pc/sp roles). memory_at: reconstructed memory bytes at a step with a per-byte known/inferred state, the step read/write access and the written value. accesses_at: the memory accesses the step makes (paged). find_execution: the next or previous step whose program counter is an address. find_access: the next or previous step reading or writing an address range. step_over: the step reached by stepping over a call (forward) or back over a return (backward). execution_count: how many steps execute an address (exact up to a segment budget)."
+}

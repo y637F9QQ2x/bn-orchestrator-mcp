@@ -1,0 +1,32 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "proto-recover",
+  "package": "proto_recover",
+  "source": {
+    "repo": "y637F9QQ2x/proto-recover",
+    "ref": "1.0.4"
+  },
+  "tools": [
+    {
+      "name": "proto-recover.recover",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "proto-recover.export_proto",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "proto-recover.descriptor_set",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "proto-recover.decode_descriptor",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    }
+  ],
+  "note": "Protobuf Descriptor Recovery. The core finds and decodes embedded protobuf descriptors (serialized FileDescriptorProto) from file bytes (core.recover.analyze_file: it maps the ELF/PE/Mach-O container itself, or searches raw bytes), so every tool is raw_bytes and takes path. recover: find every descriptor and summarize each (package, syntax, flavor, where found, element counts, unresolved and aliased imports, and the C++ DescriptorTable and Go goTypes tables generated beside it), plus runtime hints and search stats; the decoded trees are not included (paged). export_proto: rewrite the descriptors as compilable .proto source files (path, name, text, warnings; paged). descriptor_set: emit a serialized FileDescriptorSet of the recovered files, base64-encoded, for protoc --descriptor_set_in or --decode. decode_descriptor: decode the single descriptor at a given mapped address and return its full FileDescriptorProto tree. View labelling and mutation (typing and naming the blobs, the DescriptorTable, default instances and the Go goTypes array, and writing comments) are live-Binary-Ninja only and not exposed."
+}

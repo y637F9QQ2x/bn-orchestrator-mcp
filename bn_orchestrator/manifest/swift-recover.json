@@ -1,0 +1,27 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "swift-recover",
+  "package": "swift_recover",
+  "source": {
+    "repo": "y637F9QQ2x/swift-recover",
+    "ref": "1.0.1"
+  },
+  "tools": [
+    {
+      "name": "swift-recover.recover",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "swift-recover.report",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "swift-recover.locate_sections",
+      "requirement": "none",
+      "bn_sources": []
+    }
+  ],
+  "note": "Swift Metadata Recover. The core has no container parser: core.recover.analyze consumes a core.image.MemoryImage plus a core.sections.SwiftSections, which the live plugin reads from the BinaryView. The adapter parses the Mach-O or ELF container from the file bytes to build the mapped regions and the (name, start, end) section triples, then analyses them, so recover and report are raw_bytes and take path. recover: the recovered types (fields with offsets, enum cases, superclass, conformances, associated types, static layout), paged, plus protocols, conformances of other types and orphan field descriptors (capped). report: the full plain-text or Markdown type dump (cut to a character limit). locate_sections is none: it classifies caller-supplied section names and optional __start/__stop symbols as the Swift reflection sections and reports the format and each range. Names this renderer cannot render appear as escaped raw mangled names (Binary Ninja's Swift demangler is not available here). PE and Swift before 5 are not supported; a fat Mach-O needs a single slice."
+}
