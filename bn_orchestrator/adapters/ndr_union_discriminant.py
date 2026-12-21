@@ -208,19 +208,85 @@ def _scan_bytes(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
 
 ADDR_OR_NULL = {"type": ["string", "null"], "pattern": "^0x[0-9a-f]+$"}
 
+#: Closed vocabularies emitted by the core, kept in step with the plugin:
+#: core.fmt_interp.Arm.kind / .category, core.unions.VERDICT_SCORES and the flag set built by core.unions._judge.
+_ARM_KIND_ENUM = ["empty", "simple", "offset", "no-default", "invalid"]
+_ARM_CATEGORY_ENUM = ["scalar", "pointer", "aggregate", "empty", "unknown"]
+_VERDICT_ENUM = ["type-confusion-precondition", "pointer-arm-confusion", "missing-default",
+                 "missing-default-constant-switch", "mixed-arms-constant-switch", "review", "scalar-union"]
+_CONFIDENCE_ENUM = ["high", "medium"]
+_FLAG_ENUM = ["inline-discriminant", "client-settable-switch", "callback-switch", "mixed-pointer-scalar",
+              "multiple-pointer-arms", "pointer-and-aggregate-arms", "no-default-arm", "empty-default-arm"]
+
+_ARM_KIND_DESC = ("How the arm descriptor decoded: simple = an inline base type; offset = a signed offset to a "
+                  "type descriptor; empty = a zero (no type); no-default = the 0xffff marker meaning the union "
+                  "has no default arm; invalid = the descriptor did not resolve to a known type.")
+_ARM_CATEGORY_DESC = ("The arm type's category: scalar, pointer or aggregate; empty for an empty/no-default arm; "
+                      "unknown when the resolved opcode is neither scalar nor pointer nor a known aggregate.")
+_VERDICT_DESC = ("The union discriminant-safety verdict, most to least severe: type-confusion-precondition = a "
+                 "client-settable switch over arms that mix a pointer and a scalar; pointer-arm-confusion = a "
+                 "client-settable switch over multiple pointer arms (or a pointer and an aggregate); "
+                 "missing-default = no/empty default arm with a client-settable switch; "
+                 "missing-default-constant-switch = no/empty default arm with a constant switch; "
+                 "mixed-arms-constant-switch = mixed pointer/scalar arms under a constant switch; "
+                 "review = a client-settable switch reaching a pointer/aggregate arm; scalar-union = only scalar "
+                 "arms and no other signal.")
+
 ARM_SCHEMA = {
     "type": "object",
     "required": ["position", "word", "kind", "category", "case_value", "fc", "fc_name", "target"],
     "properties": {
-        "position": ADDR_OR_NULL,
-        "word": {"type": "string", "pattern": "^0x[0-9a-f]{4}$"},
-        "kind": {"type": "string"},
-        "category": {"type": "string"},
-        "case_value": {"type": ["integer", "null"], "minimum": 0},
-        "fc": {"type": ["integer", "null"], "minimum": 0, "maximum": 255},
-        "fc_name": {"type": ["string", "null"]},
-        "target": ADDR_OR_NULL,
+        "position": dict(ADDR_OR_NULL, description="Address of the 2-byte arm descriptor word, or null when "
+                         "it is out of range."),
+        "word": {"type": "string", "pattern": "^0x[0-9a-f]{4}$",
+                 "description": "The raw 2-byte arm descriptor word as a 0x hex string."},
+        "kind": {"enum": _ARM_KIND_ENUM, "description": _ARM_KIND_DESC},
+        "category": {"enum": _ARM_CATEGORY_ENUM, "description": _ARM_CATEGORY_DESC},
+        "case_value": {"type": ["integer", "null"], "minimum": 0,
+                       "description": "The switch case value this arm handles; null for the trailing default arm."},
+        "fc": {"type": ["integer", "null"], "minimum": 0, "maximum": 255,
+               "description": "The resolved FC opcode (simple or pointed-at type), or null when unknown."},
+        "fc_name": {"type": ["string", "null"],
+                    "description": "Symbolic name (FC_*) of the resolved opcode, or null when fc is null."},
+        "target": dict(ADDR_OR_NULL, description="Address the arm offset resolves to for an offset arm, else null."),
     },
+}
+
+_CORRELATION_OUT = {
+    "type": ["object", "null"],
+    "required": ["type", "flag", "value_fc", "operator", "operator_name", "offset", "robust", "client_settable"],
+    "properties": {
+        "type": {"type": "string",
+                 "description": "Correlation-type name (FC_*_CONFORMANCE) naming the field class that drives the switch."},
+        "flag": {"type": "integer", "minimum": 0, "maximum": 255,
+                 "description": "Correlation-type flag byte (the high nibble of the descriptor's first byte)."},
+        "value_fc": {"type": "integer", "minimum": 0, "maximum": 255,
+                     "description": "FC opcode of the discriminant value (the low nibble of the first byte)."},
+        "operator": {"type": "integer", "minimum": 0, "maximum": 255,
+                     "description": "The correlation operator byte applied to the discriminant."},
+        "operator_name": {"type": "string", "description": "Symbolic name (FC_*) of the operator byte."},
+        "offset": {"type": "integer",
+                   "description": "Signed offset to the describing field (may be negative)."},
+        "robust": {"type": "boolean", "description": "True when read in the 6-byte robust correlation layout."},
+        "client_settable": {"type": "boolean",
+                            "description": "True when the discriminant is wire-derived (not a constant), so an "
+                            "attacker chooses the active arm; the key type-confusion signal."},
+    },
+}
+
+_CATEGORY_COUNTS = {
+    "type": "object",
+    "description": "Number of decoded arms in each arm category.",
+    "required": list(_ARM_CATEGORY_ENUM),
+    "properties": {name: {"type": "integer", "minimum": 0} for name in _ARM_CATEGORY_ENUM},
+    "additionalProperties": {"type": "integer", "minimum": 0},
+}
+
+_VERDICT_COUNTS = {
+    "type": "object",
+    "description": "Number of findings per verdict (keys are from the verdict value set; only verdicts that occur appear).",
+    "properties": {name: {"type": "integer", "minimum": 0} for name in _VERDICT_ENUM},
+    "additionalProperties": {"type": "integer", "minimum": 0},
 }
 
 FINDING_SCHEMA = {
@@ -229,23 +295,34 @@ FINDING_SCHEMA = {
                  "category_counts", "flags", "verdict", "verdict_label", "confidence", "client_settable_switch",
                  "increment", "correlation", "default", "arms"],
     "properties": {
-        "address": ADDR_OR_NULL,
-        "section": {"type": ["string", "null"]},
-        "kind": {"type": "string"},
-        "switch_fc": {"type": "integer", "minimum": 0, "maximum": 255},
-        "switch_name": {"type": "string"},
-        "memory_size": {"type": "integer", "minimum": 0},
-        "arm_count": {"type": "integer", "minimum": 0},
-        "category_counts": {"type": "object"},
-        "flags": {"type": "array", "items": {"type": "string"}},
-        "verdict": {"type": "string"},
-        "verdict_label": {"type": "string"},
-        "confidence": {"type": "string"},
-        "client_settable_switch": {"type": "boolean"},
-        "increment": {"type": ["integer", "null"], "minimum": 0},
-        "correlation": {"type": ["object", "null"]},
+        "address": dict(ADDR_OR_NULL, description="Address of the union format-string record, or null when out of range."),
+        "section": {"type": ["string", "null"],
+                    "description": "Name of the section the union was found in, or null when unknown."},
+        "kind": {"enum": ["encapsulated", "non-encapsulated"],
+                 "description": "Whether the union is an FC_ENCAPSULATED_UNION or an FC_NON_ENCAPSULATED_UNION."},
+        "switch_fc": {"type": "integer", "minimum": 0, "maximum": 255,
+                      "description": "FC opcode of the discriminant (switch) type."},
+        "switch_name": {"type": "string", "description": "Symbolic name (FC_*) of the discriminant type."},
+        "memory_size": {"type": "integer", "minimum": 0, "description": "In-memory size of the union in bytes."},
+        "arm_count": {"type": "integer", "minimum": 0, "description": "Number of cased arms decoded (excludes the default)."},
+        "category_counts": _CATEGORY_COUNTS,
+        "flags": {"type": "array", "items": {"enum": _FLAG_ENUM},
+                  "description": "Type-confusion preconditions this union raises (a subset of the flag set)."},
+        "verdict": {"enum": _VERDICT_ENUM, "description": _VERDICT_DESC},
+        "verdict_label": {"type": "string", "description": "Human-readable one-line label for the verdict."},
+        "confidence": {"enum": _CONFIDENCE_ENUM,
+                       "description": "Confidence the decode is a real union: high when an arm resolved through an "
+                       "offset or at least two arms were decoded, otherwise medium."},
+        "client_settable_switch": {"type": "boolean",
+                                   "description": "True when the discriminant is client-settable (an inline or "
+                                   "wire-derived switch), so an attacker chooses the active arm."},
+        "increment": {"type": ["integer", "null"], "minimum": 0,
+                      "description": "Encapsulated-union discriminant increment (high nibble of the switch byte); "
+                      "null for a non-encapsulated union."},
+        "correlation": _CORRELATION_OUT,
         "default": ARM_SCHEMA,
-        "arms": {"type": "array", "maxItems": MAX_ARMS, "items": ARM_SCHEMA},
+        "arms": {"type": "array", "maxItems": MAX_ARMS, "items": ARM_SCHEMA,
+                 "description": "The decoded cased arms."},
     },
 }
 
@@ -269,10 +346,12 @@ CAPS = {
 }
 
 _COMMON = {
-    "unions_decoded": {"type": "integer", "minimum": 0},
-    "scanned_bytes": {"type": "integer", "minimum": 0},
-    "candidates_examined": {"type": "integer", "minimum": 0},
-    "verdict_counts": {"type": "object"},
+    "unions_decoded": {"type": "integer", "minimum": 0,
+                       "description": "Total unions decoded (a lower bound once a cap was hit)."},
+    "scanned_bytes": {"type": "integer", "minimum": 0, "description": "Bytes scanned for union candidates."},
+    "candidates_examined": {"type": "integer", "minimum": 0,
+                            "description": "Candidate byte positions examined for a union opcode."},
+    "verdict_counts": _VERDICT_COUNTS,
     "caps": CAPS,
     "findings": FINDINGS_PAGE,
 }
@@ -282,7 +361,16 @@ SCAN_DATA_SCHEMA = {
     "required": ["file", "image", "unions_decoded", "scanned_bytes", "candidates_examined", "verdict_counts",
                  "caps", "findings"],
     "properties": dict(_COMMON, **{
-        "file": {"type": "object", "required": ["name", "size", "sha256"]},
+        "file": {
+            "type": "object",
+            "required": ["name", "size", "sha256"],
+            "properties": {
+                "name": {"type": "string", "description": "Base name of the analyzed file."},
+                "size": {"type": "integer", "minimum": 0, "description": "Size of the file in bytes."},
+                "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$",
+                           "description": "SHA-256 of the file as a lowercase hex string."},
+            },
+        },
         "image": {
             "type": "object",
             "required": ["machine_id", "pointer_size", "image_base", "sections"],

@@ -71,6 +71,7 @@ FOLDED_VALUES = ("report", "first")  # planner.FOLDED_MODES
 HEX = {"type": "string", "pattern": "^0x[0-9a-f]+$"}
 HEX_OR_NULL = {"type": ["string", "null"], "pattern": "^0x[0-9a-f]+$"}
 STR_OR_NULL = {"type": ["string", "null"]}
+INT = {"type": "integer", "minimum": 0}
 INT_OR_NULL = {"type": ["integer", "null"]}
 CANDIDATES = {"type": ["array", "null"], "maxItems": MAX_CANDIDATES, "items": {"type": "string"}}
 PAGE_KEYS = ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"]
@@ -446,26 +447,91 @@ SOURCE_ROW = {
     "type": "object",
     "required": ["kind", "name", "modules", "arch", "relevant_entries", "new_entries", "skipped"],
     "properties": {
-        "kind": {"enum": ["dll", "map", "import_library", "module_definition"]},
-        "relevant_entries": {"type": "integer", "minimum": 0},
-        "new_entries": {"type": "integer", "minimum": 0},
+        "kind": {"enum": ["dll", "map", "import_library", "module_definition"],
+                 "description": "Kind of source this row describes."},
+        "name": {"type": "string", "description": "File name of the source."},
+        "modules": {"type": "array", "maxItems": MAX_CANDIDATES, "items": {"type": "string"},
+                    "description": "Module names the source answers to (first MAX_CANDIDATES)."},
+        "arch": dict(STR_OR_NULL, description="Architecture of the source when it declares one (a DLL); null "
+                     "otherwise."),
+        "relevant_entries": dict(INT, description="Entries of the source that name a module imported by ordinal "
+                                 "here."),
+        "new_entries": dict(INT, description="Relevant entries this source added that no earlier source had."),
+        "skipped": dict(STR_OR_NULL, description="Why the source was not used (for example an architecture "
+                        "mismatch); null when it was used."),
     },
 }
-CONFLICT_ROW = {"type": "object", "required": ["module", "ordinal", "kept", "kept_origin", "other", "other_origin"]}
-MODULE_ROW = {"type": "object",
-              "required": ["module", "imports", "resolved", "unresolved", "mismatches", "map_entries"]}
-SUMMARY = {"type": "object", "required": ["resolved", "unresolved", "mismatches", "unresolved_by_reason"]}
+CONFLICT_ROW = {
+    "type": "object",
+    "required": ["module", "ordinal", "kept", "kept_origin", "other", "other_origin"],
+    "properties": {
+        "module": {"type": "string", "description": "Module the disagreeing ordinal belongs to."},
+        "ordinal": {"type": "integer", "minimum": 0, "maximum": MAX_ORDINAL, "description": "The ordinal."},
+        "kept": {"type": "string", "description": "Name that was kept (the earlier source wins)."},
+        "kept_origin": dict(STR_OR_NULL, description="Source of the kept name; null when unknown."),
+        "other": {"type": "string", "description": "The disagreeing name that was not used."},
+        "other_origin": dict(STR_OR_NULL, description="Source of the other name; null when unknown."),
+    },
+}
+MODULE_ROW = {
+    "type": "object",
+    "required": ["module", "imports", "resolved", "unresolved", "mismatches", "map_entries"],
+    "properties": {
+        "module": dict(STR_OR_NULL, description="Module name; null for imports with no known module."),
+        "imports": dict(INT, description="Imports by ordinal (or placeholder symbols) of this module."),
+        "resolved": dict(INT, description="Of those, how many were given a name."),
+        "unresolved": dict(INT, description="Of those, how many stayed unresolved."),
+        "mismatches": dict(INT, description="Of those, how many disagree with the map source."),
+        "map_entries": dict(INT, description="Ordinals the combined map knows for this module."),
+    },
+}
+SUMMARY = {
+    "type": "object",
+    "required": ["resolved", "unresolved", "mismatches", "unresolved_by_reason"],
+    "properties": {
+        "resolved": dict(INT, description="Result rows that were resolved."),
+        "unresolved": dict(INT, description="Result rows that stayed unresolved."),
+        "mismatches": dict(INT, description="Result rows whose name disagrees with the map source."),
+        "unresolved_by_reason": {"type": "object", "additionalProperties": INT,
+                                 "description": "Count of unresolved rows per reason code (the snake_case codes of "
+                                 "the result rows' `reason` field)."},
+    },
+}
 OUTCOME_KEYS = ["status", "module", "ordinal", "new_name", "target", "origin", "note", "reason", "fixable", "detail",
                 "expected"]
 UNCHANGED = {"status": "resolved", "target": None, "origin": None, "note": "already carries the map's name",
              "reason": None, "fixable": None, "detail": None, "expected": None}
+#: Reason codes _reason_code() can emit for an unresolved row, plus the fixed mismatch reason. Documented in the
+#: `reason` description rather than enumerated: the codes are snake_cased from planner reason text, so the field
+#: stays an open string.
+_REASON_CODES = ("module_unknown", "no_map_for_the_module", "ordinal_missing_from_the_map", "identical_code_folding",
+                 "name_and_recorded_ordinal_disagree", "resulting_name_is_not_a_valid_symbol_name",
+                 "name_disagrees_with_map")
 OUTCOME_PROPERTIES = {
-    "status": {"enum": ["resolved", "unresolved", "mismatch"]},
-    "module": STR_OR_NULL,
-    "ordinal": {"type": "integer", "minimum": 0, "maximum": MAX_ORDINAL},
-    "new_name": STR_OR_NULL,
-    "reason": STR_OR_NULL,
-    "fixable": {"type": ["boolean", "null"]},
+    "status": {"enum": ["resolved", "unresolved", "mismatch"],
+               "description": "resolved (a name was planned), unresolved (no name could be found) or mismatch (the "
+               "current name disagrees with the map source)."},
+    "module": dict(STR_OR_NULL, description="Normalized module the ordinal belongs to; null when unknown."),
+    "ordinal": {"type": "integer", "minimum": 0, "maximum": MAX_ORDINAL,
+                "description": "Ordinal of the import (0 when not recorded)."},
+    "new_name": dict(STR_OR_NULL, description="Name planned for the symbol; null when unresolved or a mismatch."),
+    "target": dict(STR_OR_NULL, description="For a forwarded export, module!name or module!#ordinal it forwards to; "
+                   "null otherwise."),
+    "origin": dict(STR_OR_NULL, description="Source that supplied the name (a file name, with a forwarding note when "
+                   "resolved through a forwarder); null when none."),
+    "note": dict(STR_OR_NULL, description="Short note about the rename, for example that the symbol already carries "
+                 "the map's name; null when none."),
+    "reason": dict(STR_OR_NULL, description="Why an unresolved row stayed unresolved, as a snake_case code: "
+                   "module_unknown, no_map_for_the_module, ordinal_missing_from_the_map, identical_code_folding, "
+                   "name_and_recorded_ordinal_disagree or resulting_name_is_not_a_valid_symbol_name; a mismatch row "
+                   "uses name_disagrees_with_map; null otherwise. no_map_for_the_module and "
+                   "ordinal_missing_from_the_map are the reasons fixable by supplying a map source."),
+    "fixable": {"type": ["boolean", "null"],
+                "description": "True when the unresolved reason can be fixed by supplying a map source; null when "
+                "the row is not unresolved."},
+    "detail": dict(STR_OR_NULL, description="One sentence explaining the outcome; null when none."),
+    "expected": dict(STR_OR_NULL, description="For a mismatch, the name the map source gives the ordinal; null "
+                     "otherwise."),
 }
 
 
@@ -481,8 +547,20 @@ RESOLVE_IMPORTS_DATA = {
     "type": "object",
     "required": ["image", "counts", "summary", "imports", "modules", "sources", "conflicts"],
     "properties": {
-        "image": {"type": "object", "required": ["machine", "arch", "pe32_plus", "image_base"]},
-        "counts": {"type": "object", "required": ["thunks", "by_ordinal", "by_name", "delayed"]},
+        "image": {"type": "object", "required": ["machine", "arch", "pe32_plus", "image_base"], "properties": {
+            "machine": dict(HEX, description="IMAGE_FILE_HEADER Machine as a 4-digit hex string, for example "
+                            "0x8664."),
+            "arch": dict(STR_OR_NULL, description="Normalized architecture (x86, x64, arm64, arm); null when the "
+                         "machine is not recognised."),
+            "pe32_plus": {"type": "boolean", "description": "True for a 64-bit (PE32+) image."},
+            "image_base": dict(HEX, description="Preferred load address (ImageBase)."),
+        }},
+        "counts": {"type": "object", "required": ["thunks", "by_ordinal", "by_name", "delayed"], "properties": {
+            "thunks": dict(INT, description="Import-address-table slots across all descriptors."),
+            "by_ordinal": dict(INT, description="Slots imported by ordinal (the rows this tool returns)."),
+            "by_name": dict(INT, description="Slots imported by name."),
+            "delayed": dict(INT, description="Slots that are delay-load imports."),
+        }},
         "summary": SUMMARY,
         "imports": _page_schema(IMPORT_ROW),
         "modules": {"type": "array", "maxItems": MAX_MODULE_ROWS, "items": MODULE_ROW},
@@ -569,8 +647,14 @@ RESOLVE_SYMBOLS_DATA = {
     "type": "object",
     "required": ["arch", "counts", "summary", "results", "modules", "sources", "conflicts"],
     "properties": {
-        "arch": STR_OR_NULL,
-        "counts": {"type": "object", "required": ["symbols", "placeholders", "ignored", "by_ordinal"]},
+        "arch": dict(STR_OR_NULL, description="Normalized architecture of the view; null when unknown or not one "
+                     "the maps distinguish."),
+        "counts": {"type": "object", "required": ["symbols", "placeholders", "ignored", "by_ordinal"], "properties": {
+            "symbols": dict(INT, description="Distinct import symbols supplied (duplicates dropped)."),
+            "placeholders": dict(INT, description="Of those, ordinal placeholders considered for renaming."),
+            "ignored": dict(INT, description="Symbols that are not placeholders and were not planned."),
+            "by_ordinal": dict(INT, description="Symbols flagged by_ordinal (checked against the map source)."),
+        }},
         "summary": SUMMARY,
         "results": _page_schema(SYMBOL_ROW),
         "modules": {"type": "array", "maxItems": MAX_MODULE_ROWS, "items": MODULE_ROW},
@@ -693,10 +777,18 @@ EXPORT_ROW = {
         "ordinal": {"type": "integer", "minimum": 0},
         "name": STR_OR_NULL,
         "rva": HEX_OR_NULL,
-        "forwarder": STR_OR_NULL,
-        "forwarder_target": {"type": ["object", "null"], "required": ["module", "name", "ordinal"]},
-        "map_name": STR_OR_NULL,
-        "name_source": {"enum": ["export", "forwarder", "pdb", None]},
+        "forwarder": dict(STR_OR_NULL, description="Forwarder string (module.name or module.#ordinal) when the "
+                          "export forwards; null otherwise."),
+        "forwarder_target": {"type": ["object", "null"], "required": ["module", "name", "ordinal"], "properties": {
+            "module": {"type": "string", "description": "Module the export forwards to."},
+            "name": dict(STR_OR_NULL, description="Forwarded name; null when it forwards by ordinal."),
+            "ordinal": dict(INT_OR_NULL, description="Forwarded ordinal; null when it forwards by name."),
+        }},
+        "map_name": dict(STR_OR_NULL, description="Name the ordinal map derived from the DLL gives this ordinal; "
+                         "null when none."),
+        "name_source": {"enum": ["export", "forwarder", "pdb", None],
+                        "description": "Where the name came from: export (an export name), forwarder (an "
+                        "ordinal-only export forwarded by name), pdb (the matched program database) or null."},
         "candidates": CANDIDATES,
     },
 }
@@ -706,14 +798,46 @@ LIST_EXPORTS_DATA = {
     "required": ["module", "present", "dll_name", "arch", "machine", "ordinal_base", "timestamp", "counts",
                  "codeview", "pdb", "exports"],
     "properties": {
-        "present": {"type": "boolean"},
-        "ordinal_base": {"type": "integer", "minimum": 0},
-        "timestamp": {"type": "integer", "minimum": 0},
+        "module": {"type": "string", "description": "Module name the derived map is keyed by."},
+        "present": {"type": "boolean", "description": "True when the file has an export directory."},
+        "dll_name": dict(STR_OR_NULL, description="Name recorded in the export directory; null when none."),
+        "arch": dict(STR_OR_NULL, description="Architecture of the DLL (x86, x64, arm64, arm); null when unknown."),
+        "machine": dict(HEX, description="IMAGE_FILE_HEADER Machine as a 4-digit hex string, for example 0x8664."),
+        "ordinal_base": {"type": "integer", "minimum": 0, "description": "Ordinal of the first export slot."},
+        "timestamp": {"type": "integer", "minimum": 0, "description": "Export directory TimeDateStamp."},
         "counts": {"type": "object", "required": ["entries", "functions", "names", "named_ordinals", "ordinal_only",
                                                   "forwarders", "forwarder_named", "forwarded_by_ordinal",
-                                                  "map_entries", "pdb_named", "pdb_folded", "unnamed"]},
-        "codeview": {"type": ["object", "null"], "required": ["pdb_name", "guid", "age", "signature"]},
-        "pdb": {"type": ["object", "null"], "required": ["name", "guid", "age", "publics", "matches"]},
+                                                  "map_entries", "pdb_named", "pdb_folded", "unnamed"],
+                   "properties": {
+                       "entries": dict(INT, description="Export entries parsed."),
+                       "functions": dict(INT, description="Export address table slots (NumberOfFunctions)."),
+                       "names": dict(INT, description="Name pointer table entries (NumberOfNames)."),
+                       "named_ordinals": dict(INT, description="Ordinals that have an export name."),
+                       "ordinal_only": dict(INT, description="Exports with no name."),
+                       "forwarders": dict(INT, description="Exports that forward to another DLL."),
+                       "forwarder_named": dict(INT, description="Ordinal-only exports named via a forwarder."),
+                       "forwarded_by_ordinal": dict(INT, description="Exports forwarded by ordinal."),
+                       "map_entries": dict(INT, description="Ordinals the derived map names."),
+                       "pdb_named": dict(INT, description="Ordinal-only code exports named from the program "
+                                         "database."),
+                       "pdb_folded": dict(INT, description="Ordinals whose code several PDB names share "
+                                          "(candidates)."),
+                       "unnamed": dict(INT, description="Code exports still without a name."),
+                   }},
+        "codeview": {"type": ["object", "null"], "required": ["pdb_name", "guid", "age", "signature"], "properties": {
+            "pdb_name": {"type": "string", "description": "PDB path recorded in the CodeView record."},
+            "guid": {"type": "string", "description": "PDB GUID."},
+            "age": dict(INT, description="PDB age."),
+            "signature": {"type": "string", "description": "GUID and age combined (the PDB signature)."},
+        }},
+        "pdb": {"type": ["object", "null"], "required": ["name", "guid", "age", "publics", "matches"], "properties": {
+            "name": {"type": "string", "description": "File name of the supplied program database."},
+            "guid": {"type": "string", "description": "GUID of the program database."},
+            "age": dict(INT, description="DBI age of the program database."),
+            "publics": dict(INT, description="Public symbols read from the program database."),
+            "matches": {"type": "boolean", "description": "Always true: the database matched the DLL's CodeView "
+                        "record (a mismatch fails the call)."},
+        }},
         "exports": _page_schema(EXPORT_ROW),
     },
 }
@@ -830,18 +954,40 @@ def _list_exports(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
 MAP_ENTRY = {
     "type": "object",
     "required": ["module", "arch", "ordinal", "name", "candidates"],
-    "properties": {"ordinal": {"type": "integer", "minimum": 0, "maximum": MAX_ORDINAL}, "name": STR_OR_NULL,
-                   "candidates": CANDIDATES},
+    "properties": {
+        "module": {"type": "string", "description": "Module the entry belongs to."},
+        "arch": {"type": "string", "description": "Architecture of the table the entry is in (any, x86, x64, "
+                 "arm64, arm)."},
+        "ordinal": {"type": "integer", "minimum": 0, "maximum": MAX_ORDINAL, "description": "The ordinal."},
+        "name": dict(STR_OR_NULL, description="Exported name for the ordinal; null when only candidates are "
+                     "known."),
+        "candidates": dict(CANDIDATES, description="Names sharing the ordinal's folded code; null when the name is "
+                           "unambiguous."),
+    },
 }
 
 PARSE_MAP_DATA = {
     "type": "object",
     "required": ["kind", "source", "modules", "tables", "entry_count", "candidate_count", "entries"],
     "properties": {
-        "kind": {"enum": ["map", "import_library", "module_definition"]},
-        "modules": {"type": "array", "maxItems": MAX_TABLES, "items": {"type": "string"}},
+        "kind": {"enum": ["map", "import_library", "module_definition"],
+                 "description": "Kind of source parsed."},
+        "source": dict(STR_OR_NULL, description="The source's own label (origin); null when it carries none."),
+        "modules": {"type": "array", "maxItems": MAX_TABLES, "items": {"type": "string"},
+                    "description": "Module names the source covers (first MAX_TABLES)."},
         "tables": {"type": "array", "maxItems": MAX_TABLES,
-                   "items": {"type": "object", "required": ["module", "arch", "entries", "candidates", "source"]}},
+                   "items": {"type": "object", "required": ["module", "arch", "entries", "candidates", "source"],
+                             "properties": {
+                                 "module": {"type": "string", "description": "Module the table names ordinals for."},
+                                 "arch": {"type": "string", "description": "Architecture of the table (any, x86, "
+                                          "x64, arm64, arm)."},
+                                 "entries": dict(INT, description="Named ordinals in the table."),
+                                 "candidates": dict(INT, description="Ordinals with folded-code candidate lists."),
+                                 "source": dict(STR_OR_NULL, description="The table's own origin label; null when "
+                                                "none."),
+                             }}},
+        "entry_count": dict(INT, description="Named ordinals across all tables of the source."),
+        "candidate_count": dict(INT, description="Ordinals with folded-code candidates across all tables."),
         "entries": _page_schema(MAP_ENTRY),
     },
 }
@@ -904,8 +1050,15 @@ def _parse_map(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
 LOOKUP_ROW = {
     "type": "object",
     "required": ["ordinal", "name", "candidates", "origin"],
-    "properties": {"ordinal": {"type": "integer", "minimum": 0, "maximum": MAX_ORDINAL}, "name": STR_OR_NULL,
-                   "candidates": CANDIDATES},
+    "properties": {
+        "ordinal": {"type": "integer", "minimum": 0, "maximum": MAX_ORDINAL, "description": "The ordinal."},
+        "name": dict(STR_OR_NULL, description="Exported name the source gives the ordinal; null when unknown or "
+                     "only candidates are known."),
+        "candidates": dict(CANDIDATES, description="Names sharing the ordinal's folded code; null when the name is "
+                           "unambiguous."),
+        "origin": dict(STR_OR_NULL, description="Source that supplied the name or candidates; null when the "
+                       "ordinal is not named."),
+    },
 }
 
 RESOLVE_ORDINALS_DATA = {

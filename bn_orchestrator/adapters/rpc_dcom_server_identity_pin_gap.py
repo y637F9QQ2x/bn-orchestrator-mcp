@@ -47,6 +47,8 @@ MAX_NAME_CHARS = 4096
 VERDICTS = ["pin-gap", "likely-pin-gap", "weak-pin", "unresolved", "pinned", "no-sink", "not-applicable"]
 BIND_KINDS = ["rpc-binding", "dcom-unmarshal", "other"]
 CHANNELS = ["none", "weak", "unknown", "strong"]
+#: The AuthnLevel member names row.level.name can carry (core.model.AuthnLevel).
+AUTHN_LEVEL_NAMES = ["UNKNOWN", "DEFAULT", "NONE", "CONNECT", "CALL", "PKT", "PKT_INTEGRITY", "PKT_PRIVACY"]
 
 # ---------------------------------------------------------------------------
 # input schema
@@ -179,12 +181,30 @@ ROW_OUT = {
         "callee": {"type": "string"},
         "bind_kind": {"enum": BIND_KINDS},
         "function": dict(_STR_OR_NULL),
-        "verdict": {"enum": VERDICTS},
-        "score": {"type": "integer", "minimum": 0},
+        "verdict": {"enum": VERDICTS,
+                    "description": "Per-call-site server-identity pin verdict, most to least severe: pin-gap = "
+                    "unpinned, attacker-reachable and reaches a privileged sink; likely-pin-gap = gap shape with "
+                    "an unconfirmed fact (reachability/reach/dominance omitted); weak-pin = pinned but over a weak "
+                    "channel; unresolved = insufficient slice facts to decide; pinned = server identity is pinned; "
+                    "no-sink = unpinned but reaches no privileged sink; not-applicable = unrecognized callee or a "
+                    "trusted/in-process source."},
+        "score": {"type": "integer", "minimum": 0, "maximum": 90,
+                   "description": "Severity ranking derived from the verdict (pin-gap 90, likely-pin-gap 60, "
+                   "weak-pin 35, unresolved 15, pinned 5, no-sink 2, not-applicable 0); higher means stronger "
+                   "pin-gap evidence. Rows are returned ordered by descending score."},
         "is_gap": {"type": "boolean"},
-        "authn_level": {"type": "integer", "minimum": -1, "maximum": 6},
-        "authn_level_name": {"type": "string"},
-        "channel": {"enum": CHANNELS},
+        "authn_level": {"type": "integer", "minimum": -1, "maximum": 6,
+                        "description": "Requested RPC authentication level as the SDK integer: -1 = UNKNOWN (level "
+                        "absent or unparseable), 0 = DEFAULT (runtime default, not itself a gap), 1..6 = NONE, "
+                        "CONNECT, CALL, PKT, PKT_INTEGRITY, PKT_PRIVACY."},
+        "authn_level_name": {"enum": AUTHN_LEVEL_NAMES,
+                             "description": "Name of authn_level (core.model.AuthnLevel); UNKNOWN = level absent "
+                             "or unparseable, DEFAULT = runtime default."},
+        "channel": {"enum": CHANNELS,
+                    "description": "How well the client authenticates the channel, as a pin precondition: none = "
+                    "no RpcBindingSetAuthInfo or explicit RPC_C_AUTHN_LEVEL_NONE; weak = a level below "
+                    "PKT_INTEGRITY; strong = PKT_INTEGRITY or PKT_PRIVACY; unknown = the runtime-chosen default or "
+                    "an unparseable level (the runtime may upgrade it)."},
         "identity_pinned": {"type": "boolean"},
         "set_auth_info": {"type": "boolean"},
         "attacker_reachable": dict(_BOOL_OR_NULL),

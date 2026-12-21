@@ -43,23 +43,151 @@ MAX_RECORDS = 10000
 _LOOP_TICK = 1024
 
 _HEXADDR = {"type": "string", "pattern": "^0x[0-9a-f]+$"}
-_PAGE = {
+
+
+def _page(items_schema: Dict[str, Any]) -> Dict[str, Any]:
+    """The uniform envelope page shape (see bn_orchestrator.envelope.page) with a typed ``items`` array."""
+    return {
+        "type": "object",
+        "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"],
+        "properties": {
+            "items": {"type": "array", "items": items_schema,
+                      "description": "The items on this page (see the item schema for each item's fields)."},
+            "total": {"type": "integer", "minimum": 0,
+                      "description": "Total number of items across all pages."},
+            "offset": {"type": "integer", "minimum": 0,
+                       "description": "Index of the first item on this page."},
+            "limit": {"type": "integer", "minimum": 1,
+                      "description": "Maximum number of items this page can hold."},
+            "returned": {"type": "integer", "minimum": 0,
+                         "description": "Number of items actually on this page."},
+            "truncated": {"type": "boolean",
+                          "description": "True when items outside this page exist (before offset or after it)."},
+            "next_offset": {"type": ["integer", "null"], "minimum": 0,
+                            "description": "Offset to request the next page, or null when this is the last page."},
+        },
+    }
+
+
+#: The three NDR count/size invariants (core.invariants.INVARIANTS); kept in step with the plugin core.
+_INVARIANT_ENUM = ["offset-mismatch", "size-multiply-wrap", "client-length-bound"]
+_SEVERITY_ENUM = ["high", "medium", "low"]
+_INVARIANT_DESC = (
+    "Which NDR count/size memory-safety invariant this finding flags: offset-mismatch = allocation count and "
+    "transmitted length are driven by different client-settable fields; size-multiply-wrap = element_size * "
+    "client count can overflow a 32-bit size computation; client-length-bound = a client-settable length_is "
+    "value is used as the transmitted-length copy bound."
+)
+_SEVERITY_DESC = "Review priority of the finding: high, medium or low."
+
+#: Count of findings per invariant name (keys are the invariant values); documents the known keys and keeps
+#: the map open and integer-typed for forward compatibility.
+_INVARIANT_COUNTS = {
     "type": "object",
-    "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"],
+    "description": "Number of findings per invariant name (keys are from the invariant value set).",
+    "properties": {name: {"type": "integer", "minimum": 0} for name in _INVARIANT_ENUM},
+    "additionalProperties": {"type": "integer", "minimum": 0},
 }
 
 _INTERFACE = {
     "type": "object",
     "required": ["uuid", "version", "syntax", "va", "file_offset", "decoded", "procedures", "note"],
     "properties": {
-        "uuid": {"type": "string"},
-        "version": {"type": "string"},
-        "syntax": {"type": "string"},
-        "va": _HEXADDR,
-        "file_offset": {"type": "integer", "minimum": 0},
-        "decoded": {"type": "boolean"},
-        "procedures": {"type": "integer", "minimum": 0},
-        "note": {"type": ["string", "null"]},
+        "uuid": {"type": "string", "description": "Interface UUID in canonical 8-4-4-4-12 form."},
+        "version": {"type": "string", "description": "Interface version as major.minor (for example 1.0)."},
+        "syntax": {"enum": ["NDR20", "NDR64"],
+                   "description": "Transfer syntax of the interface. NDR64 interfaces are detected but not "
+                   "decoded (decoded is false)."},
+        "va": dict(_HEXADDR, description="Virtual address of the RPC_SERVER_INTERFACE as a 0x hex string."),
+        "file_offset": {"type": "integer", "minimum": 0,
+                        "description": "File offset of the interface structure in the image."},
+        "decoded": {"type": "boolean",
+                    "description": "Whether the interface's format strings were interpreted (false for NDR64, "
+                    "or when the format-string chain did not resolve)."},
+        "procedures": {"type": "integer", "minimum": 0,
+                       "description": "Number of procedures (opnums) the interface exposes."},
+        "note": {"type": ["string", "null"],
+                 "description": "Why the interface was not decoded, or null when it decoded."},
+    },
+}
+
+_FINDING_OUT = {
+    "type": "object",
+    "required": ["invariant", "severity", "interface", "proc", "param", "type_fc", "type_offset",
+                 "element_size", "detail"],
+    "properties": {
+        "invariant": {"enum": _INVARIANT_ENUM, "description": _INVARIANT_DESC},
+        "severity": {"enum": _SEVERITY_ENUM, "description": _SEVERITY_DESC},
+        "interface": {"type": ["string", "null"],
+                      "description": "UUID of the interface the finding is in, or null for a scan-fallback "
+                      "finding not tied to a located interface."},
+        "proc": {"type": "integer", "minimum": 0,
+                 "description": "Procedure number (opnum) within the interface the finding is in (0 for a "
+                 "scan-fallback finding)."},
+        "param": {"type": ["integer", "null"], "minimum": 0,
+                  "description": "Zero-based parameter index the flagged type reaches, or null for a "
+                  "scan-fallback finding that has no parameter."},
+        "type_fc": {"type": "string",
+                    "description": "Format character (FC_*) of the flagged array or struct type record."},
+        "type_offset": {"type": "integer", "minimum": 0,
+                        "description": "Byte offset of the type record in the interface's type format string."},
+        "element_size": {"type": "integer", "minimum": 0,
+                         "description": "Size in bytes of one array/struct element (0 when unknown)."},
+        "detail": {"type": "string",
+                   "description": "One-sentence human-readable explanation of the flagged condition."},
+    },
+}
+
+_RECORD_FINDING = {
+    "type": "object",
+    "required": ["invariant", "severity", "detail"],
+    "properties": {
+        "invariant": {"enum": _INVARIANT_ENUM, "description": _INVARIANT_DESC},
+        "severity": {"enum": _SEVERITY_ENUM, "description": _SEVERITY_DESC},
+        "detail": {"type": "string", "description": "One-sentence explanation of the flagged condition."},
+    },
+}
+
+_RECORD_OUT = {
+    "type": "object",
+    "required": ["kind", "fc", "offset", "element_size", "memory_size", "element_fc", "conformance",
+                 "variance", "findings"],
+    "properties": {
+        "kind": {"enum": ["array", "struct"],
+                 "description": "Whether this record is a conformant/varying array or a conformant/complex struct."},
+        "fc": {"type": "string", "description": "Format character (FC_*) of the type record."},
+        "offset": {"type": "integer", "minimum": 0,
+                   "description": "Byte offset of this record in the supplied type format string."},
+        "element_size": {"type": "integer", "minimum": 0,
+                         "description": "Size in bytes of one element (0 when unknown)."},
+        "memory_size": {"type": ["integer", "null"], "minimum": 0,
+                        "description": "In-memory size of the struct in bytes; null for an array record."},
+        "element_fc": {"type": ["string", "null"],
+                       "description": "Format character of the array element type, or null when not resolved."},
+        "conformance": {"type": ["string", "null"],
+                        "description": "Human-readable conformance (size_is/max_is) correlation descriptor, or "
+                        "null when the record carries none."},
+        "variance": {"type": ["string", "null"],
+                     "description": "Human-readable variance (length_is) correlation descriptor, or null when "
+                     "the record carries none."},
+        "findings": {"type": "array", "items": _RECORD_FINDING,
+                     "description": "The count/size invariant violations this record raises (empty when none)."},
+    },
+}
+
+_STATS = {
+    "type": "object",
+    "required": ["interfaces", "ndr20", "ndr64", "procedures", "findings", "by_invariant"],
+    "properties": {
+        "interfaces": {"type": "integer", "minimum": 0, "description": "Interfaces located in the image."},
+        "ndr20": {"type": "integer", "minimum": 0,
+                  "description": "Located interfaces using the NDR20 transfer syntax."},
+        "ndr64": {"type": "integer", "minimum": 0,
+                  "description": "Located interfaces using the NDR64 transfer syntax (detected, not decoded)."},
+        "procedures": {"type": "integer", "minimum": 0,
+                       "description": "Procedures decoded across all interfaces."},
+        "findings": {"type": "integer", "minimum": 0, "description": "Total invariant violations found."},
+        "by_invariant": _INVARIANT_COUNTS,
     },
 }
 
@@ -67,12 +195,14 @@ _SCAN_DATA_SCHEMA = {
     "type": "object",
     "required": ["format", "bits", "interfaces", "findings", "stats", "truncated"],
     "properties": {
-        "format": {"type": "string"},
-        "bits": {"type": "integer", "minimum": 0},
-        "interfaces": {"type": "array", "maxItems": MAX_INTERFACES, "items": _INTERFACE},
-        "findings": _PAGE,
-        "stats": {"type": "object"},
-        "truncated": {"type": "boolean"},
+        "format": {"type": "string", "description": "Container format of the analyzed file (always pe)."},
+        "bits": {"type": "integer", "minimum": 0, "description": "Image bitness: 32 or 64."},
+        "interfaces": {"type": "array", "maxItems": MAX_INTERFACES, "items": _INTERFACE,
+                       "description": "Every RPC/COM interface located in the image (capped at the core's limit)."},
+        "findings": _page(_FINDING_OUT),
+        "stats": _STATS,
+        "truncated": {"type": "boolean",
+                      "description": "True when the finding list hit the core's cap and more findings exist."},
     },
 }
 
@@ -80,11 +210,13 @@ _DECODE_DATA_SCHEMA = {
     "type": "object",
     "required": ["records", "record_count", "finding_count", "invariant_counts", "robust"],
     "properties": {
-        "records": _PAGE,
-        "record_count": {"type": "integer", "minimum": 0},
-        "finding_count": {"type": "integer", "minimum": 0},
-        "invariant_counts": {"type": "object"},
-        "robust": {"type": "boolean"},
+        "records": _page(_RECORD_OUT),
+        "record_count": {"type": "integer", "minimum": 0, "description": "Total decoded array/struct records."},
+        "finding_count": {"type": "integer", "minimum": 0,
+                          "description": "Total invariant violations across all decoded records."},
+        "invariant_counts": _INVARIANT_COUNTS,
+        "robust": {"type": "boolean",
+                   "description": "Whether correlation descriptors were read in the 6-byte robust layout."},
     },
 }
 

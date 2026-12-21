@@ -27,8 +27,9 @@ from .adapters.base import (
     define_tool,
     object_schema,
 )
+from .config import TOOL_NAME_STYLES
 from .errors import InternalError
-from .loader import FILE_ACCESS_DISABLED, FORMATS
+from .loader import FILE_ACCESS_DISABLED, FILE_ACCESS_RESTRICTED, FILE_ACCESS_UNRESTRICTED, FORMATS
 
 __all__ = ["builtin_tools"]
 
@@ -112,7 +113,61 @@ _STATUS_DATA = {
             "required": ["name", "version", "mcp_sdk", "python", "platform"],
             "properties": {key: {"type": "string"} for key in ("name", "version", "mcp_sdk", "python", "platform")},
         },
-        "config": {"type": "object", "required": ["file_access"]},
+        "config": {
+            "type": "object",
+            "description": "The effective server configuration (Config.summary()); every field below is always present.",
+            "required": [
+                "file_access", "allowed_roots", "refuse_hard_links", "max_file_bytes", "max_document_bytes",
+                "tool_timeout_s", "max_concurrency", "max_response_bytes", "max_message_bytes", "max_list_items",
+                "max_string_chars", "include_timing", "tool_name_style", "extension_paths", "missing_extension_paths",
+            ],
+            "properties": {
+                "file_access": {
+                    "enum": [FILE_ACCESS_DISABLED, FILE_ACCESS_RESTRICTED, FILE_ACCESS_UNRESTRICTED],
+                    "description": "Whether raw_bytes tools may read files: 'disabled' (none; they answer "
+                    "access_denied), 'restricted' (only inside allowed_roots) or 'unrestricted' (any absolute path).",
+                },
+                "allowed_roots": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Resolved directories raw_bytes tools may read from (BN_ORCH_ALLOWED_ROOTS); "
+                    "empty unless file_access is 'restricted'.",
+                },
+                "refuse_hard_links": {
+                    "type": "boolean",
+                    "description": "True when files with more than one hard link are refused (a second name could "
+                    "lie outside the allowed roots).",
+                },
+                "max_file_bytes": {"type": "integer", "minimum": 0, "description": "Largest file a tool may read, in bytes."},
+                "max_document_bytes": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Largest text or JSON document a tool parses whole into memory, in bytes.",
+                },
+                "tool_timeout_s": {"type": "number", "minimum": 0, "description": "Time limit of one tool call, in seconds."},
+                "max_concurrency": {"type": "integer", "minimum": 1, "description": "Tool calls allowed to run at the same time."},
+                "max_response_bytes": {"type": "integer", "minimum": 0, "description": "Largest JSON result returned, in bytes."},
+                "max_message_bytes": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Largest JSON-RPC message accepted on stdin, in bytes.",
+                },
+                "max_list_items": {"type": "integer", "minimum": 0, "description": "Longest list kept in a result before it is cut."},
+                "max_string_chars": {"type": "integer", "minimum": 0, "description": "Longest string kept in a result before it is cut."},
+                "include_timing": {"type": "boolean", "description": "True when each result's meta carries elapsed_ms."},
+                "tool_name_style": {
+                    "enum": list(TOOL_NAME_STYLES),
+                    "description": "How tool names are exposed to clients: 'dotted' (pe-triage.scan) or 'underscore' "
+                    "(pe-triage__scan).",
+                },
+                "extension_paths": {
+                    "type": "array", "items": {"type": "string"},
+                    "description": "Plugin search roots in effect (BN_EXTENSIONS_PATH).",
+                },
+                "missing_extension_paths": {
+                    "type": "array", "items": {"type": "string"},
+                    "description": "BN_EXTENSIONS_PATH entries that do not exist and were skipped (not searched).",
+                },
+            },
+        },
         "plugin_search_paths": {"type": "array", "items": {"type": "string"}},
         "tools": {
             "type": "object",
@@ -132,18 +187,31 @@ _STATUS_DATA = {
                 "type": "object",
                 "required": ["plugin_id", "package", "state", "location", "version", "name", "reason", "tools"],
                 "properties": {
-                    "plugin_id": {"type": "string"},
-                    "package": {"type": "string"},
-                    "state": {"enum": [plugins.STATE_AVAILABLE, plugins.STATE_UNAVAILABLE, plugins.STATE_NOT_PROBED]},
-                    "location": {"type": ["string", "null"]},
-                    "version": {"type": ["string", "null"]},
-                    "name": {"type": ["string", "null"]},
-                    "reason": {"type": ["string", "null"]},
-                    "tools": {"type": "array", "items": {"type": "string"}},
+                    "plugin_id": {"type": "string", "description": "The plugin id (its repo/directory name, such as 'pe-triage')."},
+                    "package": {"type": "string", "description": "The plugin's Python package name (the id with hyphens turned into underscores, with a few legacy exceptions)."},
+                    "state": {
+                        "enum": [plugins.STATE_AVAILABLE, plugins.STATE_UNAVAILABLE, plugins.STATE_NOT_PROBED],
+                        "description": "'available' (core imported cleanly), 'unavailable' (core failed to import; see reason) or 'not_probed' (not imported because probe_plugins was false).",
+                    },
+                    "location": {"type": ["string", "null"], "description": "Filesystem path the plugin core was found at; null when it is not installed or was not probed."},
+                    "version": {"type": ["string", "null"], "description": "The plugin's version from its manifest; null when unknown or not probed."},
+                    "name": {"type": ["string", "null"], "description": "The plugin's display name from its manifest; null when unknown or not probed."},
+                    "reason": {"type": ["string", "null"], "description": "Why the core is unavailable (the import error); null when it is available or was not probed."},
+                    "tools": {"type": "array", "items": {"type": "string"}, "description": "Canonical names of this server's tools that belong to this plugin (empty when none are registered)."},
                 },
             },
         },
-        "plugin_summary": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+        "plugin_summary": {
+            "type": "object",
+            "description": "How many of the known plugins fall into each availability state (keys sum to the plugin count).",
+            "required": [plugins.STATE_AVAILABLE, plugins.STATE_UNAVAILABLE, plugins.STATE_NOT_PROBED],
+            "additionalProperties": {"type": "integer", "minimum": 0},
+            "properties": {
+                plugins.STATE_AVAILABLE: {"type": "integer", "minimum": 0, "description": "Plugins whose analysis core imported cleanly."},
+                plugins.STATE_UNAVAILABLE: {"type": "integer", "minimum": 0, "description": "Plugins whose core failed to import (see each plugin's reason)."},
+                plugins.STATE_NOT_PROBED: {"type": "integer", "minimum": 0, "description": "Plugins not imported (probe_plugins was false)."},
+            },
+        },
         "workers": {
             "type": "object",
             "required": ["max_concurrency", "abandoned_calls"],
@@ -154,8 +222,11 @@ _STATUS_DATA = {
                     "items": {
                         "type": "object",
                         "required": ["tool", "running_s", "reason"],
-                        "properties": {"tool": {"type": "string"}, "running_s": {"type": "number", "minimum": 0},
-                                       "reason": {"enum": ["timeout", "cancelled"]}},
+                        "properties": {
+                            "tool": {"type": "string", "description": "Canonical name of the tool whose call was abandoned."},
+                            "running_s": {"type": "number", "minimum": 0, "description": "Seconds the abandoned call has been running (it still holds a worker)."},
+                            "reason": {"enum": ["timeout", "cancelled"], "description": "Why the server gave up on the call: 'timeout' (it passed its time limit) or 'cancelled' (the client cancelled it)."},
+                        },
                     },
                 },
             },
@@ -244,10 +315,14 @@ _CATALOG_DATA = {
                     "optional_arguments",
                 ],
                 "properties": {
-                    "requirement": {"enum": list(REQUIREMENTS)},
-                    "bn_sources": {"type": "array", "items": {"type": "string"}},
-                    "required_arguments": {"type": "array", "items": {"type": "string"}},
-                    "optional_arguments": {"type": "array", "items": {"type": "string"}},
+                    "name": {"type": "string", "description": "Canonical tool name '<plugin-id>.<verb>' (such as pe-triage.scan)."},
+                    "exposed_name": {"type": "string", "description": "The tool name as exposed to MCP clients: the canonical name, or its underscore alias (pe-triage__scan) when tool_name_style is 'underscore'."},
+                    "title": {"type": "string", "description": "One-line human title of the tool."},
+                    "plugin": {"type": "string", "description": "The plugin id the tool belongs to ('orchestrator' for the built-in tools)."},
+                    "requirement": {"enum": list(REQUIREMENTS), "description": "What the tool needs: 'raw_bytes' (a file path), 'bn_analysis' (Binary Ninja data in `analysis`) or 'none' (arguments only). See `requirements` for the full text."},
+                    "bn_sources": {"type": "array", "items": {"type": "string"}, "description": "For bn_analysis tools, the Binary Ninja MCP tools that can supply the `analysis` data; empty otherwise."},
+                    "required_arguments": {"type": "array", "items": {"type": "string"}, "description": "Names of the tool's required arguments."},
+                    "optional_arguments": {"type": "array", "items": {"type": "string"}, "description": "Names of the tool's optional arguments (sorted)."},
                 },
             },
         },
@@ -300,19 +375,38 @@ def _file_info(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
     }
 
 
+#: The ``format_details`` object: header facts read from the file by the loader. The key set depends on the
+#: container format, so the object stays open (a tool reads only the keys it needs).
+_FORMAT_DETAILS_SCHEMA = {
+    "type": "object",
+    "description": (
+        "Header facts; which keys are present depends on `format` (PE: machine, sections, dll, bits; ELF: bits, "
+        "endian, type, machine; Mach-O: bits, endian, machine; fat Mach-O: architectures; MZ, raw and empty: none)."
+    ),
+    "properties": {
+        "machine": {"type": "string", "description": "CPU/architecture name (such as x86_64 or arm64), or a 0x-prefixed hex string when the value is unrecognized."},
+        "bits": {"type": "integer", "enum": [32, 64], "description": "Word size in bits, present when the header declares it."},
+        "dll": {"type": "boolean", "description": "PE only: true when the IMAGE_FILE_DLL characteristic is set."},
+        "sections": {"type": "integer", "minimum": 0, "description": "PE only: number of sections in the file header."},
+        "endian": {"enum": ["little", "big"], "description": "ELF and Mach-O: byte order."},
+        "type": {"type": "string", "description": "ELF only: object-file type (none, relocatable, executable, shared or core), or a 0x hex string when unrecognized."},
+        "architectures": {"type": "array", "items": {"type": "string"}, "description": "Fat Mach-O only: the CPU name of each contained slice."},
+    },
+}
+
 _FILE_INFO_DATA = {
     "type": "object",
     "required": ["name", "path", "size", "format", "format_details", "md5", "sha1", "sha256"],
     "additionalProperties": False,
     "properties": {
-        "name": {"type": "string"},
-        "path": {"type": "string"},
-        "size": {"type": "integer", "minimum": 0},
-        "format": {"enum": list(FORMATS)},
-        "format_details": {"type": "object"},
-        "md5": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
-        "sha1": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
-        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "name": {"type": "string", "description": "The file's base name."},
+        "path": {"type": "string", "description": "The absolute path the server read the file from."},
+        "size": {"type": "integer", "minimum": 0, "description": "File size in bytes."},
+        "format": {"enum": list(FORMATS), "description": "Container format detected from the header: pe, mz, elf, macho, macho_fat, raw or empty."},
+        "format_details": _FORMAT_DETAILS_SCHEMA,
+        "md5": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Lower-case hex MD5 of the file's bytes."},
+        "sha1": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "Lower-case hex SHA-1 of the file's bytes."},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Lower-case hex SHA-256 of the file's bytes."},
     },
 }
 

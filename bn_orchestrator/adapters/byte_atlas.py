@@ -78,11 +78,21 @@ UNIT = {"type": "number", "minimum": 0, "maximum": 1}
 BITS = {"type": "number", "minimum": 0, "maximum": 8}
 COUNT = {"type": "integer", "minimum": 0}
 PAGE = {"type": "object", "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"]}
+#: The container formats the secure loader reports (bn_orchestrator.loader.FORMATS); binary.format is always one.
+FORMAT_VALUES = ["pe", "mz", "elf", "macho", "macho_fat", "raw", "empty"]
+#: The four fixed readings byte_atlas.core.statistics.verdict() returns for a chi-square result.
+VERDICT_VALUES = [
+    "too short to tell",
+    "likely compressed (byte frequencies are not uniform)",
+    "too even for random data (a table or counter?)",
+    "likely encrypted or random, or LZMA-style compressed (uniform byte frequencies)",
+]
 FILE = {
     "type": "object",
     "required": ["name", "size", "sha256", "format"],
     "properties": {"name": {"type": "string"}, "size": COUNT, "sha256": {"type": "string"},
-                   "format": {"type": "string"}},
+                   "format": {"enum": FORMAT_VALUES,
+                              "description": "Container format the loader detected from the file header."}},
 }
 RANGE = {
     "type": "object",
@@ -98,7 +108,13 @@ RANDOMNESS = {
         "chi_square": {"type": "number", "minimum": 0},
         "p_value": UNIT,
         "serial_correlation": {"type": ["number", "null"], "minimum": -1, "maximum": 1},
-        "verdict": {"type": "string"},
+        "verdict": {
+            "enum": VERDICT_VALUES,
+            "description": "A one-line reading of the chi-square result: 'too short to tell' (fewer than 1280 "
+            "bytes tested), 'likely compressed ...' (byte frequencies not uniform, p < 0.01), 'too even for "
+            "random data ...' (p > 0.99), or 'likely encrypted or random, or LZMA-style compressed ...' "
+            "(uniform byte frequencies).",
+        },
     },
 }
 

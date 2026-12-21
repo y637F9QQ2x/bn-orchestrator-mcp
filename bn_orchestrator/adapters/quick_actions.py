@@ -79,6 +79,30 @@ DISPLAY_NAMES = [
     "enum",
 ]  # "default" plus quick_actions.core.display_cycle.ALL_DISPLAYS
 
+#: The 15 non-default display names (quick_actions.core.display_cycle.ALL_DISPLAYS). "default" (DISPLAY_NAMES[0])
+#: is only the current/echoed display, never a row of the displays table nor a step of the cycle.
+CYCLE_DISPLAYS = DISPLAY_NAMES[1:]
+#: The Binary Ninja IntegerDisplayType member each non-default display applies
+#: (quick_actions.core.display_cycle.BN_DISPLAY_TYPE_NAMES values), in ALL_DISPLAYS order. The displays table
+#: only ever reports these; it never reports DefaultIntegerDisplayType.
+BN_DISPLAY_TYPES = [
+    "UnsignedHexadecimalDisplayType",
+    "SignedHexadecimalDisplayType",
+    "SignedDecimalDisplayType",
+    "UnsignedDecimalDisplayType",
+    "UnsignedComplementHexadecimalDisplayType",
+    "UnsignedComplementDecimalDisplayType",
+    "CharacterConstantDisplayType",
+    "InvertedCharacterConstantDisplayType",
+    "BinaryDisplayType",
+    "UnsignedOctalDisplayType",
+    "SignedOctalDisplayType",
+    "FloatDisplayType",
+    "DoubleDisplayType",
+    "PointerDisplayType",
+    "EnumerationDisplayType",
+]
+
 UNVERIFIED = (
     "edit candidates are not verified by disassembly: the plugin re-disassembles every candidate and keeps only "
     "those that read as the original instruction with the new constant; do the same (for example with Binary Ninja) "
@@ -178,7 +202,12 @@ PARSE_DATA = {
 STEP_OUT = {
     "type": "object",
     "required": ["display", "text"],
-    "properties": {"display": NULLABLE_TEXT, "text": NULLABLE_TEXT},
+    "properties": {
+        "display": {"enum": [*CYCLE_DISPLAYS, None],
+                    "description": "The display the Cycle Constant Display step moves to (one of the cycle's "
+                    "displays), or null when no display of the cycle would change how the constant reads."},
+        "text": dict(NULLABLE_TEXT, description="How the constant reads in that display, or null when there is no step."),
+    },
 }
 
 RENDER_DATA = {
@@ -191,7 +220,12 @@ RENDER_DATA = {
         "current": {
             "type": "object",
             "required": ["display", "text"],
-            "properties": {"display": {"type": "string"}, "text": NULLABLE_TEXT},
+            "properties": {
+                "display": {"enum": DISPLAY_NAMES,
+                            "description": "The display the constant has now, as given in the 'current' argument "
+                            "(one of the display names, or 'default' for Binary Ninja's default rendering)."},
+                "text": dict(NULLABLE_TEXT, description="How the constant reads in that display, or null when it does not apply."),
+            },
         },
         "displays": {
             "type": "array",
@@ -200,12 +234,16 @@ RENDER_DATA = {
                 "type": "object",
                 "required": ["display", "label", "bn_display_type", "applies", "text", "in_cycle"],
                 "properties": {
-                    "display": {"type": "string"},
-                    "label": {"type": "string"},
-                    "bn_display_type": {"type": "string"},
-                    "applies": {"type": "boolean"},
-                    "text": NULLABLE_TEXT,
-                    "in_cycle": {"type": "boolean"},
+                    "display": {"enum": CYCLE_DISPLAYS,
+                                "description": "The display name (one of the non-default displays; the same names "
+                                "the 'current' and 'order' arguments use)."},
+                    "label": {"type": "string", "description": "A short human-readable description of the display."},
+                    "bn_display_type": {"enum": BN_DISPLAY_TYPES,
+                                        "description": "The Binary Ninja IntegerDisplayType member this display "
+                                        "applies."},
+                    "applies": {"type": "boolean", "description": "Whether this display produces a rendering for the value."},
+                    "text": dict(NULLABLE_TEXT, description="The rendered text, or null when the display does not apply."),
+                    "in_cycle": {"type": "boolean", "description": "Whether this display is part of the active cycle."},
                 },
             },
         },
@@ -213,7 +251,8 @@ RENDER_DATA = {
             "type": "object",
             "required": ["order", "custom", "next", "previous"],
             "properties": {
-                "order": {"type": "array", "maxItems": DISPLAY_COUNT, "items": {"type": "string"}},
+                "order": {"type": "array", "maxItems": DISPLAY_COUNT, "items": {"enum": CYCLE_DISPLAYS},
+                          "description": "The display names of the active cycle, in step order."},
                 "custom": {"type": "boolean"},
                 "next": STEP_OUT,
                 "previous": STEP_OUT,

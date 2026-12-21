@@ -288,7 +288,13 @@ COVERAGE_SUMMARY = _object(
         "modules": {
             "type": "array",
             "maxItems": MAX_LISTED_MODULES,
-            "items": _object({"id": INT, "name": TEXT_OR_NULL, "reason": {"type": "string"}}),
+            "items": _object({"id": INT, "name": TEXT_OR_NULL, "reason": {
+                "type": "string",
+                "enum": ["pe_header", "name", "stem", "size", "chosen"],
+                "description": "Why this coverage module was matched to the binary: 'pe_header' (PE "
+                "TimeDateStamp/CheckSum identity), 'name' (file name), 'stem' (name without extension), 'size' "
+                "(unique SizeOfImage) or 'chosen' (selected explicitly with module_id).",
+            }}),
         },
         "slide": {"type": ["string", "null"], "pattern": "^[+-]0x[0-9a-f]+$"},
         "profile": _object({"ranges": INT, "points": INT, "bytes": INT_OR_NULL, "max_depth": INT}),
@@ -965,7 +971,9 @@ FRONTIER_ITEM = _object(
         "function_name": TEXT_OR_NULL,
         "uncovered_successors": {"type": "array", "maxItems": MAX_LISTED_SUCCESSORS, "items": HEX},
         "successor_count": INT,
-        "reachable": {"type": "array", "maxItems": MAX_LISTED_SUCCESSORS, "items": INT},
+        "reachable": {"type": "array", "maxItems": MAX_LISTED_SUCCESSORS, "items": INT,
+                      "description": "For each uncovered successor, the number of uncovered blocks reachable "
+                      "through it; aligned index-for-index with uncovered_successors."},
         "behind": INT_OR_NULL,
     }
 )

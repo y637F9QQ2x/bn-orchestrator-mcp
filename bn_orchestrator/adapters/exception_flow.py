@@ -1990,10 +1990,43 @@ UNWIND_SCHEMA = {
     "required": ["address", "version", "flags", "prolog_size", "frame_register", "frame_offset", "codes", "handler",
                  "handler_data", "chained_to"],  # fmt: skip
     "properties": {
-        "address": HEX,
+        "address": dict(HEX, description="Address of this UNWIND_INFO record."),
+        "version": {"type": "integer", "description": "UNWIND_INFO version (1 or 2)."},
+        "flags": {"type": "array", "maxItems": 3, "items": {"enum": ["ehandler", "uhandler", "chaininfo"]},
+                  "description": "UNW_FLAG_* flags set on the record."},
+        "prolog_size": {"type": "integer", "description": "Size of the prolog in bytes (SizeOfProlog)."},
+        "frame_register": dict(STR_OR_NULL, description="Frame-pointer register name, or null when the function uses none."),
+        "frame_offset": {"type": "integer", "description": "Scaled frame-register offset in bytes (0 when there is no frame register)."},
         "codes": {"type": "array", "maxItems": 255, "items": CODE_SCHEMA},
-        "handler": HEX_OR_NULL,
-        "chained_to": {"type": ["object", "null"]},
+        "handler": dict(HEX_OR_NULL, description="Address of the language-specific handler routine; null when none."),
+        "handler_data": dict(HEX_OR_NULL, description="Address of the handler-specific data; null when none."),
+        "chained_to": {
+            "type": ["object", "null"],
+            "required": ["begin", "end", "unwind_info"],
+            "properties": {
+                "begin": dict(HEX, description="Start address of the primary RUNTIME_FUNCTION this entry chains to."),
+                "end": dict(HEX, description="End address of the primary RUNTIME_FUNCTION."),
+                "unwind_info": dict(HEX, description="Address of the primary UNWIND_INFO record."),
+            },
+            "description": "The RUNTIME_FUNCTION this record chains to; null when the record is not chained.",
+        },
+    },
+}
+XDATA_SCHEMA = {
+    "type": "object",
+    "required": ["address", "function_length", "version", "has_exception_data", "epilog_scopes", "code_words",
+                 "unwind_codes_hex", "handler", "handler_data"],  # fmt: skip
+    "properties": {
+        "address": dict(HEX, description="Address of the ARM64 .xdata record."),
+        "function_length": {"type": "integer", "minimum": 0, "description": "Length of the function the record covers, in bytes."},
+        "version": {"type": "integer", "minimum": 0, "description": "ARM64 .xdata format version (currently 0)."},
+        "has_exception_data": {"type": "boolean", "description": "True when the record carries an exception handler."},
+        "epilog_scopes": {"type": "integer", "minimum": 0, "description": "Number of epilog scopes described."},
+        "code_words": {"type": "integer", "minimum": 0, "description": "Number of 32-bit unwind-code words."},
+        "unwind_codes_hex": {"type": "string", "pattern": "^[0-9a-f]*$",
+                             "description": "The first 64 unwind-code bytes as lower-case hex, two digits per byte."},
+        "handler": dict(HEX_OR_NULL, description="Address of the exception handler routine; null when none."),
+        "handler_data": dict(HEX_OR_NULL, description="Address of the handler data; null when none."),
     },
 }
 PARSE_DATA_SCHEMA = {
@@ -2006,16 +2039,28 @@ PARSE_DATA_SCHEMA = {
         "matched": {"enum": ["pdata_entry", "unwind_info", "code", None]},
         "runtime_function": {"anyOf": [{"type": "null"}, RUNTIME_FUNCTION_SCHEMA]},
         "unwind_chain": {"type": "array", "maxItems": MAX_CHAIN, "items": UNWIND_SCHEMA},
-        "xdata": {"type": ["object", "null"]},
+        "xdata": {"anyOf": [{"type": "null"}, XDATA_SCHEMA]},
         "handler": {
             "type": ["object", "null"],
             "required": ["address", "name", "resolved_name", "kind", "identified_by"],
-            "properties": {"address": HEX, "kind": ROUTINE_SCHEMA["properties"]["kind"]},
+            "properties": {
+                "address": dict(HEX, description="Address of the handler routine."),
+                "name": dict(STR_OR_NULL, description="The routine's own name from the import/export tables; null when unnamed."),
+                "resolved_name": dict(STR_OR_NULL, description="Name found behind an import thunk, when the routine itself is unnamed; else null."),
+                "kind": ROUTINE_SCHEMA["properties"]["kind"],
+                "identified_by": ROUTINE_SCHEMA["properties"]["identified_by"],
+            },
         },
         "handler_data": {
             "type": ["object", "null"],
             "required": ["address", "kind", "error", "regions"],
-            "properties": {"regions": {"type": "array", "maxItems": MAX_DETAIL_REGIONS, "items": REGION_SCHEMA}},
+            "properties": {
+                "address": dict(HEX, description="Address of the handler-specific data that was decoded."),
+                "kind": ROUTINE_SCHEMA["properties"]["kind"],
+                "error": dict(STR_OR_NULL, description="Why the handler data could not be decoded; null on success."),
+                "regions": {"type": "array", "maxItems": MAX_DETAIL_REGIONS, "items": REGION_SCHEMA,
+                            "description": "Protected regions recovered from the handler data."},
+            },
         },
         "lines": {"type": "array", "maxItems": MAX_LINES, "items": {"type": "string"}},
     },
@@ -2274,7 +2319,13 @@ STATE_DATA_SCHEMA = {
             "type": "array",
             "maxItems": MAX_STORES,
             "items": {"type": "object", "required": ["address", "length", "state", "source"],
-                      "properties": {"address": HEX, "source": {"enum": ["immediate", "register"]}}},  # fmt: skip
+                      "properties": {"address": dict(HEX, description="Address of the 'mov [ebp-4], ...' store."),
+                                     "length": {"type": "integer", "minimum": 0,
+                                                "description": "Length of the storing instruction in bytes."},
+                                     "state": {"type": "integer", "description": "EH state value written to [ebp-4]."},
+                                     "source": {"enum": ["immediate", "register"],
+                                                "description": "Whether the stored value is an immediate or came from "
+                                                "a register (resolved from the supplied register_values)."}}},  # fmt: skip
         },
         "unresolved_register_stores": {"type": "array", "maxItems": MAX_UNRESOLVED, "items": HEX},
         "state_runs": _page_schema({"type": "object", "required": ["start", "end", "state"],
@@ -2282,8 +2333,13 @@ STATE_DATA_SCHEMA = {
         "table": {
             "type": ["object", "null"],
             "required": ["address", "kind", "entries", "lines"],
-            "properties": {"kind": {"enum": ["eh3", "eh4", "funcinfo"]},
-                           "lines": {"type": "array", "maxItems": MAX_LINES}},  # fmt: skip
+            "properties": {"address": dict(HEX, description="Virtual address of the table that was read."),
+                           "kind": {"enum": ["eh3", "eh4", "funcinfo"],
+                                    "description": "Kind of table read: an EH3 or EH4 scope table, or a C++ FuncInfo."},
+                           "entries": {"type": "integer", "minimum": 0,
+                                       "description": "Number of scope-table entries, or try blocks for a FuncInfo."},
+                           "lines": {"type": "array", "maxItems": MAX_LINES, "items": {"type": "string"},
+                                     "description": "The plugin's textual description of the table."}},  # fmt: skip
         },
         "regions": {"type": "array", "maxItems": MAX_DETAIL_REGIONS, "items": REGION_SCHEMA},
     },

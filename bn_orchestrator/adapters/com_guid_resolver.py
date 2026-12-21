@@ -100,6 +100,8 @@ _ROLE_KINDS = ("iid", "clsid", "libid", "sid", "guid", "pkey")
 
 HEX = {"type": "string", "pattern": "^0x[0-9a-f]+$"}
 HEX_OR_NULL = {"type": ["string", "null"], "pattern": "^0x[0-9a-f]+$"}
+#: Container formats the secure loader reports (bn_orchestrator.loader.FORMATS); binary.format is always one.
+FORMAT_VALUES = ["pe", "mz", "elf", "macho", "macho_fat", "raw", "empty"]
 GUID_TEXT = {"type": "string", "pattern": "^\\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\\}$"}
 GUID_OR_NULL = {"type": ["string", "null"], "pattern": GUID_TEXT["pattern"]}
 STR_OR_NULL = {"type": ["string", "null"]}
@@ -166,7 +168,9 @@ FIND_GUIDS_DATA = {
         "file": {
             "type": "object",
             "required": ["name", "size", "format"],
-            "properties": {"name": {"type": "string"}, "size": {"type": "integer"}, "format": {"type": "string"}},
+            "properties": {"name": {"type": "string"}, "size": {"type": "integer", "minimum": 0},
+                           "format": {"enum": FORMAT_VALUES,
+                                      "description": "Container format the loader detected from the file header."}},
         },
         "pe": {
             "type": ["object", "null"],
@@ -206,7 +210,13 @@ GUID_ENTRY = {
             "required": ["name", "base", "methods"],
             "properties": {"name": {"type": "string"}, "base": STR_OR_NULL, "methods": {"type": "integer"}},
         },
-        "property_keys": {"type": "array", "maxItems": MAX_PROPERTY_KEYS},
+        "property_keys": {"type": "array", "maxItems": MAX_PROPERTY_KEYS, "items": {
+            "type": "object",
+            "required": ["pid", "name"],
+            "properties": {"pid": {"type": "integer", "minimum": 0,
+                                   "description": "Property identifier of this key within its format ID."},
+                           "name": {"type": "string", "description": "The PKEY_ name of the property key."}},
+        }},
     },
 }
 PROGID_ENTRY = {
@@ -258,11 +268,32 @@ METHOD = {
     "type": "object",
     "required": ["index", "name", "offset", "return_type", "parameters", "guid_arguments", "outputs"],
     "properties": {
-        "index": {"type": "integer", "minimum": 0},
-        "offset": {"type": "integer", "minimum": 0},
-        "parameters": {"type": "array", "maxItems": MAX_ARGS},
+        "index": {"type": "integer", "minimum": 0, "description": "Slot index of the method in the vtable."},
+        "name": {"type": "string", "description": "Method name."},
+        "offset": {"type": "integer", "minimum": 0, "description": "Byte offset of the slot in the vtable."},
+        "return_type": {"type": "string", "description": "The method's return type as text."},
+        "parameters": {"type": "array", "maxItems": MAX_ARGS, "items": {
+            "type": "object",
+            "required": ["position", "type", "name"],
+            "properties": {"position": {"type": "integer", "minimum": 0,
+                                        "description": "1-based position of the parameter."},
+                           "type": {"type": "string", "description": "Parameter type as text."},
+                           "name": {"type": "string", "description": "Parameter name."}},
+        }},
         "guid_arguments": {"type": "array", "maxItems": MAX_ARGS, "items": ROLE_ARG},
-        "outputs": {"type": "array", "maxItems": MAX_ARGS},
+        "outputs": {"type": "array", "maxItems": MAX_ARGS, "items": {
+            "type": "object",
+            "required": ["position", "argument_name", "interface", "iid_position"],
+            "properties": {"position": {"type": "integer", "minimum": 0,
+                                        "description": "Position of the interface out-parameter."},
+                           "argument_name": {"type": "string", "description": "Name of the out-parameter."},
+                           "interface": dict(STR_OR_NULL,
+                                             description="Interface the out-pointer receives, or null when fixed "
+                                             "only by an IID argument."),
+                           "iid_position": dict(INT_OR_NULL,
+                                                description="Position of the IID argument that names this "
+                                                "out-pointer's interface, or null.")},
+        }},
     },
 }
 LIST_METHODS_DATA = {
@@ -308,12 +339,16 @@ GUID_ARG = {
                  "progid", "local", "element"],
     "properties": {
         "role": KIND,
-        "position": {"type": "integer", "minimum": 0},
+        "position": {"type": "integer", "minimum": 0, "description": "Argument position of the GUID."},
+        "argument_name": {"type": "string", "description": "Name of the argument at this position."},
         "address": HEX_OR_NULL,
         "guid": GUID_OR_NULL,
         "symbol": STR_OR_NULL,
         "known": {"type": "boolean"},
         "null_guid": {"type": "boolean"},
+        "text": dict(STR_OR_NULL, description="The string the GUID was parsed from, or null."),
+        "progid": dict(STR_OR_NULL, description="The ProgID whose CLSID this argument holds, or null."),
+        "local": dict(STR_OR_NULL, description="Name of the local variable the GUID was built in, or null."),
         "element": INT_OR_NULL,
     },
 }
@@ -329,7 +364,35 @@ CALL = {
         "module": STR_OR_NULL,
         "guids": {"type": "array", "maxItems": MAX_ARGS, "items": GUID_ARG},
         "interface": STR_OR_NULL,
-        "outputs": {"type": "array", "maxItems": MAX_ARGS + 1},
+        "outputs": {"type": "array", "maxItems": MAX_ARGS + 1, "items": {
+            "type": "object",
+            "required": ["position", "argument_name", "interface", "primary", "target", "suggested_variable"],
+            "properties": {
+                "position": dict(INT_OR_NULL,
+                                 description="Argument position of the out-pointer, or null when it is the "
+                                 "call's return value."),
+                "argument_name": {"type": "string", "description": "Name of the out-pointer argument."},
+                "interface": dict(STR_OR_NULL, description="Interface the out-pointer receives, or null."),
+                "primary": {"type": "boolean",
+                            "description": "Whether this out-pointer names the call's main interface."},
+                "target": {
+                    "type": "object",
+                    "required": ["kind", "value", "var"],
+                    "properties": {
+                        "kind": {"type": "string",
+                                 "description": "How the out-pointer is expressed in the caller's terms: const, "
+                                 "address_of, field, param, result or other."},
+                        "value": {"type": ["string", "integer", "null"],
+                                  "description": "A 0x address string for const, null for a return value, else a "
+                                  "byte offset or parameter number."},
+                        "var": dict(STR_OR_NULL, description="Variable name involved, or null."),
+                    },
+                },
+                "suggested_variable": dict(STR_OR_NULL,
+                                           description="A variable name the plugin suggests for the received "
+                                           "interface, or null."),
+            },
+        }},
         "multi_qi": {"type": "array", "maxItems": MAX_MULTI_QI, "items": GUID_ARG},
         "produced": {"anyOf": [{"type": "null"}, GUID_ARG]},
         "comment": {"type": "string"},
@@ -346,7 +409,18 @@ RESOLVE_CALLS_DATA = {
             "items": {
                 "type": "object",
                 "required": ["address", "guid", "kind", "symbol", "type_name", "known", "sources"],
-                "properties": {"address": HEX, "guid": GUID_TEXT, "kind": KIND, "known": {"type": "boolean"}},
+                "properties": {
+                    "address": HEX,
+                    "guid": GUID_TEXT,
+                    "kind": KIND,
+                    "symbol": dict(STR_OR_NULL, description="The symbol the plugin would define, or null."),
+                    "type_name": {"type": "string",
+                                  "description": "The type the symbol would be defined as: typically IID, CLSID, "
+                                  "GUID or PROPERTYKEY."},
+                    "known": {"type": "boolean"},
+                    "sources": {"type": "array", "items": {"type": "string"},
+                                "description": "Canonical names of the steps that contributed this annotation."},
+                },
             },
         },
         "unresolved": {

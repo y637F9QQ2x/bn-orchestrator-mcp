@@ -136,11 +136,21 @@ COUNTS = {
     "type": "object",
     "required": ["items", "open", "located", "by_status", "by_priority"],
     "properties": {
-        "items": {"type": "integer", "minimum": 0},
-        "open": {"type": "integer", "minimum": 0},
-        "located": {"type": "integer", "minimum": 0},
-        "by_status": {"type": "object", "required": list(STATUSES)},
-        "by_priority": {"type": "object", "required": list(PRIORITIES)},
+        "items": {"type": "integer", "minimum": 0, "description": "Total number of work items."},
+        "open": {"type": "integer", "minimum": 0, "description": "Items whose status is todo or in_progress."},
+        "located": {"type": "integer", "minimum": 0, "description": "Items that carry an address (addr is not null)."},
+        "by_status": {
+            "type": "object",
+            "required": list(STATUSES),
+            "properties": {name: {"type": "integer", "minimum": 0} for name in STATUSES},
+            "description": "Item count per status; one key per status (todo, in_progress, done, wontfix).",
+        },
+        "by_priority": {
+            "type": "object",
+            "required": list(PRIORITIES),
+            "properties": {name: {"type": "integer", "minimum": 0} for name in PRIORITIES},
+            "description": "Item count per priority; one key per priority (low, medium, high, critical).",
+        },
     },
 }
 
@@ -175,12 +185,16 @@ FIND_DATA_SCHEMA = {
             "type": "object",
             "required": ["statuses", "priorities", "owner", "unassigned", "labels", "words"],
             "properties": {
-                "statuses": {"type": ["array", "null"], "maxItems": len(STATUSES)},
-                "priorities": {"type": ["array", "null"], "maxItems": len(PRIORITIES)},
-                "owner": NULLABLE_TEXT,
-                "unassigned": {"type": "boolean"},
-                "labels": {"type": ["array", "null"], "maxItems": 64},  # store._MAX_FILTER_VALUES
-                "words": {"type": ["array", "null"], "maxItems": MAX_QUERY_CHARS},
+                "statuses": {"type": ["array", "null"], "maxItems": len(STATUSES), "items": {"enum": list(STATUSES)},
+                             "description": "The statuses the query matches, or null when it sets no status criterion."},
+                "priorities": {"type": ["array", "null"], "maxItems": len(PRIORITIES), "items": {"enum": list(PRIORITIES)},
+                               "description": "The priorities the query matches, or null when it sets no priority criterion."},
+                "owner": dict(NULLABLE_TEXT, description="The owner the query matches; '' means unassigned; null when no owner criterion."),
+                "unassigned": {"type": "boolean", "description": "True when the owner criterion matches unassigned items (owner:-)."},
+                "labels": {"type": ["array", "null"], "maxItems": 64, "items": {"type": "string"},  # store._MAX_FILTER_VALUES
+                           "description": "The labels the query requires, or null when it sets no label criterion."},
+                "words": {"type": ["array", "null"], "maxItems": MAX_QUERY_CHARS, "items": {"type": "string"},
+                          "description": "The free-text words the query requires, or null when it has none."},
             },
         },
         "sort": {"type": "array", "maxItems": len(SORT_KEYS), "items": {"type": "string"}},
@@ -196,7 +210,13 @@ CONFLICT = {
         "kind": {"enum": ["add_add", "modify_modify", "modify_delete", "delete_modify"]},
         "fields": {"type": "array", "maxItems": len(FIELD_NAMES), "items": {"type": "string"}},
         "resolution": {"enum": ["local", "remote"]},
-        "field_resolutions": {"type": "object"},
+        "field_resolutions": {
+            "type": "object",
+            "additionalProperties": {"enum": ["local", "remote"]},
+            "description": "Present when the conflict was resolved field by field: maps each conflicting field "
+            "name (title, addr, func_addr, status, priority, owner, notes, labels) to the winning side "
+            "('local' or 'remote'). Empty when the whole item was resolved to one side.",
+        },
         "base": NULLABLE_ITEM,
         "remote": NULLABLE_ITEM,
     },
@@ -221,6 +241,18 @@ MERGE_DATA_SCHEMA = {
             "type": "object",
             "required": ["local_items", "remote_items", "base_items", "merged_items", "added", "changed", "removed",
                          "conflicts", "clean"],
+            "properties": {
+                "local_items": {"type": "integer", "minimum": 0, "description": "Items in the local list."},
+                "remote_items": {"type": "integer", "minimum": 0, "description": "Items in the remote list (after relocation)."},
+                "base_items": {"type": ["integer", "null"], "minimum": 0,
+                               "description": "Items in the base (ancestor) list; null when no base was supplied."},
+                "merged_items": {"type": "integer", "minimum": 0, "description": "Items in the merged result."},
+                "added": {"type": "integer", "minimum": 0, "description": "Items added relative to the local list."},
+                "changed": {"type": "integer", "minimum": 0, "description": "Items changed relative to the local list."},
+                "removed": {"type": "integer", "minimum": 0, "description": "Items removed relative to the local list."},
+                "conflicts": {"type": "integer", "minimum": 0, "description": "Conflicts resolved during the merge."},
+                "clean": {"type": "boolean", "description": "True when the merge had no conflicts."},
+            },
         },
         "base": {
             "type": "object",

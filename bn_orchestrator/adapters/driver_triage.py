@@ -100,6 +100,48 @@ PAGE = {
 }
 SEVERITIES = ["critical", "high", "medium", "low", "info"]
 LEVELS = ["critical", "high", "medium", "low", "info", "none", "not_assessed"]
+CODE_HEX_OR_NULL = {"type": ["string", "null"], "pattern": "^0x[0-9a-f]{8}$"}
+DEVICE_TYPE_HEX = {"type": "string", "pattern": "^0x[0-9a-f]{4}$"}
+#: The complete transfer-method and required-access name sets (driver_triage.core.ioctl METHOD_NAMES / ACCESS_NAMES).
+METHOD_NAME_VALUES = ["METHOD_BUFFERED", "METHOD_IN_DIRECT", "METHOD_OUT_DIRECT", "METHOD_NEITHER"]
+ACCESS_NAME_VALUES = ["FILE_ANY_ACCESS", "FILE_READ_ACCESS", "FILE_WRITE_ACCESS", "FILE_READ_ACCESS | FILE_WRITE_ACCESS"]
+#: The closed risk-category taxonomy (driver_triage.core.risk). Documented in text rather than an enum because it
+#: spans several groups and both tools that emit findings share it.
+RISK_CATEGORY_DESC = (
+    "Risk category (machine value) from a fixed taxonomy. Buffer/validation: unvalidated_user_buffer, "
+    "probe_not_on_path, no_probe_observed, probe_observed, probe_pairing, probe_outside_try, weak_validation, "
+    "raw_irp_access, buffer_length_unchecked, system_buffer_unchecked, copy_length_from_user, "
+    "information_from_length, mdl_null_check. IOCTL: method_neither, file_any_access, internal_ioctl, "
+    "method_not_validated. Dispatch/recovery: handler_not_analyzed, handler_not_found, no_ioctls_recovered. "
+    "Device exposure: device_exposure, world_accessible_device, missing_secure_open. Privileged instructions: "
+    "cpu_privileged. Dangerous imports: physical_memory, memory_mapping, process_memory, process_control, "
+    "code_execution, driver_loading, file_access, registry_access, information_disclosure, hardware_access, "
+    "port_io, dynamic_resolution."
+)
+#: One risk finding (driver_triage.core.risk.RiskFinding via ``_finding``), shared by scan and assess_risk.
+FINDING_ITEM = {
+    "type": "object",
+    "required": ["severity", "category", "title", "detail", "ioctl", "address"],
+    "properties": {
+        "severity": {"enum": SEVERITIES, "description": "Severity of this review pointer (critical to info)."},
+        "category": {"type": "string", "description": RISK_CATEGORY_DESC},
+        "title": {"type": "string", "description": "One-line title of the finding."},
+        "detail": {"type": "string", "description": "Human-readable explanation of the finding."},
+        "ioctl": dict(CODE_HEX_OR_NULL,
+                      description="The IOCTL control code the finding concerns as an 8-digit 0x hex string, or null."),
+        "address": dict(HEX_OR_NULL, description="The code address the finding concerns as a 0x hex string, or null."),
+    },
+}
+
+
+def _page_of(item: Dict[str, Any]) -> Dict[str, Any]:
+    """A paged result (the envelope page shape) whose items have schema ``item``."""
+    return {
+        "type": "object",
+        "required": PAGE["required"],
+        "properties": {"items": {"type": "array", "items": item},
+                       "total": {"type": "integer", "minimum": 0}},
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -486,33 +528,78 @@ SCAN_DATA_SCHEMA = {
     "type": "object",
     "required": ["file", "pe", "driver", "kmdf", "import_risk", "imports"],
     "properties": {
-        "file": {"type": "object", "required": ["name", "size"]},
+        "file": {"type": "object", "required": ["name", "size"],
+                 "properties": {"name": {"type": "string", "description": "The file name."},
+                                "size": {"type": "integer", "minimum": 0, "description": "The file size in bytes."}}},
         "pe": {
             "type": "object",
             "required": ["machine", "machine_id", "pe32_plus", "subsystem", "subsystem_id", "native_subsystem",
                          "pointer_size", "image_base", "size_of_image", "sections", "exception_directory"],
-            "properties": {"pointer_size": {"enum": [4, 8]}, "image_base": HEX, "machine_id": HEX},
+            "properties": {
+                "machine": {"type": ["string", "null"],
+                            "description": "Machine name, lowercased (x86_64, aarch64, x86); null when unrecognised."},
+                "machine_id": dict(HEX, description="IMAGE_FILE_HEADER Machine value as a 0x hex string."),
+                "pe32_plus": {"type": "boolean", "description": "True for a PE32+ (64-bit) image."},
+                "subsystem": {"type": ["string", "null"],
+                              "description": "Subsystem name, lowercased (native, native_windows); null when unrecognised."},
+                "subsystem_id": {"type": "integer", "minimum": 0, "description": "IMAGE_OPTIONAL_HEADER Subsystem value."},
+                "native_subsystem": {"type": "boolean", "description": "True for the Native subsystem (kernel drivers)."},
+                "pointer_size": {"enum": [4, 8], "description": "4 for x86, 8 for x64/ARM64."},
+                "image_base": dict(HEX, description="Preferred image base as a 0x hex string."),
+                "size_of_image": {"type": "integer", "minimum": 0, "description": "SizeOfImage in bytes."},
+                "sections": {"type": "integer", "minimum": 0, "description": "Number of sections."},
+                "exception_directory": {"type": "boolean",
+                                        "description": "True when the image has a .pdata exception directory."},
+            },
         },
         "driver": {
             "type": "object",
             "required": ["model", "kernel", "reasons", "kernel_only_imports"],
-            "properties": {"model": {"enum": ["wdm", "kmdf", "unknown"]}, "kernel": {"type": "boolean"},
-                           "reasons": {"type": "array", "maxItems": 8, "items": {"type": "string"}}},
+            "properties": {"model": {"enum": ["wdm", "kmdf", "unknown"],
+                                     "description": "The driver-model verdict (wdm, kmdf, or unknown/not a driver)."},
+                           "kernel": {"type": "boolean", "description": "True when the file is a kernel driver."},
+                           "reasons": {"type": "array", "maxItems": 8, "items": {"type": "string"},
+                                       "description": "Human-readable reasons behind the model verdict."},
+                           "kernel_only_imports": {"type": "integer", "minimum": 0,
+                                                   "description": "Number of imported names that only kernel drivers use."}},
         },
         "kmdf": {
             "type": ["object", "null"],
-            "required": ["bind_info_address", "version", "func_count", "func_table", "component"],
-            "properties": {"bind_info_address": HEX, "func_table": HEX, "func_table_rva": HEX_OR_NULL,
-                           "component": HEX},
+            "required": ["bind_info_address", "version", "version_major", "version_minor", "version_build",
+                         "func_count", "known_function_count", "functions_symbol", "func_table", "func_table_rva",
+                         "component", "extended", "component_strings_found"],
+            "properties": {
+                "bind_info_address": dict(HEX, description="Address of the WDF_BIND_INFO structure."),
+                "version": {"type": "string", "description": "KMDF library version as major.minor.build text."},
+                "version_major": {"type": "integer", "minimum": 0, "description": "KMDF major version."},
+                "version_minor": {"type": "integer", "minimum": 0, "description": "KMDF minor version."},
+                "version_build": {"type": "integer", "minimum": 0, "description": "KMDF build number."},
+                "func_count": {"type": "integer", "minimum": 0,
+                               "description": "FuncCount: number of entries in the KMDF function table."},
+                "known_function_count": {"type": ["integer", "null"], "minimum": 0,
+                                         "description": "Expected function count for this version, or null when the "
+                                         "version is not in the known table."},
+                "functions_symbol": {"type": "string",
+                                     "description": "Name of the WDFFUNCTIONS struct symbol for this version."},
+                "func_table": dict(HEX, description="Address of the KMDF function table."),
+                "func_table_rva": dict(HEX_OR_NULL,
+                                       description="RVA of the function table as a 0x hex string, or null when outside the image."),
+                "component": dict(HEX, description="Address of the L\"KmdfLibrary\" component string."),
+                "extended": {"type": "boolean", "description": "True for an extended WDF_BIND_INFO layout."},
+                "component_strings_found": {"type": "integer", "minimum": 0,
+                                            "description": "How many L\"KmdfLibrary\" strings were found while locating the binding."},
+            },
         },
         "import_risk": {
             "type": "object",
             "required": ["level", "score", "findings"],
             "properties": {
-                "level": {"enum": LEVELS},
-                "score": {"type": "integer", "minimum": 0, "maximum": 100},
-                "findings": {"type": "array", "maxItems": MAX_RISK_FINDINGS,
-                             "items": {"type": "object", "properties": {"severity": {"enum": SEVERITIES}}}},
+                "level": {"enum": LEVELS,
+                          "description": "Overall risk level: the worst finding's severity, none when clean, or "
+                          "not_assessed when the file is not a kernel driver."},
+                "score": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Aggregate risk score 0-100."},
+                "findings": {"type": "array", "maxItems": MAX_RISK_FINDINGS, "items": FINDING_ITEM,
+                             "description": "Import-based risk findings (dangerous imported kernel routines)."},
             },
         },
         "imports": {
@@ -654,16 +741,36 @@ def _find_ioctl_tables(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
     })
 
 
+#: One decoded table entry (``_entry_data``).
+ENTRY_DATA = {
+    "type": "object",
+    "required": ["code", "address", "handler", "ctl_code", "method", "access", "sdk_name"],
+    "properties": {
+        "code": dict(CODE_HEX, description="The IOCTL control code as an 8-digit 0x hex string."),
+        "address": dict(HEX, description="Address of this table entry."),
+        "handler": dict(HEX_OR_NULL, description="Handler routine address, or null when the slot holds no pointer."),
+        "ctl_code": {"type": "string", "description": "The decoded CTL_CODE(...) expression."},
+        "method": {"enum": METHOD_NAME_VALUES, "description": "Transfer-method name from the code's low two bits."},
+        "access": {"enum": ACCESS_NAME_VALUES, "description": "Required-access name from the code's access bits."},
+        "sdk_name": {"type": ["string", "null"],
+                     "description": "First documented SDK/WDK name of the code, or null when none is known."},
+    },
+}
+
 TABLES_DATA_SCHEMA = {
     "type": "object",
     "required": ["pointer_size", "image_base", "handler_check", "sections_scanned", "pointer_runs_rejected",
                  "tables"],
     "properties": {
-        "pointer_size": {"enum": [4, 8]},
-        "image_base": HEX,
-        "handler_check": {"enum": ["pdata", "executable_sections"]},
-        "sections_scanned": {"type": "array", "maxItems": MAX_SECTIONS, "items": {"type": "string"}},
-        "pointer_runs_rejected": {"type": "integer", "minimum": 0},
+        "pointer_size": {"enum": [4, 8], "description": "4 for x86, 8 for x64/ARM64."},
+        "image_base": dict(HEX, description="Preferred image base as a 0x hex string."),
+        "handler_check": {"enum": ["pdata", "executable_sections"],
+                          "description": "How a candidate handler was validated: pdata (a .pdata function start) or "
+                          "executable_sections (any executable-section address, weaker)."},
+        "sections_scanned": {"type": "array", "maxItems": MAX_SECTIONS, "items": {"type": "string"},
+                             "description": "Names of the non-executable sections that were scanned."},
+        "pointer_runs_rejected": {"type": "integer", "minimum": 0,
+                                  "description": "Candidate runs discarded as arrays of function pointers, not codes."},
         "tables": {
             "type": "object",
             "required": PAGE["required"],
@@ -671,10 +778,24 @@ TABLES_DATA_SCHEMA = {
                 "type": "object",
                 "required": ["base", "section", "stride", "code_offset", "device_type", "entry_count", "entries",
                              "entries_truncated"],
-                "properties": {"entries": {"type": "array", "maxItems": MAX_TABLE_ENTRIES},
-                               "entry_count": {"type": "integer", "minimum": 1, "maximum": MAX_TABLE_ENTRIES},
-                               "entries_truncated": {"type": "boolean"}},
-            }}},
+                "properties": {
+                    "base": dict(HEX, description="Start address of the table."),
+                    "section": {"type": "string", "description": "Name of the section the table lies in."},
+                    "stride": {"type": "integer", "minimum": 0, "description": "Bytes between consecutive entries."},
+                    "code_offset": {"type": "integer", "minimum": 0,
+                                    "description": "Byte offset of the code field within an entry."},
+                    "device_type": dict(DEVICE_TYPE_HEX,
+                                        description="Common device type of the table's codes as a 4-digit 0x hex string."),
+                    "entry_count": {"type": "integer", "minimum": 1, "maximum": MAX_TABLE_ENTRIES,
+                                    "description": "Full number of entries (the listed entries may be fewer)."},
+                    "confidence": {"const": "medium",
+                                   "description": "Always medium: a data-scan table is not tied to a handler comparison."},
+                    "entries": {"type": "array", "maxItems": MAX_TABLE_ENTRIES, "items": ENTRY_DATA,
+                                "description": "The decoded entries (at most max_entries of them)."},
+                    "entries_truncated": {"type": "boolean",
+                                          "description": "True when entries lists fewer than entry_count."}},
+            }},
+                           "total": {"type": "integer", "minimum": 0}},
         },
     },
 }
@@ -728,10 +849,37 @@ DECODE_DATA_SCHEMA = {
     "required": ["items"],
     "properties": {"items": {"type": "array", "maxItems": MAX_CODES, "items": {
         "type": "object",
-        "required": ["input", "code", "device_type", "function", "method", "access", "ctl_code", "symbol",
-                     "known_names", "confidence"],
-        "properties": {"code": CODE_HEX, "method": {"enum": [0, 1, 2, 3]}, "access": {"enum": [0, 1, 2, 3]},
-                       "confidence": {"enum": ["high", "medium", "low", None]}},
+        "required": ["input", "code", "device_type", "device_name", "function", "method", "method_name", "access",
+                     "access_name", "ctl_code", "symbol", "known_names", "possible_names", "vendor_device",
+                     "vendor_function", "standard_range", "confidence"],
+        "properties": {
+            "input": {"type": "string", "description": "The code as supplied, echoed back (text, or a 0x hex string for an integer)."},
+            "code": dict(CODE_HEX, description="The 32-bit control code as an 8-digit 0x hex string."),
+            "device_type": {"type": "integer", "minimum": 0, "maximum": 0xFFFF,
+                            "description": "Device type (CTL_CODE bits 16-31)."},
+            "device_name": {"type": "string",
+                            "description": "Decoded FILE_DEVICE_* name, or a VENDOR_/UNRECOGNIZED_ placeholder."},
+            "function": {"type": "integer", "minimum": 0, "maximum": 0xFFF,
+                         "description": "The CTL_CODE Function number (bits 2-12), NOT a routine."},
+            "method": {"enum": [0, 1, 2, 3],
+                       "description": "Transfer method (bits 0-1): 0 BUFFERED, 1 IN_DIRECT, 2 OUT_DIRECT, 3 NEITHER (see method_name)."},
+            "method_name": {"enum": METHOD_NAME_VALUES, "description": "Name of the transfer method."},
+            "access": {"enum": [0, 1, 2, 3],
+                       "description": "Required access (bits 14-15): 0 ANY, 1 READ, 2 WRITE, 3 READ|WRITE (see access_name)."},
+            "access_name": {"enum": ACCESS_NAME_VALUES, "description": "Name of the required access."},
+            "ctl_code": {"type": "string", "description": "The CTL_CODE(...) expression."},
+            "symbol": {"type": "string",
+                       "description": "A C identifier for the code: its SDK name, else IOCTL_<CODE>."},
+            "known_names": dict(NAME_LIST, description="Documented Microsoft SDK/WDK names (empty for vendor/shared-range codes)."),
+            "possible_names": dict(NAME_LIST,
+                                   description="SDK/WDK names for a code in a shared/vendor range, where a vendor code may collide."),
+            "vendor_device": {"type": "boolean", "description": "True when the Common bit is set (device type >= 0x8000)."},
+            "vendor_function": {"type": "boolean", "description": "True when the Custom bit is set (function >= 0x800)."},
+            "standard_range": {"type": "boolean",
+                               "description": "True when the code lies in the range Microsoft reserves for itself."},
+            "confidence": {"enum": ["high", "medium", "low", None],
+                           "description": "How IOCTL-like the value is, or null when it cannot be a useful control code."},
+        },
     }}},
 }
 
@@ -965,7 +1113,58 @@ RESOLVE_ANALYSIS = object_schema(
 ENTRY = {
     "type": "object",
     "required": ["major", "major_name", "handler", "function_name", "store_address", "via_fill"],
-    "properties": {"major": {"type": "integer", "minimum": 0, "maximum": MAX_MAJOR}, "handler": HEX},
+    "properties": {
+        "major": {"type": "integer", "minimum": 0, "maximum": MAX_MAJOR, "description": "IRP_MJ_* major function index."},
+        "major_name": {"type": "string", "description": "The IRP_MJ_* name of the major."},
+        "handler": dict(HEX, description="Handler routine address."),
+        "function_name": {"type": ["string", "null"],
+                          "description": "Function name of the handler, or null when no name was supplied for it."},
+        "store_address": dict(HEX_OR_NULL, description="Address of the store instruction, or null."),
+        "via_fill": {"type": "boolean",
+                     "description": "True when installed by a fill loop writing every MajorFunction slot."},
+    },
+}
+
+#: One recovered handler grouped by address (``_resolve_dispatch`` handlers rows).
+HANDLER_ITEM = {
+    "type": "object",
+    "required": ["address", "function_name", "majors", "major_names", "suggested_name", "installed_by_fill"],
+    "properties": {
+        "address": dict(HEX, description="The handler routine address."),
+        "function_name": {"type": ["string", "null"], "description": "Function name at that address, or null."},
+        "majors": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": MAX_MAJOR},
+                   "description": "The IRP_MJ_* indices this routine serves."},
+        "major_names": {"type": "array", "items": {"type": "string"},
+                        "description": "The IRP_MJ_* names of those majors."},
+        "suggested_name": {"type": "string",
+                           "description": "A conventional handler name (DispatchDeviceControl, ...)."},
+        "installed_by_fill": {"type": "boolean", "description": "True when installed by a MajorFunction fill loop."},
+    },
+}
+
+#: One IOCTL/FSCTL control handler to analyse next (``_resolve_dispatch`` control_handlers rows).
+CONTROL_HANDLER_ITEM = {
+    "type": "object",
+    "required": ["major", "major_name", "handler"],
+    "properties": {
+        "major": {"type": "integer", "minimum": 0, "maximum": MAX_MAJOR, "description": "IRP_MJ_* major index."},
+        "major_name": {"type": "string", "description": "The IRP_MJ_* name of the major."},
+        "handler": dict(HEX, description="The control handler's address."),
+    },
+}
+
+#: One overwritten DRIVER_OBJECT store (``_resolve_dispatch`` overwritten page rows).
+OVERWRITTEN_ITEM = {
+    "type": "object",
+    "required": ["offset", "member", "value", "store_address"],
+    "properties": {
+        "offset": {"type": "integer", "minimum": 0,
+                   "description": "Byte offset of the overwritten member within the DRIVER_OBJECT."},
+        "member": {"type": ["string", "null"],
+                   "description": "The DRIVER_OBJECT member name (AddDevice for DriverExtension->AddDevice), or null."},
+        "value": dict(HEX, description="The address that was stored."),
+        "store_address": dict(HEX_OR_NULL, description="Address of the store instruction, or null."),
+    },
 }
 
 RESOLVE_DATA_SCHEMA = {
@@ -973,21 +1172,31 @@ RESOLVE_DATA_SCHEMA = {
     "required": ["pointer_size", "entries", "handlers", "control_handlers", "unload", "start_io", "add_device",
                  "fast_io_dispatch", "driver_model", "stores", "overwritten"],
     "properties": {
-        "pointer_size": {"enum": [4, 8]},
-        "entries": {"type": "array", "maxItems": MAX_MAJOR + 1, "items": ENTRY},
-        "handlers": {"type": "array", "maxItems": MAX_MAJOR + 1},
-        "control_handlers": {"type": "array", "maxItems": 3},
-        "unload": HEX_OR_NULL,
-        "start_io": HEX_OR_NULL,
-        "add_device": HEX_OR_NULL,
-        "fast_io_dispatch": HEX_OR_NULL,
+        "pointer_size": {"enum": [4, 8], "description": "Pointer size of the image (4 or 8)."},
+        "entries": {"type": "array", "maxItems": MAX_MAJOR + 1, "items": ENTRY,
+                    "description": "The dispatch table: one entry per resolved IRP_MJ_* major."},
+        "handlers": {"type": "array", "maxItems": MAX_MAJOR + 1, "items": HANDLER_ITEM,
+                     "description": "Handlers grouped by address, each with the majors it serves."},
+        "control_handlers": {"type": "array", "maxItems": 3, "items": CONTROL_HANDLER_ITEM,
+                             "description": "The IOCTL/FSCTL control handlers to analyse next."},
+        "unload": dict(HEX_OR_NULL, description="DriverUnload routine address, or null."),
+        "start_io": dict(HEX_OR_NULL, description="DriverStartIo routine address, or null."),
+        "add_device": dict(HEX_OR_NULL, description="AddDevice routine address, or null."),
+        "fast_io_dispatch": dict(HEX_OR_NULL, description="FastIoDispatch table address, or null."),
         "driver_model": {"type": "object", "required": ["model", "kernel", "reasons"],
-                         "properties": {"model": {"enum": ["wdm", "kmdf", "unknown"]}}},
+                         "properties": {"model": {"enum": ["wdm", "kmdf", "unknown"],
+                                                  "description": "The driver-model verdict."},
+                                        "kernel": {"type": "boolean", "description": "True when the file is a kernel driver."},
+                                        "reasons": {"type": "array", "items": {"type": "string"},
+                                                    "description": "Human-readable reasons behind the verdict."}}},
         "stores": {"type": "object", "required": ["supplied", "unrecognised", "ignored"],
-                   "properties": {"supplied": {"type": "integer", "minimum": 0},
-                                  "unrecognised": {"type": "integer", "minimum": 0},
-                                  "ignored": {"type": "integer", "minimum": 0}}},
-        "overwritten": PAGE,
+                   "properties": {"supplied": {"type": "integer", "minimum": 0,
+                                               "description": "Number of stores supplied."},
+                                  "unrecognised": {"type": "integer", "minimum": 0,
+                                                   "description": "Stores not targeting a known DRIVER_OBJECT member."},
+                                  "ignored": {"type": "integer", "minimum": 0,
+                                              "description": "Stores not folded into the dispatch table (zero value or a non-routine member)."}}},
+        "overwritten": _page_of(OVERWRITTEN_ITEM),
     },
 }
 
@@ -1134,10 +1343,17 @@ RISK_DATA_SCHEMA = {
     "type": "object",
     "required": ["level", "score", "counts", "ioctls_assessed", "handlers_assessed", "findings"],
     "properties": {
-        "level": {"enum": LEVELS},
-        "score": {"type": "integer", "minimum": 0, "maximum": 100},
-        "counts": {"type": "object", "required": SEVERITIES},
-        "findings": PAGE,
+        "level": {"enum": LEVELS,
+                  "description": "Overall risk level: the worst finding's severity, or none when there are no findings."},
+        "score": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Aggregate risk score 0-100."},
+        "counts": {"type": "object", "required": SEVERITIES,
+                   "properties": {severity: {"type": "integer", "minimum": 0,
+                                             "description": f"Number of {severity} findings."}
+                                  for severity in SEVERITIES}},
+        "ioctls_assessed": {"type": "integer", "minimum": 0, "description": "Number of distinct IOCTL codes assessed."},
+        "handlers_assessed": {"type": "integer", "minimum": 0,
+                              "description": "Number of control-code handler routines assessed."},
+        "findings": _page_of(FINDING_ITEM),
     },
 }
 

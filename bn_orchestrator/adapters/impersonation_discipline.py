@@ -128,13 +128,23 @@ _ROW_OUT = {
     "type": "object",
     "required": ["category", "severity", "message", "impersonate", "revert", "sink", "point"],
     "properties": {
-        "category": {"enum": VERDICTS},
-        "severity": {"enum": SEVERITIES},
-        "message": {"type": "string"},
-        "impersonate": _HEXADDR_OR_NULL,
-        "revert": _HEXADDR_OR_NULL,
-        "sink": _HEXADDR_OR_NULL,
-        "point": _HEXADDR_OR_NULL,
+        "category": {"enum": VERDICTS,
+                     "description": "The verdict, from the fixed taxonomy: ignored-return (an impersonate call's "
+                     "return value is discarded, so the failure path reaches the sink), wrong-level (the sink runs "
+                     "under impersonation whose level was never checked), revert-too-early (a revert dominates the "
+                     "sink, which then runs with the server token) or revert-too-late (the token is still live with "
+                     "no revert dominating it, so the handler may leave scope impersonated)."},
+        "severity": {"enum": SEVERITIES, "description": "Severity of the finding (high, medium or low)."},
+        "message": {"type": "string",
+                    "description": "One-line explanation of the finding, naming the sites it joins."},
+        "impersonate": dict(_HEXADDR_OR_NULL,
+                            description="Address of the impersonate site the finding joins, or null."),
+        "revert": dict(_HEXADDR_OR_NULL, description="Address of the revert site the finding joins, or null."),
+        "sink": dict(_HEXADDR_OR_NULL, description="Address of the sink site the finding joins, or null."),
+        "point": dict(_HEXADDR_OR_NULL,
+                      description="The control-flow address the verdict is anchored at: for a revert-too-late "
+                      "finding, the liveness address where the impersonation token is still live and no revert "
+                      "dominates it; null for the other verdicts."),
     },
 }
 

@@ -71,6 +71,23 @@ PACKHEADER_SCHEMA = {
         "offset", "version", "format", "format_name", "method", "method_name", "level", "filter_id", "filter",
         "filter_cto", "compressed_size", "uncompressed_size", "original_file_size", "checksum_ok", "magic_ok",
     ],
+    "properties": {
+        "offset": {"type": "integer", "minimum": 0, "description": "File offset of the 32-byte PackHeader."},
+        "version": {"type": "integer", "minimum": 0, "description": "PackHeader format version (10 or above)."},
+        "format": {"type": "integer", "minimum": 0, "description": "UPX format id (decoded in format_name)."},
+        "format_name": {"type": "string", "description": "UPX format name, for example win64/pe or linux/elf386."},
+        "method": {"type": "integer", "minimum": 0, "description": "Compression method id (decoded in method_name)."},
+        "method_name": {"type": "string", "description": "Compression method name, for example NRV2B or LZMA."},
+        "level": {"type": "integer", "minimum": 0, "description": "Compression level (0 to 15)."},
+        "filter_id": {"type": "integer", "minimum": 0, "description": "Branch-filter id (0 means none)."},
+        "filter": {"type": ["string", "null"], "description": "Branch-filter name, or null when filter_id is 0."},
+        "filter_cto": {"type": "integer", "minimum": 0, "description": "Branch-filter control byte."},
+        "compressed_size": {"type": "integer", "minimum": 0, "description": "Compressed payload length in bytes."},
+        "uncompressed_size": {"type": "integer", "minimum": 0, "description": "Uncompressed payload length in bytes."},
+        "original_file_size": {"type": "integer", "minimum": 0, "description": "Size of the original file in bytes."},
+        "checksum_ok": {"type": "boolean", "description": "Whether the PackHeader checksum validates."},
+        "magic_ok": {"type": "boolean", "description": "Whether the 'UPX!' magic is intact (not wiped)."},
+    },
 }
 
 IDENTIFY_DATA_SCHEMA = {
@@ -98,15 +115,44 @@ IDENTIFY_DATA_SCHEMA = {
         "unpack_blocker": {"type": ["string", "null"]},
         "packheader": PACKHEADER_SCHEMA,
         "l_info_offset": NULLABLE_INT,
-        "p_info": {"type": ["object", "null"], "required": ["offset", "original_size", "block_size"]},
+        "p_info": {
+            "type": ["object", "null"],
+            "required": ["offset", "original_size", "block_size"],
+            "properties": {
+                "offset": {"type": "integer", "minimum": 0, "description": "File offset of the p_info structure."},
+                "original_size": {"type": "integer", "minimum": 0, "description": "Original file size recorded in p_info."},
+                "block_size": {"type": "integer", "minimum": 0, "description": "Uncompressed block size recorded in p_info."},
+            },
+        },
         "first_block": {
             "type": ["object", "null"],
             "required": ["offset", "uncompressed_size", "compressed_size", "method", "method_name", "filter_id"],
+            "properties": {
+                "offset": {"type": "integer", "minimum": 0, "description": "File offset of the first b_info block."},
+                "uncompressed_size": {"type": "integer", "minimum": 0, "description": "Uncompressed size of the block."},
+                "compressed_size": {"type": "integer", "minimum": 0, "description": "Compressed size of the block."},
+                "method": {"type": "integer", "minimum": 0, "description": "Compression method id of the block."},
+                "method_name": {"type": "string", "description": "Compression method name of the block."},
+                "filter_id": {"type": "integer", "minimum": 0, "description": "Branch-filter id of the block."},
+            },
         },
         "evidence": {
             "type": "array",
             "maxItems": MAX_EVIDENCE,
-            "items": {"type": "object", "required": ["token", "description"]},
+            "items": {
+                "type": "object",
+                "required": ["token", "description"],
+                "properties": {
+                    "token": {"type": "string",
+                              "description": "Machine-readable evidence token. One of packheader-magic, "
+                              "packheader-checksum-ok, packheader-checksum-mismatch, packheader-magic-wiped, "
+                              "section-layout, trailer-packheader, trailer-packheader-magic-wiped, trailer-offset, "
+                              "l_info-magic-scan, structure-scan, p_info-implausible, l_info-magic, l_info-checksum-ok, "
+                              "first-block-is-elf-header, no-block-chain, or 'section-names:<names>' listing the "
+                              "file's UPX section names."},
+                    "description": {"type": "string", "description": "Plain-language description of the token."},
+                },
+            },
         },
     },
 }
@@ -121,14 +167,23 @@ UNPACK_DATA_SCHEMA = {
     "properties": {
         "file": FILE_SCHEMA,
         "summary": {"type": "string"},
-        "status": {"type": "string"},
+        "status": {"type": "string",
+                   "description": "Unpack status: 'complete', or 'INCOMPLETE (<n> issue(s))' when the rebuilt file "
+                   "differs from the original; either form may be suffixed with ', filter guessed' when the branch "
+                   "filter was inferred from the code."},
         "complete": {"type": "boolean"},
         "container": {"type": "string", "enum": ["pe", "elf"]},
         "format_name": {"type": "string"},
         "release": {"type": ["string", "null"]},
         "method": {"type": "integer", "minimum": 0},
         "method_name": {"type": "string"},
-        "filter": {"type": "object", "required": ["id", "name", "guessed"]},
+        "filter": {"type": "object", "required": ["id", "name", "guessed"],
+                   "properties": {
+                       "id": {"type": "integer", "minimum": 0, "description": "Branch-filter id (0 means none)."},
+                       "name": {"type": ["string", "null"], "description": "Branch-filter name, or null when id is 0."},
+                       "guessed": {"type": "boolean",
+                                   "description": "True when the filter was inferred from the code (no PackHeader recorded it)."},
+                   }},
         "original_entry_point": {
             "type": "object",
             "required": ["address", "rva"],
@@ -142,7 +197,15 @@ UNPACK_DATA_SCHEMA = {
                 "size": {"type": "integer", "minimum": 0},
                 "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
                 "format": {"type": "string"},
-                "preview": {"type": "object", "required": ["hex", "size", "truncated"]},
+                "preview": {
+                    "type": "object",
+                    "required": ["hex", "size", "truncated"],
+                    "properties": {
+                        "hex": {"type": "string", "description": "The first bytes of the rebuilt file as hex."},
+                        "size": {"type": "integer", "minimum": 0, "description": "Total size of the rebuilt file in bytes."},
+                        "truncated": {"type": "boolean", "description": "True when the file has more bytes than the preview shows."},
+                    },
+                },
             },
         },
         "decompressed_size": {"type": "integer", "minimum": 0},
@@ -152,12 +215,36 @@ UNPACK_DATA_SCHEMA = {
         "import_dlls": {
             "type": "array",
             "maxItems": MAX_DLLS,
-            "items": {"type": "object", "required": ["dll", "iat_rva", "count"]},
+            "items": {"type": "object", "required": ["dll", "iat_rva", "count"],
+                      "properties": {
+                          "dll": {"type": "string", "description": "Imported DLL or library name."},
+                          "iat_rva": {"type": "string", "pattern": "^0x[0-9a-f]+$",
+                                      "description": "RVA of this DLL's import address table (0x hex)."},
+                          "count": {"type": "integer", "minimum": 0, "description": "Number of symbols imported from this DLL."},
+                      }},
         },
-        "imports": PAGE,
+        "imports": {
+            **PAGE,
+            "properties": {"items": {"type": "array", "items": {
+                "type": "object",
+                "required": ["dll", "name", "ordinal"],
+                "properties": {
+                    "dll": {"type": "string", "description": "Imported DLL or library name."},
+                    "name": {"type": ["string", "null"], "description": "Imported symbol name, or null when imported by ordinal."},
+                    "ordinal": {"type": ["integer", "null"], "minimum": 0,
+                                "description": "Import ordinal, or null when imported by name (name and ordinal are mutually exclusive)."},
+                },
+            }}},
+        },
         "issues": MESSAGES,
         "notes": MESSAGES,
-        "options": {"type": "object", "required": ["max_output_mib", "verify_checksums"]},
+        "options": {"type": "object", "required": ["max_output_mib", "verify_checksums"],
+                    "properties": {
+                        "max_output_mib": {"type": "integer", "minimum": 1,
+                                           "description": "The max_output_mib argument used for this unpack."},
+                        "verify_checksums": {"type": "boolean",
+                                             "description": "Whether stored Adler-32 checksums were enforced."},
+                    }},
     },
 }
 

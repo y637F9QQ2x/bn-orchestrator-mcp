@@ -93,19 +93,25 @@ PASSWORD_ARGUMENT = {
 }
 
 NULLABLE_TEXT = {"type": ["string", "null"], "maxLength": MAX_TEXT}
+#: A container format id: always one of the core's FORMAT_NAMES (the same closed set the 'formats' argument uses).
+FORMAT_NAME_SCHEMA = {
+    "type": "string",
+    "enum": list(FORMAT_NAMES),
+    "description": "Container format id, one of: " + ", ".join(FORMAT_NAMES) + ".",
+}
 FORMAT_OBJECT = {
     "type": "object",
     "required": ["name", "title", "accepts_password"],
     "properties": {
-        "name": {"type": "string"},
-        "title": {"type": "string"},
-        "accepts_password": {"type": "boolean"},
+        "name": FORMAT_NAME_SCHEMA,
+        "title": {"type": "string", "description": "Human-readable name of the format (for example '7-Zip')."},
+        "accepts_password": {"type": "boolean", "description": "True when the format can take a password (only 7-Zip does)."},
     },
 }
 FORMAT_REF = {
     "type": "object",
     "required": ["name", "title"],
-    "properties": {"name": {"type": "string"}, "title": {"type": "string"}},
+    "properties": {"name": FORMAT_NAME_SCHEMA, "title": {"type": "string", "description": "Human-readable name of the format."}},
 }
 HEADER_ROWS = {
     "type": "array",
@@ -130,7 +136,8 @@ IDENTIFY_DATA_SCHEMA = {
         "also_matches": {"type": "array", "maxItems": MAX_FORMATS, "items": FORMAT_REF},
         "header": HEADER_ROWS,
         "header_error": NULLABLE_TEXT,
-        "formats_tried": {"type": "array", "maxItems": MAX_FORMATS, "items": {"type": "string"}},
+        "formats_tried": {"type": "array", "maxItems": MAX_FORMATS, "items": FORMAT_NAME_SCHEMA,
+                          "description": "The container format ids that were tried on the data."},
         "message": {"type": ["string", "null"]},
     },
 }
@@ -148,11 +155,20 @@ ENTRY_SCHEMA = {
         "sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
         "preview": {
             "oneOf": [
-                {"type": "object", "required": ["hex", "size", "truncated"]},
+                {"type": "object", "required": ["hex", "size", "truncated"],
+                 "properties": {
+                     "hex": {"type": "string", "pattern": "^[0-9a-f]*$",
+                             "description": f"First {PREVIEW_BYTES} bytes of the member as lower-case hex, two digits per byte."},
+                     "size": {"type": "integer", "minimum": 0, "description": "Total size of the member's data in bytes."},
+                     "truncated": {"type": "boolean", "description": "True when the member is longer than the preview."},
+                 }},
                 {"type": "null"},
-            ]
+            ],
+            "description": "A short byte preview of the member's data; null for an unreadable member.",
         },
-        "status": {"type": "string"},
+        "status": {"type": "string", "description": "One-line status of the entry: 'ok', the entry's own note "
+                   "(for example a directory or symlink marker), or 'not readable: <reason>' when the member "
+                   "could not be extracted. Free text, not a closed set."},
         "note": NULLABLE_TEXT,
         "error": NULLABLE_TEXT,
         "needs_password": {"type": "boolean"},
@@ -210,15 +226,18 @@ SCAN_DATA_SCHEMA = {
                 "type": "object",
                 "required": ["file_offset", "format", "title", "whole_file"],
                 "properties": {
-                    "file_offset": {"type": "integer", "minimum": 0},
-                    "format": {"type": "string"},
-                    "title": {"type": "string"},
-                    "whole_file": {"type": "boolean"},
+                    "file_offset": {"type": "integer", "minimum": 0,
+                                    "description": "Offset in the file where the embedded container starts."},
+                    "format": FORMAT_NAME_SCHEMA,
+                    "title": {"type": "string", "description": "Human-readable name of the format."},
+                    "whole_file": {"type": "boolean", "description": "True when the container starts at offset 0 "
+                                   "(the whole file is this container)."},
                 },
             },
         },
         "max_results": {"type": "integer", "minimum": 1, "maximum": MAX_SCAN_HITS},
-        "formats_tried": {"type": "array", "maxItems": MAX_FORMATS, "items": {"type": "string"}},
+        "formats_tried": {"type": "array", "maxItems": MAX_FORMATS, "items": FORMAT_NAME_SCHEMA,
+                          "description": "The container format ids the scan looked for."},
     },
 }
 

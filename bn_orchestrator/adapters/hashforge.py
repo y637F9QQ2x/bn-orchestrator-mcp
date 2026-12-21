@@ -183,6 +183,10 @@ def resolution_properties() -> Dict[str, Dict[str, Any]]:
 HEX = {"type": "string", "pattern": "^0x[0-9a-f]+$"}
 HASH = {"type": "string", "pattern": "^0x[0-9a-f]{8}$"}
 NULLABLE_STRING = {"type": ["string", "null"]}
+#: Nullable per-algorithm hash value: a 0x%08x string, or null when the algorithm could not hash the name.
+NULLABLE_HASH = {"type": ["string", "null"], "pattern": "^0x[0-9a-f]{8}$"}
+#: Container formats the secure loader reports (bn_orchestrator.loader.FORMATS); binary.format is always one.
+FORMAT_VALUES = ["pe", "mz", "elf", "macho", "macho_fat", "raw", "empty"]
 _PAGE_KEYS = ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"]
 
 
@@ -285,9 +289,32 @@ TABLES_DATA = {
     "type": "object",
     "required": ["file", "scan", "corpus", "tables"],
     "properties": {
-        "file": {"type": "object", "required": ["name", "size", "format"]},
-        "scan": {"type": "object", "required": ["word_sizes", "min_run", "big_endian", "unaligned", "max_tables",
-                                                "entries"]},
+        "file": {
+            "type": "object",
+            "required": ["name", "size", "format"],
+            "properties": {
+                "name": {"type": "string", "description": "The scanned file's base name."},
+                "size": {"type": "integer", "minimum": 0, "description": "Size of the file in bytes."},
+                "format": {"enum": FORMAT_VALUES, "description": "Container format the loader detected."},
+            },
+        },
+        "scan": {
+            "type": "object",
+            "required": ["word_sizes", "min_run", "big_endian", "unaligned", "max_tables", "entries"],
+            "properties": {
+                "word_sizes": {"type": "array", "maxItems": 2, "items": {"enum": [4, 8]},
+                               "description": "Table word sizes in bytes that were scanned (sorted)."},
+                "min_run": {"type": "integer", "minimum": 2,
+                            "description": "Fewest consecutive known hashes that were required to form a table."},
+                "big_endian": {"type": "boolean", "description": "Whether words were read big-endian."},
+                "unaligned": {"type": "boolean",
+                              "description": "Whether every byte offset was tried, not only word-aligned ones."},
+                "max_tables": {"type": "integer", "minimum": 1, "description": "The table cap the scan used."},
+                "entries": {"type": "integer", "minimum": 0,
+                            "description": "Total table entries across every table found (full count, before the "
+                            "per-table display cap)."},
+            },
+        },
         "corpus": CORPUS,
         "tables": page_schema({
             "type": "object",
@@ -302,7 +329,17 @@ TABLES_DATA = {
                 "entries": {"type": "array", "maxItems": MAX_TABLE_ENTRIES_SHOWN, "items": {
                     "type": "object",
                     "required": ["file_offset", "value", "algorithm", "label", "module", "export"],
-                    "properties": {"file_offset": {"type": "integer"}, "value": HASH}}},
+                    "properties": {
+                        "file_offset": {"type": "integer", "minimum": 0,
+                                        "description": "File offset of this entry's word."},
+                        "value": HASH,
+                        "algorithm": {"type": "string",
+                                      "description": "Algorithm under which this word resolved to the name."},
+                        "label": {"type": "string",
+                                  "description": "The full module!export label the hash resolves to."},
+                        "module": dict(NULLABLE_STRING, description="Module part of the label, or null when none."),
+                        "export": {"type": "string", "description": "Export-name part of the label."},
+                    }}},
                 "entries_truncated": {"type": "boolean"},
             },
         }),
@@ -314,6 +351,12 @@ EXPORTS_DATA = {
     "required": ["file", "dll_name", "module", "machine", "pe32_plus", "export_count", "skipped", "algorithms",
                  "exports"],
     "properties": {
+        "file": {
+            "type": "object",
+            "required": ["name", "size"],
+            "properties": {"name": {"type": "string", "description": "The PE image's base name."},
+                           "size": {"type": "integer", "minimum": 0, "description": "Size of the file in bytes."}},
+        },
         "dll_name": NULLABLE_STRING,
         "module": NULLABLE_STRING,
         "machine": HEX,
@@ -323,7 +366,13 @@ EXPORTS_DATA = {
         "algorithms": {"type": "array", "items": {"type": "string"}},
         "exports": page_schema({
             "type": "object", "required": ["name", "hashes"],
-            "properties": {"name": {"type": "string"}, "hashes": {"type": ["object", "null"]}},
+            "properties": {
+                "name": {"type": "string"},
+                "hashes": {"type": ["object", "null"], "additionalProperties": NULLABLE_HASH,
+                           "description": "Map of algorithm name to the 8-hex-digit hash of this export name; null "
+                           "when no algorithms were requested, and a per-algorithm value is null when that "
+                           "algorithm could not hash the name."},
+            },
         }),
     },
 }
@@ -333,8 +382,12 @@ CONSTANTS_DATA = {
     "required": ["corpus", "summary", "resolved"],
     "properties": {
         "corpus": CORPUS,
-        "summary": {"type": "object", "required": ["constants", "skipped_not_32bit", "distinct_refs",
-                                                   "resolved_refs", "resolved_values", "functions"]},
+        "summary": {"type": "object",
+                    "required": ["constants", "skipped_not_32bit", "distinct_refs", "resolved_refs",
+                                 "resolved_values", "functions"],
+                    "properties": {name: {"type": "integer", "minimum": 0}
+                                   for name in ["constants", "skipped_not_32bit", "distinct_refs", "resolved_refs",
+                                                "resolved_values", "functions"]}},
         "resolved": page_schema({
             "type": "object",
             "required": ["address", "value", "function", "source", "operand", "matches", "comment", "inline_label"],
@@ -343,7 +396,10 @@ CONSTANTS_DATA = {
                 "value": HASH,
                 "function": {"type": ["object", "null"], "required": ["address", "name"],
                              "properties": {"address": HEX, "name": NULLABLE_STRING}},
-                "source": {"type": "string"},
+                "source": {"enum": ["disassembly", "llil", "mlil", "hlil", "other", "text"],
+                           "description": "Where the constant was read: the source the caller tagged it with "
+                           "(disassembly/llil/mlil/hlil/other), or 'text' for a literal extracted from a supplied "
+                           "disassembly or IL line."},
                 "operand": {"type": ["integer", "null"]},
                 "matches": {"type": "array", "minItems": 1, "maxItems": MAX_MATCHES, "items": MATCH},
                 "comment": {"type": "string"},

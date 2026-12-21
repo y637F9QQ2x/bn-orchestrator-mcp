@@ -149,50 +149,96 @@ ANALYSIS_SCHEMA = object_schema(
 # output schema
 # ---------------------------------------------------------------------------
 
+#: The meaning of each reparse-follow verdict (reparse_redirection_guard_posture.core.report._CATEGORY_TITLES).
+_VERDICT_DESCRIPTION = (
+    "The per-open reparse-follow posture: confused-deputy (a caller-influenced name is followed in process "
+    "context with no enforced Redirection Guard, the classic redirection exposure); scoped-follow (the reparse "
+    "is followed while the client token is impersonated, so it is scoped to the client); guarded-follow (the "
+    "reparse is followed but Redirection Guard enforces trust process-wide); undetermined (a name or reparse "
+    "axis was left unknown, so no posture is asserted)."
+)
+
 _ROW_OUT = {
     "type": "object",
     "required": ["category", "severity", "message", "open", "kind", "influence", "reparse", "impersonation"],
     "properties": {
-        "category": {"enum": VERDICTS},
-        "severity": {"enum": SEVERITIES},
-        "message": {"type": "string"},
-        "open": {"type": "string", "pattern": "^0x[0-9a-f]+$"},
-        "kind": {"enum": OPEN_KINDS},
-        "influence": {"enum": INFLUENCES},
-        "reparse": {"enum": REPARSE_STATES},
-        "impersonation": {"enum": IMP_STATES},
+        "category": {"enum": VERDICTS, "description": _VERDICT_DESCRIPTION},
+        "severity": {"enum": SEVERITIES, "description": "Severity of the finding: high, medium or low."},
+        "message": {"type": "string", "description": "One-line human-readable explanation of the verdict."},
+        "open": {"type": "string", "pattern": "^0x[0-9a-f]+$",
+                 "description": "Address of the file-open call site, as a 0x hex string."},
+        "kind": {"enum": OPEN_KINDS,
+                 "description": "Open family: win32 (CreateFile*) or nt (NtCreateFile / NtOpenFile)."},
+        "influence": {"enum": INFLUENCES,
+                      "description": "Origin of the opened name: caller (attacker-controllable), constant, or "
+                      "unknown."},
+        "reparse": {"enum": REPARSE_STATES,
+                    "description": "Per-open reparse-follow opt-out: follow, nofollow, or unknown."},
+        "impersonation": {"enum": IMP_STATES,
+                          "description": "Impersonation state at the open: active (client token), none (process "
+                          "context), or unknown."},
     },
 }
 
 _PAGE = {
     "type": "object",
     "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"],
-    "properties": {"items": {"type": "array", "items": _ROW_OUT}, "total": {"type": "integer", "minimum": 0}},
+    "properties": {
+        "items": {"type": "array", "items": _ROW_OUT, "description": "The findings on this page, high severity first."},
+        "total": {"type": "integer", "minimum": 0, "description": "Total number of findings across all pages."},
+        "offset": {"type": "integer", "minimum": 0, "description": "Index of the first finding on this page."},
+        "limit": {"type": "integer", "minimum": 1, "description": "Page size that was applied."},
+        "returned": {"type": "integer", "minimum": 0, "description": "Number of findings on this page."},
+        "truncated": {"type": "boolean",
+                      "description": "True when findings before offset, or after this page, were not returned."},
+        "next_offset": {"type": ["integer", "null"], "minimum": 0,
+                        "description": "Offset to request the next page, or null when this is the last page."},
+    },
+}
+
+#: Per-key meaning of the open-site counters (reparse_redirection_guard_posture.core.report.to_summary).
+_COUNT_DESCRIPTIONS = {
+    "opens": "Total number of file-open call sites in the supplied inventory.",
+    "win32": "Open sites that call a win32 CreateFile* function.",
+    "nt": "Open sites that call NtCreateFile / NtOpenFile (or a Zw* variant).",
+    "caller_influenced": "Open sites whose opened name is caller-influenced (attacker-controllable).",
+    "follow": "Open sites that follow reparse points (reparse == follow).",
+    "mitigation": "Number of SetProcessMitigationPolicy(ProcessRedirectionTrustPolicy) opt-in sites found.",
 }
 
 DATA_SCHEMA = {
     "type": "object",
     "required": ["clean", "counts", "redirection_trust", "by_category", "by_severity", "rows", "truncated"],
     "properties": {
-        "clean": {"type": "boolean"},
+        "clean": {"type": "boolean",
+                  "description": "True when no open produced a finding (no reparse-follow exposure was detected)."},
         "counts": {
             "type": "object",
             "required": list(COUNT_KEYS),
-            "properties": {key: {"type": "integer", "minimum": 0} for key in COUNT_KEYS},
+            "properties": {key: {"type": "integer", "minimum": 0, "description": _COUNT_DESCRIPTIONS[key]}
+                           for key in COUNT_KEYS},
+            "description": "Open-site tallies across the whole inventory.",
         },
-        "redirection_trust": {"enum": GUARD_STATES},
+        "redirection_trust": {"enum": GUARD_STATES,
+                              "description": "Binary-wide Redirection Guard posture: enforce (blocks untrusted "
+                              "junctions process-wide), audit (logs only), or none."},
         "by_category": {
             "type": "object",
             "required": list(VERDICTS),
             "properties": {verdict: {"type": "integer", "minimum": 0} for verdict in VERDICTS},
+            "description": "Number of findings per verdict, keyed by the verdict (see a row's 'category' for each "
+            "verdict's meaning).",
         },
         "by_severity": {
             "type": "object",
             "required": list(SEVERITIES),
             "properties": {severity: {"type": "integer", "minimum": 0} for severity in SEVERITIES},
+            "description": "Number of findings per severity, keyed by high/medium/low.",
         },
-        "rows": _PAGE,
-        "truncated": {"type": "array", "items": {"type": "string"}},
+        "rows": dict(_PAGE, description="One finding per open site, paginated, high severity first."),
+        "truncated": {"type": "array", "items": {"type": "string"},
+                      "description": "Notes for any input list or work budget that hit a core cap; empty when "
+                      "nothing was dropped."},
     },
 }
 

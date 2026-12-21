@@ -76,6 +76,21 @@ HEX = {"type": "string", "pattern": "^0x[0-9a-f]+$"}
 HEX_OR_NULL = {"type": ["string", "null"], "pattern": "^0x[0-9a-f]+$"}
 PAGE = {"type": "object", "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"]}
 NAMES = {"type": "array", "maxItems": MAX_LABELS, "items": {"type": "string"}}
+COUNT = {"type": "integer", "minimum": 0}
+# The canonical shapes rules.rules_to_dict emits (see dataflow_labels.core.rules), used to document the
+# rules document returned by parse_rules and echoed by scan.
+SOURCE_TARGETS = ("return", "args", "params")  # rules.SOURCE_TARGETS
+_LABEL_OUT = {
+    "type": "object",
+    "required": ["name", "color"],
+    "properties": {"name": {"type": "string", "description": "Label name."},
+                   "color": {"type": "string", "description": "Display color: a name such as 'red' or a #rrggbb hex color."}},
+}
+_POSITIONS = {
+    "type": "array",
+    "items": {"type": ["integer", "string"]},
+    "description": "Argument or parameter positions: integers, with at most one 'N..' open-range string.",
+}
 
 # ---------------------------------------------------------------------------
 # input schema fragments
@@ -348,13 +363,33 @@ SCAN_DATA_SCHEMA = {
             "type": "object",
             "required": ["origin", "labels", "sources", "propagators", "sanitizers", "sinks"],
             "properties": {
-                "origin": {"type": "string", "enum": ["built_in", "supplied"]},
-                "labels": {"type": "array", "maxItems": MAX_LABELS},
+                "origin": {"type": "string", "enum": ["built_in", "supplied"],
+                           "description": "built_in: the plugin's default rules were used; supplied: the rules argument."},
+                "labels": {"type": "array", "maxItems": MAX_LABELS, "items": _LABEL_OUT,
+                           "description": "The labels the rule set defines."},
+                "sources": {**COUNT, "description": "Number of source rules in the rule set."},
+                "propagators": {**COUNT, "description": "Number of propagator rules."},
+                "sanitizers": {**COUNT, "description": "Number of sanitizer rules."},
+                "sinks": {**COUNT, "description": "Number of sink rules."},
             },
         },
-        "program": {"type": "object", "required": ["functions", "defs", "call_sites", "contents"]},
+        "program": {
+            "type": "object",
+            "required": ["functions", "defs", "call_sites", "contents"],
+            "properties": {
+                "functions": {**COUNT, "description": "Analysed functions in the supplied model."},
+                "defs": {**COUNT, "description": "SSA variable definitions in the model."},
+                "call_sites": {**COUNT, "description": "Call sites and pseudo-sites in the model."},
+                "contents": {**COUNT, "description": "Content variables (pointed-to memory) in the model."},
+            },
+        },
         "alerts": {**PAGE, "properties": {"items": {"type": "array", "items": ALERT_SCHEMA}}},
-        "severity_counts": {"type": "object", "required": list(SEVERITIES)},
+        "severity_counts": {
+            "type": "object",
+            "required": list(SEVERITIES),
+            "properties": {severity: {**COUNT} for severity in SEVERITIES},
+            "description": "Number of alerts per severity.",
+        },
         "labeled_variables": {
             "type": "object",
             "required": ["items", "total", "listed", "truncated"],
@@ -369,23 +404,106 @@ SCAN_DATA_SCHEMA = {
                                        "labels": NAMES},
                     },
                 },
-                "total": {"type": "integer", "minimum": 0},
+                "total": {**COUNT, "description": "Total labeled variables found."},
+                "listed": {**COUNT, "description": "Number of variables returned in items."},
+                "truncated": {"type": "boolean", "description": "True when more labeled variables exist than were listed."},
             },
         },
         "stats": {
             "type": "object",
             "required": ["complete", "reason", "iterations", "variables", "functions", "contexts", "summary_hits",
                          "widened_functions", "grown_contexts", "skipped_functions", "flows", "flows_truncated"],
-            "properties": {"complete": {"type": "boolean"}, "reason": {"type": ["string", "null"]}},
+            "properties": {
+                "complete": {"type": "boolean", "description": "False when the propagation stopped early (see reason)."},
+                "reason": {"type": ["string", "null"], "description": "Why it stopped early, or null when complete."},
+                "iterations": {**COUNT, "description": "Node evaluations performed."},
+                "variables": {**COUNT, "description": "SSA variables admitted."},
+                "functions": {**COUNT, "description": "Functions propagated."},
+                "contexts": {**COUNT, "description": "Calling contexts kept."},
+                "summary_hits": {**COUNT, "description": "Reuses of a cached function summary."},
+                "widened_functions": {**COUNT, "description": "Functions whose contexts were widened."},
+                "grown_contexts": {**COUNT, "description": "Contexts that grew during propagation."},
+                "skipped_functions": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": {"type": "string", "pattern": "^0x[0-9a-f]+$"},
+                    "description": "Start addresses (0x hex) of functions skipped by the variable budget; at most the first 100.",
+                },
+                "flows": {**COUNT, "description": "Flow edges the propagator rules produced."},
+                "flows_truncated": {"type": "boolean", "description": "True when more flow edges existed than the core keeps."},
+            },
         },
         "diagnostics": {
             "type": "object",
             "required": ["unmatched_manual_sources", "unknown_manual_labels"],
             "properties": {
-                "unmatched_manual_sources": {"type": "array", "maxItems": MAX_MANUAL},
-                "unknown_manual_labels": {"type": "array", "maxItems": MAX_MANUAL},
+                "unmatched_manual_sources": {
+                    "type": "array",
+                    "maxItems": MAX_MANUAL,
+                    "items": {
+                        "type": "object",
+                        "required": ["address", "label", "target", "index"],
+                        "properties": {
+                            "address": HEX,
+                            "label": {"type": "string", "description": "The label the manual source would attach."},
+                            "target": {"type": "string", "enum": ["defs", "arg", "param"],
+                                       "description": "What the source targets (defs, arg or param)."},
+                            "index": {"type": ["integer", "null"], "minimum": 0,
+                                      "description": "Argument or parameter index, or null for defs / every parameter."},
+                        },
+                    },
+                    "description": "Manual sources that matched no variable of the supplied data.",
+                },
+                "unknown_manual_labels": {"type": "array", "maxItems": MAX_MANUAL, "items": {"type": "string"},
+                                          "description": "Labels named by manual sources but not defined by the rules."},
             },
         },
+    },
+}
+
+_RULE_SOURCE_OUT = {
+    "type": "object",
+    "required": ["function", "label", "target", "indices"],
+    "properties": {
+        "function": {"type": "string", "description": "Function name pattern the source matches."},
+        "label": {"type": "string", "description": "Label the source attaches."},
+        "target": {"type": "string", "enum": list(SOURCE_TARGETS),
+                   "description": "return (call results), args (the memory the listed arguments fill) or params "
+                   "(the listed parameters)."},
+        "indices": _POSITIONS,
+    },
+}
+_RULE_PROPAGATOR_OUT = {
+    "type": "object",
+    "required": ["function", "from", "to", "return"],
+    "properties": {
+        "function": {"type": "string", "description": "Function name pattern the propagator matches."},
+        "from": {**_POSITIONS, "description": "Source argument positions."},
+        "to": {**_POSITIONS, "description": "Destination argument positions."},
+        "return": {"type": "boolean", "description": "Whether labels also flow to the call result."},
+        "replace": {"type": "boolean", "description": "Present and true when the result gets only what the rules give it."},
+    },
+}
+_RULE_SANITIZER_OUT = {
+    "type": "object",
+    "required": ["function", "labels", "return", "args"],
+    "properties": {
+        "function": {"type": "string", "description": "Function name pattern the sanitizer matches."},
+        "labels": {"type": "array", "items": {"type": "string"}, "description": "Labels removed (empty means every label)."},
+        "return": {"type": "boolean", "description": "Whether the call result is cleaned."},
+        "args": {**_POSITIONS, "description": "Argument positions whose memory is cleaned."},
+    },
+}
+_RULE_SINK_OUT = {
+    "type": "object",
+    "required": ["params", "severity", "labels", "name"],
+    "properties": {
+        "params": {**_POSITIONS, "description": "Argument positions checked for labeled data."},
+        "severity": {"type": "string", "enum": list(SEVERITIES), "description": "Alert severity when the sink fires."},
+        "labels": {"type": "array", "items": {"type": "string"}, "description": "Labels that trigger the sink (empty means any)."},
+        "name": {"type": "string", "description": "Display name of the sink."},
+        "function": {"type": "string", "description": "Function name pattern (present only for a call sink)."},
+        "kind": {"type": "string", "description": "Pseudo-site kind such as indirect-call (present only for a non-call sink)."},
     },
 }
 
@@ -393,17 +511,26 @@ RULES_DATA_SCHEMA = {
     "type": "object",
     "required": ["origin", "counts", "document"],
     "properties": {
-        "origin": {"type": "string", "enum": ["built_in", "supplied"]},
-        "counts": {"type": "object", "required": ["labels", "sources", "propagators", "sanitizers", "sinks"]},
+        "origin": {"type": "string", "enum": ["built_in", "supplied"],
+                   "description": "built_in: the plugin's default rules; supplied: the rules argument, re-serialized."},
+        "counts": {
+            "type": "object",
+            "required": ["labels", "sources", "propagators", "sanitizers", "sinks"],
+            "properties": {key: {**COUNT} for key in ("labels", "sources", "propagators", "sanitizers", "sinks")},
+            "description": "Number of entries in each section of the document.",
+        },
         "document": {
             "type": "object",
             "required": ["format", "version", "labels", "sources", "propagators", "sanitizers", "sinks"],
+            "description": "The canonical rules document, re-loadable as the rules argument of dataflow-labels.scan.",
             "properties": {
-                "labels": {"type": "array", "maxItems": MAX_LABELS},
-                "sources": {"type": "array", "maxItems": MAX_RULES_PER_SECTION},
-                "propagators": {"type": "array", "maxItems": MAX_RULES_PER_SECTION},
-                "sanitizers": {"type": "array", "maxItems": MAX_RULES_PER_SECTION},
-                "sinks": {"type": "array", "maxItems": MAX_RULES_PER_SECTION},
+                "format": {"type": "string", "description": "The rules-file format tag (dataflow-labels-rules)."},
+                "version": {"type": "integer", "description": "The rules-file format version."},
+                "labels": {"type": "array", "maxItems": MAX_LABELS, "items": _LABEL_OUT},
+                "sources": {"type": "array", "maxItems": MAX_RULES_PER_SECTION, "items": _RULE_SOURCE_OUT},
+                "propagators": {"type": "array", "maxItems": MAX_RULES_PER_SECTION, "items": _RULE_PROPAGATOR_OUT},
+                "sanitizers": {"type": "array", "maxItems": MAX_RULES_PER_SECTION, "items": _RULE_SANITIZER_OUT},
+                "sinks": {"type": "array", "maxItems": MAX_RULES_PER_SECTION, "items": _RULE_SINK_OUT},
             },
         },
     },

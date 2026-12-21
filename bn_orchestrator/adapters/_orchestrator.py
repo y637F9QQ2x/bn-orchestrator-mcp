@@ -452,6 +452,93 @@ def _capabilities(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
 
 _PAGE_SCHEMA = {"type": "object", "required": sorted(_PAGE_KEYS), "properties": {"items": {"type": "array"}}}
 
+
+def _argument_item_properties() -> Dict[str, Any]:
+    """The documented fields of one argument summary (built by :func:`_argument_summary`).
+
+    Objects stay open: a summary omits a bound it did not find, so only
+    ``name``/``type``/``required``/``description`` are always present.
+    """
+    return {
+        "name": {"type": "string", "description": "The argument's name."},
+        "type": {
+            "type": ["string", "array", "null"],
+            "items": {"type": "string"},
+            "description": "The argument's JSON Schema type: a type name, a list of type names, or null when the "
+            "schema declares none.",
+        },
+        "required": {"type": "boolean", "description": "Whether the argument must be supplied."},
+        "description": {"type": "string", "description": "The argument's own description (clipped)."},
+        "default": {"description": "The value used when the argument is omitted; present only when the schema sets "
+                    "one (a 64-bit integer is given as a 0x hex string)."},
+        "minimum": {"description": "Smallest accepted value; present only for a numeric argument that sets one."},
+        "maximum": {"description": "Largest accepted value; present only for a numeric argument that sets one."},
+        "maxItems": {"description": "Longest accepted array; present only for an array argument that caps its length."},
+        "maxLength": {"description": "Longest accepted string; present only for a string argument that caps its length."},
+        "enum": {"type": "array", "description": "The closed set of accepted values, present only when the argument "
+                 "declares a short one."},
+        "items_enum": {"type": "array", "description": "For an array argument, the closed set of accepted element "
+                       "values, present only when its items declare a short one."},
+    }
+
+
+#: One entry of the ``analysis`` argument's ``fields`` list: an argument summary with no further nesting.
+_ARGUMENT_FIELD_SCHEMA = {
+    "type": "object",
+    "required": ["name", "type", "required", "description"],
+    "properties": _argument_item_properties(),
+}
+
+#: One argument summary in ``inputs.arguments`` (the bn_analysis ``analysis`` argument also carries ``fields``).
+_ARGUMENT_SCHEMA = {
+    "type": "object",
+    "required": ["name", "type", "required", "description"],
+    "properties": {
+        **_argument_item_properties(),
+        "fields": {
+            "type": "array",
+            "items": _ARGUMENT_FIELD_SCHEMA,
+            "description": "Only on the bn_analysis `analysis` argument: one entry per accepted Binary Ninja data "
+            "field, each summarised like a top-level argument.",
+        },
+    },
+}
+
+#: The ``inputs`` summary of a tool row: the required/optional argument names and the per-argument summaries.
+_INPUTS_SCHEMA = {
+    "type": "object",
+    "required": ["required", "optional", "arguments"],
+    "properties": {
+        "required": {"type": "array", "items": {"type": "string"}, "description": "Names of the required arguments."},
+        "optional": {"type": "array", "items": {"type": "string"}, "description": "Names of the optional arguments (sorted)."},
+        "arguments": {
+            "type": "array",
+            "items": _ARGUMENT_SCHEMA,
+            "description": "One entry per argument, with its type, whether it is required, its description, default "
+            "and allowed values; everything a client needs to build a valid call.",
+        },
+    },
+}
+
+#: The ``format_details`` object: header facts the loader reads; the key set depends on the container format, so
+#: the object stays open and every property is optional.
+_FORMAT_DETAILS_SCHEMA = {
+    "type": "object",
+    "description": (
+        "Header facts; which keys are present depends on `format` (PE: machine, sections, dll, bits; ELF: bits, "
+        "endian, type, machine; Mach-O: bits, endian, machine; fat Mach-O: architectures; MZ, raw and empty: none)."
+    ),
+    "properties": {
+        "machine": {"type": "string", "description": "CPU/architecture name (such as x86_64 or arm64), or a 0x-prefixed hex string when the value is unrecognized."},
+        "bits": {"type": "integer", "enum": [32, 64], "description": "Word size in bits, present when the header declares it."},
+        "dll": {"type": "boolean", "description": "PE only: true when the IMAGE_FILE_DLL characteristic is set."},
+        "sections": {"type": "integer", "minimum": 0, "description": "PE only: number of sections in the file header."},
+        "endian": {"enum": ["little", "big"], "description": "ELF and Mach-O: byte order."},
+        "type": {"type": "string", "description": "ELF only: object-file type (none, relocatable, executable, shared or core), or a 0x hex string when unrecognized."},
+        "architectures": {"type": "array", "items": {"type": "string"}, "description": "Fat Mach-O only: the CPU name of each contained slice."},
+    },
+}
+
 _CAPABILITIES_DATA = {
     "type": "object",
     "required": ["server", "file_access", "requirements", "summary", "plugins", "tools"],
@@ -465,10 +552,27 @@ _CAPABILITIES_DATA = {
             "required": ["tools", "by_requirement", "by_availability", "plugins_available", "plugins_unavailable",
                          "plugins_not_probed"],
             "properties": {
-                "tools": {"type": "integer", "minimum": 0},
-                "plugins_available": {"type": "array", "items": {"type": "string"}},
-                "plugins_unavailable": {"type": "array", "items": {"type": "string"}},
-                "plugins_not_probed": {"type": "array", "items": {"type": "string"}},
+                "tools": {"type": "integer", "minimum": 0, "description": "Total number of tools in the catalogue (before any filtering)."},
+                "by_requirement": {
+                    "type": "object",
+                    "required": list(REQUIREMENTS),
+                    "additionalProperties": {"type": "integer", "minimum": 0},
+                    "description": "Tool count per requirement (keys: the three requirement names).",
+                },
+                "by_availability": {
+                    "type": "object",
+                    "required": ["available", "unavailable", "not_probed"],
+                    "additionalProperties": {"type": "integer", "minimum": 0},
+                    "properties": {
+                        "available": {"type": "integer", "minimum": 0, "description": "Tools whose plugin core is available here."},
+                        "unavailable": {"type": "integer", "minimum": 0, "description": "Tools whose plugin core is unavailable here."},
+                        "not_probed": {"type": "integer", "minimum": 0, "description": "Tools whose plugin core was not probed."},
+                    },
+                    "description": "Tool count by whether the tool's plugin core is available, unavailable or not probed.",
+                },
+                "plugins_available": {"type": "array", "items": {"type": "string"}, "description": "Ids of plugins whose core is available here."},
+                "plugins_unavailable": {"type": "array", "items": {"type": "string"}, "description": "Ids of plugins whose core failed to import here."},
+                "plugins_not_probed": {"type": "array", "items": {"type": "string"}, "description": "Ids of plugins not imported (probe_plugins was false)."},
             },
         },
         "plugins": {
@@ -478,8 +582,15 @@ _CAPABILITIES_DATA = {
                 "type": "object",
                 "required": ["plugin_id", "name", "version", "state", "reason", "tools"],
                 "properties": {
-                    "state": {"enum": [plugins.STATE_AVAILABLE, plugins.STATE_UNAVAILABLE, plugins.STATE_NOT_PROBED]},
-                    "tools": {"type": "integer", "minimum": 0},
+                    "plugin_id": {"type": "string", "description": "The plugin id (its repo/directory name)."},
+                    "name": {"type": ["string", "null"], "description": "The plugin's display name from its manifest; null when unknown or not probed."},
+                    "version": {"type": ["string", "null"], "description": "The plugin's version from its manifest; null when unknown or not probed."},
+                    "state": {
+                        "enum": [plugins.STATE_AVAILABLE, plugins.STATE_UNAVAILABLE, plugins.STATE_NOT_PROBED],
+                        "description": "'available' (core imported cleanly), 'unavailable' (core failed to import; see reason) or 'not_probed' (probe_plugins was false).",
+                    },
+                    "reason": {"type": ["string", "null"], "description": "Why the core is unavailable (the import error); null when available or not probed."},
+                    "tools": {"type": "integer", "minimum": 0, "description": "Number of this server's tools that belong to the plugin."},
                 },
             },
         },
@@ -494,9 +605,15 @@ _CAPABILITIES_DATA = {
                         "required": ["name", "exposed_name", "plugin", "requirement", "title", "available",
                                      "bn_sources", "inputs"],
                         "properties": {
-                            "requirement": {"enum": list(REQUIREMENTS)},
-                            "available": {"type": ["boolean", "null"]},
-                            "inputs": {"type": "object", "required": ["required", "optional", "arguments"]},
+                            "name": {"type": "string", "description": "Canonical tool name '<plugin-id>.<verb>' (such as pe-triage.scan); call the tool by this or its exposed_name."},
+                            "exposed_name": {"type": "string", "description": "The tool name as exposed to MCP clients: the canonical name, or its underscore alias (pe-triage__scan) when tool_name_style is 'underscore'."},
+                            "plugin": {"type": "string", "description": "The plugin id the tool belongs to ('orchestrator' for the built-in and meta-tools)."},
+                            "requirement": {"enum": list(REQUIREMENTS), "description": "What the tool needs: 'raw_bytes' (a file path), 'bn_analysis' (Binary Ninja data in `analysis`) or 'none'. See top-level `requirements` for the full text."},
+                            "title": {"type": "string", "description": "One-line human title of the tool."},
+                            "available": {"type": ["boolean", "null"], "description": "Whether the tool's plugin core is available on this host: true/false, or null when not probed (probe_plugins was false)."},
+                            "bn_sources": {"type": "array", "items": {"type": "string"}, "description": "For bn_analysis tools, the Binary Ninja MCP tools that can supply the `analysis` data; empty for other tools."},
+                            "description": {"type": "string", "description": "The tool's full description; present unless include_descriptions was false."},
+                            "inputs": _INPUTS_SCHEMA,
                         },
                     },
                 }
@@ -1143,24 +1260,66 @@ _FINDING_SCHEMA = {
     "required": ["kind", "name", "detail", "severity", "confidence", "sources"],
     "additionalProperties": False,
     "properties": {
-        "kind": {"enum": list(_KINDS)},
-        "name": {"type": "string", "minLength": 1},
-        "detail": {"type": ["string", "null"]},
-        "severity": {"enum": list(_SEVERITIES) + [None]},
-        "confidence": {"type": ["number", "null"]},
-        "sources": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "kind": {"enum": list(_KINDS), "description": "The kind of finding (format, toolchain, packer, anomaly, ioc, library, ...); findings are grouped and ordered by this."},
+        "name": {"type": "string", "minLength": 1, "description": "The finding's name (such as the packer name, the anomaly name or the IoC value)."},
+        "detail": {"type": ["string", "null"], "description": "One short evidence string or version for the finding; null when the reporting tools gave none."},
+        "severity": {"enum": list(_SEVERITIES) + [None], "description": "Highest severity any reporting tool assigned (info, low, medium, high or critical); null when none did."},
+        "confidence": {
+            "type": ["number", "null"],
+            "description": "Confidence the reporting tool assigned, or null when it gave none. The scale is not "
+            "uniform across sources: most tools pass their own value through (commonly 0 to 100), while the UPX "
+            "packer check reports 0 to 1; compare values only within the same source tool.",
+        },
+        "sources": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "Canonical names of the battery tools that reported this finding (at least one)."},
     },
 }
 
 _ERROR_SCHEMA = {
+    "description": "The step's error when it failed, else null.",
     "anyOf": [
         {"type": "null"},
-        {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"},
-                                                                            "message": {"type": "string"}}},
-    ]
+        {"type": "object", "required": ["code", "message"],
+         "properties": {"code": {"type": "string", "description": "The orchestrator error code (such as invalid_input, access_denied, unsupported_binary, plugin_unavailable, internal_error)."},
+                        "message": {"type": "string", "description": "A short human-readable explanation of the failure (clipped)."}}},
+    ],
 }
 
-_COMPACTED_SCHEMA = {"enum": ["summary", "omitted", "dropped"]}
+_COMPACTED_SCHEMA = {
+    "enum": ["summary", "omitted", "dropped"],
+    "description": "Present only when this step's result was shrunk to fit the response limit: 'summary' (its data "
+    "was reduced to a structural summary), 'omitted' (its data was dropped) or 'dropped' (its whole envelope was "
+    "removed). Run the tool alone for its full result.",
+}
+
+#: ``synthesis.facts``: one key per topic, each present only when the probe that produces it ran and returned
+#: usable data, so every key is optional.  The object stays open (a new probe may add a fact).
+_FACTS_SCHEMA = {
+    "type": "object",
+    "description": (
+        "Key facts gathered from the battery, one key per topic. A key is present only when the probe that "
+        "produces it ran and reported usable data, so treat every key as optional."
+    ),
+    "properties": {
+        "header": {"type": "object", "description": "Parsed header facts: format, description, machine, bits, image_type, subsystem, entry and dotnet (a value is null when the parser did not report it)."},
+        "container": {"type": "object", "description": "Archive/container detection: detected (bool) and format (the container name, or null)."},
+        "high_entropy": {"type": "object", "description": "High-entropy summary: regions (count) and fraction (0..1 of the file covered)."},
+        "debug_identity": {"type": "object", "description": "Debug identity for symbol lookup: matchable, codeview_guid, symbol_server_key and build_id (each null when absent)."},
+        "runtimes": {"type": "array", "items": {"type": "string"}, "description": "Language runtimes detected at the entry point (such as go, rust)."},
+        "pe_triage": {"type": "object", "description": "PE triage summary: score (0..100), anomalies (count), machine, dll, subsystem and dotnet."},
+        "imports": {"type": "object", "description": "PE import summary: dlls, functions and delay_dlls (counts) and imphash (the import hash, or null)."},
+        "rich_header": {"type": "object", "description": "PE Rich header: found (bool), checksum_valid (bool or null) and richhash (or null)."},
+        "driver": {"type": "object", "description": "Driver facts: kernel (bool), model (the driver model) and import_risk (the risk level)."},
+        "exception_handling": {"type": "object", "description": "Exception handling: regions (count), by_kind (count per handler kind) and handler_routines (count)."},
+        "packed": {"type": "object", "additionalProperties": {"type": "boolean"}, "description": "Packer-check verdicts: each key is a tool name, each value whether that tool judged the file packed."},
+        "go": {"type": "object", "description": "Go detection: detected (bool) and version (the Go version, or null)."},
+        "libraries": {"type": ["integer", "null"], "description": "Number of statically-linked libraries fingerprinted, or null when the probe did not run."},
+        "anti_analysis": {"type": "object", "description": "Anti-analysis summary: detections (count) and by_category (count per category)."},
+        "syscall_stubs": {"type": ["integer", "null"], "description": "Number of direct system-call stubs found, or null when the probe did not run."},
+        "com_guids": {"type": "object", "description": "COM GUID summary: total (count) and by_kind (count per GUID kind)."},
+        "structured_strings": {"type": "object", "description": "Structured-string summary: total (count) and by_kind (count per string kind)."},
+        "iocs": {"type": "object", "description": "IoC summary: total (count) and by_type (count per IoC type)."},
+    },
+}
 
 _ANALYZE_DATA = {
     "type": "object",
@@ -1170,7 +1329,11 @@ _ANALYZE_DATA = {
         "file": {
             "type": "object",
             "required": ["name", "path", "size", "format", "format_details", "md5", "sha1", "sha256"],
-            "properties": {"format": {"enum": list(FORMATS)}, "size": {"type": "integer", "minimum": 0}},
+            "properties": {
+                "format": {"enum": list(FORMATS), "description": "Container format detected from the header."},
+                "size": {"type": "integer", "minimum": 0, "description": "File size in bytes."},
+                "format_details": _FORMAT_DETAILS_SCHEMA,
+            },
         },
         "battery": {
             "type": "object",
@@ -1181,37 +1344,60 @@ _ANALYZE_DATA = {
             "type": "object",
             "required": ["summary", "facts", "suggested_next"],
             "properties": {
-                "summary": {"type": "array", "maxItems": MAX_SUMMARY_LINES, "items": {"type": "string"}},
-                "facts": {"type": "object"},
+                "summary": {"type": "array", "maxItems": MAX_SUMMARY_LINES, "items": {"type": "string"}, "description": "A few human-readable sentences describing the file and the main findings."},
+                "facts": _FACTS_SCHEMA,
                 "suggested_next": {
                     "type": "array",
                     "maxItems": MAX_SUGGESTIONS,
-                    "items": {"type": "object", "required": ["tool", "reason"]},
+                    "items": {
+                        "type": "object",
+                        "required": ["tool", "reason"],
+                        "properties": {
+                            "tool": {"type": "string", "description": "Canonical name of a tool worth calling next."},
+                            "reason": {"type": "string", "description": "Why this tool is suggested, given what the battery found."},
+                        },
+                    },
+                    "description": "Tools worth calling next (deeper follow-ups, paged results to continue, or bn_analysis tools for code-level analysis).",
                 },
             },
         },
         "findings": {
             "type": "object",
             "required": ["total", "returned", "items"],
-            "properties": {"items": {"type": "array", "maxItems": MAX_FINDINGS, "items": _FINDING_SCHEMA}},
+            "properties": {
+                "total": {"type": "integer", "minimum": 0, "description": "Number of deduplicated findings before any were omitted to fit the response limit."},
+                "returned": {"type": "integer", "minimum": 0, "description": "Number of findings in `items` (fewer than total when some were omitted)."},
+                "items": {"type": "array", "maxItems": MAX_FINDINGS, "items": _FINDING_SCHEMA, "description": "The findings kept, ordered by kind then severity then confidence."},
+            },
         },
         "errors": {
             "type": "array",
-            "items": {"type": "object", "required": ["tool", "code", "message"]},
+            "description": "One entry per failed battery tool (an overview; the full error is also in that tool's step).",
+            "items": {
+                "type": "object",
+                "required": ["tool", "code", "message"],
+                "properties": {
+                    "tool": {"type": "string", "description": "Canonical name of the tool that failed."},
+                    "code": {"type": "string", "description": "The orchestrator error code for the failure."},
+                    "message": {"type": "string", "description": "A short human-readable explanation of the failure (clipped)."},
+                },
+            },
         },
         "steps": {
             "type": "array",
             "maxItems": len(BATTERY),
+            "description": "One record per battery tool considered, in report order, each with its own result envelope.",
             "items": {
                 "type": "object",
                 "required": ["tool", "category", "status", "reason", "error", "truncated", "envelope"],
                 "properties": {
-                    "category": {"enum": list(_CATEGORIES)},
-                    "status": {"enum": list(_ANALYZE_STATUSES)},
-                    "reason": {"type": ["string", "null"]},
+                    "tool": {"type": "string", "description": "Canonical name of the battery tool."},
+                    "category": {"enum": list(_CATEGORIES), "description": "The battery category the tool belongs to (format, triage, pe, signature, strings, ioc, entry or exception)."},
+                    "status": {"enum": list(_ANALYZE_STATUSES), "description": "'ok' (ran and succeeded), 'failed' (ran and errored), 'not_applicable' (skipped for this file format) or 'skipped' (not registered, or the time budget ran out)."},
+                    "reason": {"type": ["string", "null"], "description": "Why the tool was skipped or did not apply; null when it ran."},
                     "error": _ERROR_SCHEMA,
-                    "truncated": {"type": "boolean"},
-                    "envelope": {"type": ["object", "null"]},
+                    "truncated": {"type": "boolean", "description": "True when the tool marked its own result incomplete (call it directly with paging for the rest)."},
+                    "envelope": {"type": ["object", "null"], "description": "The tool's full result envelope; its `data` follows that tool's own outputSchema. null when the tool did not run or its envelope was dropped to fit the response limit."},
                     "compacted": _COMPACTED_SCHEMA,
                 },
             },
@@ -1378,29 +1564,43 @@ _PIPELINE_DATA = {
     "additionalProperties": False,
     "properties": {
         "binary": {
+            "description": "Identity of the shared file (null when the pipeline set no binary_path).",
             "anyOf": [
                 {"type": "null"},
-                {"type": "object", "required": ["name", "path", "size", "format", "sha256"]},
-            ]
+                {
+                    "type": "object",
+                    "required": ["name", "path", "size", "format", "sha256"],
+                    "properties": {
+                        "name": {"type": "string", "description": "The file's base name."},
+                        "path": {"type": "string", "description": "The absolute path the file was read from."},
+                        "size": {"type": "integer", "minimum": 0, "description": "File size in bytes."},
+                        "format": {"enum": list(FORMATS), "description": "Container format detected from the header."},
+                        "sha256": {"type": "string", "description": "Lower-case hex SHA-256 of the file's bytes."},
+                    },
+                },
+            ],
         },
         "summary": {
             "type": "object",
             "required": ["steps"] + list(_PIPELINE_STATUSES),
             "additionalProperties": {"type": "integer", "minimum": 0},
+            "description": "Step counts: 'steps' is the total; 'ok', 'failed' and 'skipped' count the step outcomes.",
         },
         "steps": {
             "type": "array",
             "maxItems": MAX_PIPELINE_STEPS,
+            "description": "One record per requested step, in call order, each with its own result envelope.",
             "items": {
                 "type": "object",
                 "required": ["index", "tool", "status", "reason", "error", "truncated", "envelope"],
                 "properties": {
-                    "index": {"type": "integer", "minimum": 0},
-                    "status": {"enum": list(_PIPELINE_STATUSES)},
-                    "reason": {"type": ["string", "null"]},
+                    "index": {"type": "integer", "minimum": 0, "description": "The step's zero-based position in the requested list."},
+                    "tool": {"type": "string", "description": "The tool name the step requested (as given, canonical or underscore alias)."},
+                    "status": {"enum": list(_PIPELINE_STATUSES), "description": "'ok' (ran and succeeded), 'failed' (ran and errored, or could not be dispatched) or 'skipped' (a prior step failed with stop_on_error, or the time budget ran out)."},
+                    "reason": {"type": ["string", "null"], "description": "Why the step was skipped; null when it ran."},
                     "error": _ERROR_SCHEMA,
-                    "truncated": {"type": "boolean"},
-                    "envelope": {"type": ["object", "null"]},
+                    "truncated": {"type": "boolean", "description": "True when the invoked tool marked its own result incomplete (call it directly with paging for the rest)."},
+                    "envelope": {"type": ["object", "null"], "description": "The invoked tool's full result envelope; its `data` follows that tool's own outputSchema. null when the step was skipped or its envelope was dropped to fit the response limit."},
                     "compacted": _COMPACTED_SCHEMA,
                 },
             },

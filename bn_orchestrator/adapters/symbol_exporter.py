@@ -90,6 +90,73 @@ TEXT_ARTIFACT = {
         "truncated": {"type": "boolean"},
     },
 }
+#: The file-identity object returned by identify / list_symbols / parse_map.
+FILE_SCHEMA = {
+    "type": "object",
+    "required": ["name", "size", "sha256"],
+    "properties": {
+        "name": {"type": "string", "description": "File name of the analysed file."},
+        "size": {"type": "integer", "minimum": 0, "description": "File size in bytes."},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the file (hex)."},
+    },
+}
+
+
+def _page_of(item: Dict[str, Any]) -> Dict[str, Any]:
+    """The envelope page shape with its ``items`` element schema documented."""
+    return {
+        "type": "object",
+        "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"],
+        "properties": {"items": {"type": "array", "items": item}, "total": {"type": "integer", "minimum": 0}},
+    }
+
+
+_PARAMETER_OUT = {
+    "type": "object",
+    "required": ["name", "type"],
+    "properties": {
+        "name": dict(STR_OR_NULL, description="Parameter name, or null when unknown."),
+        "type": dict(STR_OR_NULL, description="Parameter type name (an analysis.types entry), or null."),
+    },
+}
+_RANGE_OUT = {
+    "type": "object",
+    "required": ["start", "size"],
+    "properties": {
+        "start": dict(HEX, description="Range start address."),
+        "size": dict(INT_OR_NULL, description="Range size in bytes (null above 2**53-1)."),
+    },
+}
+#: One exported/listed symbol (symbol_reader Symbol); shared by list_symbols and compute_export (the latter
+#: adds ``section``).
+SYMBOL_ITEM = {
+    "type": "object",
+    "required": ["name", "address", "size", "kind", "binding", "thumb", "type", "alias", "scope",
+                 "linkage_name", "parameters", "variadic", "noreturn", "ranges"],
+    "properties": {
+        "name": {"type": "string", "description": "Symbol name (raw / mangled as supplied)."},
+        "address": dict(HEX, description="Absolute symbol address."),
+        "size": dict(INT_OR_NULL, description="Symbol size in bytes (null above 2**53-1)."),
+        "kind": {"enum": ["function", "object", "label"],
+                 "description": "function (ELF FUNC), object (OBJECT) or label (untyped NOTYPE)."},
+        "binding": {"enum": ["global", "local", "weak"], "description": "ELF symbol binding."},
+        "thumb": {"type": "boolean", "description": "ARM Thumb function (bit 0 of the ELF value is set)."},
+        "type": dict(STR_OR_NULL, description="Type name (return type or object type), or null."),
+        "alias": {"type": "boolean",
+                  "description": "An extra name at the same address: an ELF symbol-table entry only, no DWARF."},
+        "scope": {"type": "array", "items": {"type": "string"},
+                  "description": "Enclosing namespaces/classes, outermost first."},
+        "linkage_name": dict(STR_OR_NULL, description="Mangled name (DW_AT_linkage_name), or null."),
+        "parameters": {"type": ["array", "null"], "items": _PARAMETER_OUT,
+                       "description": "Prototype parameters in order, or null when the prototype is unknown."},
+        "variadic": {"type": "boolean", "description": "Trailing ... in the prototype."},
+        "noreturn": {"type": "boolean", "description": "The function cannot return."},
+        "ranges": {"type": "array", "items": _RANGE_OUT,
+                   "description": "Merged address ranges of a function split into chunks (empty otherwise)."},
+        "section": dict(STR_OR_NULL,
+                        description="Name of the section the symbol falls in (present only for compute_export)."),
+    },
+}
 
 _ELF_TYPES = {0: "none", 1: "relocatable", 2: "executable", 3: "shared", 4: "core"}
 _SECTION_TYPES = {0: "null", 1: "progbits", 2: "symtab", 3: "strtab", 4: "rela", 5: "hash", 6: "dynamic", 7: "note",
@@ -164,21 +231,40 @@ IDENTIFY_DATA_SCHEMA = {
     "required": ["file", "format", "matchable", "uuid", "uuid_hex", "gdb_build_id", "gdb_build_id_path", "codeview",
                  "elf"],
     "properties": {
-        "format": {"enum": ["elf", "pe", "macho"]},
-        "matchable": {"type": "boolean"},
-        "uuid": STR_OR_NULL,
-        "uuid_hex": {"type": ["string", "null"], "pattern": "^[0-9a-f]+$"},
-        "gdb_build_id": {"type": ["string", "null"], "pattern": "^[0-9a-f]+$"},
-        "gdb_build_id_path": STR_OR_NULL,
+        "file": FILE_SCHEMA,
+        "format": {"enum": ["elf", "pe", "macho"], "description": "Detected object format."},
+        "matchable": {"type": "boolean",
+                      "description": "True when the file carries an identity a debugger can match a symbol file to."},
+        "uuid": dict(STR_OR_NULL, description="The identity as text (build-id, CodeView GUID+age, or UUID), or null."),
+        "uuid_hex": {"type": ["string", "null"], "pattern": "^[0-9a-f]+$",
+                     "description": "The raw identity bytes as hex, or null."},
+        "gdb_build_id": {"type": ["string", "null"], "pattern": "^[0-9a-f]+$",
+                         "description": "GNU build-id as hex (ELF only), or null."},
+        "gdb_build_id_path": dict(STR_OR_NULL, description="GDB .build-id/<xx>/<rest>.debug path, or null."),
         "codeview": {
             "type": ["object", "null"],
             "required": ["guid", "age", "symbol_server_key"],
-            "properties": {"guid": {"type": "string"}, "age": {"type": "integer", "minimum": 0},
-                           "symbol_server_key": {"type": "string", "pattern": "^[0-9A-F]{33,40}$"}},
+            "description": "PE CodeView (RSDS) record, or null for a non-PE file or one without it.",
+            "properties": {"guid": {"type": "string", "description": "CodeView GUID, dashed form."},
+                           "age": {"type": "integer", "minimum": 0, "description": "CodeView age."},
+                           "symbol_server_key": {"type": "string", "pattern": "^[0-9A-F]{33,40}$",
+                                                 "description": "PDB symbol-server key (GUID+age, upper-case hex)."}},
         },
         "elf": {
             "type": ["object", "null"],
             "required": ["bits", "endianness", "type", "machine", "flags", "osabi", "abi_version"],
+            "description": "ELF header fields, or null for a non-ELF file.",
+            "properties": {
+                "bits": {"type": "integer", "description": "ELF class: 32 or 64."},
+                "endianness": {"enum": ["little", "big"], "description": "Byte order."},
+                "type": {"type": "string",
+                         "description": "ELF e_type name (none, relocatable, executable, shared or core), or a "
+                                        "0x-hex string for an unrecognised value."},
+                "machine": {"type": "integer", "description": "ELF e_machine number (EM_* value)."},
+                "flags": dict(HEX, description="ELF e_flags as a hex string."),
+                "osabi": {"type": "integer", "description": "ELF EI_OSABI byte."},
+                "abi_version": {"type": "integer", "description": "ELF EI_ABIVERSION byte."},
+            },
         },
     },
 }
@@ -250,12 +336,69 @@ LIST_DATA_SCHEMA = {
     "type": "object",
     "required": ["file", "elf", "build_id", "dwarf", "sections", "section_count", "counts", "symbols"],
     "properties": {
-        "build_id": {"type": ["string", "null"], "pattern": "^[0-9a-f]+$"},
-        "dwarf": {"type": "object", "required": ["present", "units", "types"]},
-        "sections": {"type": "array", "maxItems": MAX_LISTED_SECTIONS},
-        "section_count": {"type": "integer", "minimum": 0},
-        "counts": {"type": "object", "required": ["functions", "objects", "labels", "matched"]},
-        "symbols": PAGE,
+        "file": FILE_SCHEMA,
+        "elf": {
+            "type": "object",
+            "required": ["bits", "endianness", "type", "machine", "flags", "osabi", "entry"],
+            "description": "ELF header fields of the symbol file.",
+            "properties": {
+                "bits": {"type": "integer", "description": "ELF class: 32 or 64."},
+                "endianness": {"enum": ["little", "big"], "description": "Byte order."},
+                "type": {"type": "string",
+                         "description": "ELF e_type name (none, relocatable, executable, shared or core), or a "
+                                        "0x-hex string for an unrecognised value."},
+                "machine": {"type": "integer", "description": "ELF e_machine number (EM_* value)."},
+                "flags": dict(HEX, description="ELF e_flags as a hex string."),
+                "osabi": {"type": "integer", "description": "ELF EI_OSABI byte."},
+                "entry": dict(HEX, description="ELF entry-point address as a hex string."),
+            },
+        },
+        "build_id": {"type": ["string", "null"], "pattern": "^[0-9a-f]+$",
+                     "description": "GNU build-id as hex, or null when the file has none."},
+        "dwarf": {
+            "type": "object",
+            "required": ["present", "units", "types"],
+            "description": "Summary of the merged DWARF information.",
+            "properties": {
+                "present": {"type": "boolean", "description": "True when the file carries DWARF debug info."},
+                "units": {"type": "integer", "minimum": 0, "description": "Number of DWARF compilation units."},
+                "types": {"type": "integer", "minimum": 0, "description": "Number of DWARF types read."},
+            },
+        },
+        "sections": {
+            "type": "array",
+            "maxItems": MAX_LISTED_SECTIONS,
+            "description": "The ELF section table (the first MAX_LISTED_SECTIONS sections).",
+            "items": {
+                "type": "object",
+                "required": ["name", "type", "address", "size", "flags"],
+                "properties": {
+                    "name": {"type": "string", "description": "Section name."},
+                    "type": {"type": "string",
+                             "description": "ELF sh_type name (null, progbits, symtab, strtab, rela, hash, "
+                                            "dynamic, note, nobits, rel, dynsym, init_array, fini_array, "
+                                            "symtab_shndx), or a 0x-hex string for an unrecognised value."},
+                    "address": dict(HEX, description="Section virtual address as a hex string."),
+                    "size": dict(INT_OR_NULL, description="Section size in bytes (null above 2**53-1)."),
+                    "flags": {"type": "string",
+                              "description": "ELF section flags as the letters A (alloc), W (write), X (exec), "
+                                             "or '-' when none."},
+                },
+            },
+        },
+        "section_count": {"type": "integer", "minimum": 0, "description": "Total number of ELF sections."},
+        "counts": {
+            "type": "object",
+            "required": ["functions", "objects", "labels", "matched"],
+            "description": "Symbol counts over the whole file.",
+            "properties": {
+                "functions": {"type": "integer", "minimum": 0, "description": "Function symbols."},
+                "objects": {"type": "integer", "minimum": 0, "description": "Data-object symbols."},
+                "labels": {"type": "integer", "minimum": 0, "description": "Untyped (NOTYPE) label symbols."},
+                "matched": {"type": "integer", "minimum": 0, "description": "Symbols passing the kind/name filter."},
+            },
+        },
+        "symbols": _page_of(SYMBOL_ITEM),
     },
 }
 
@@ -354,13 +497,61 @@ MAP_DATA_SCHEMA = {
     "required": ["file", "module_name", "preferred_base", "entry_point", "sections", "section_count", "counts",
                  "publics"],
     "properties": {
-        "module_name": STR_OR_NULL,
-        "preferred_base": HEX_OR_NULL,
-        "entry_point": {"type": ["object", "null"], "required": ["section", "offset"]},
-        "sections": {"type": "array", "maxItems": MAX_LISTED_SECTIONS},
-        "section_count": {"type": "integer", "minimum": 0},
-        "counts": {"type": "object", "required": ["publics", "statics", "functions", "importable", "matched"]},
-        "publics": PAGE,
+        "file": FILE_SCHEMA,
+        "module_name": dict(STR_OR_NULL, description="Module name from the map header, or null."),
+        "preferred_base": dict(HEX_OR_NULL, description="Preferred load address as a hex string, or null."),
+        "entry_point": {
+            "type": ["object", "null"],
+            "required": ["section", "offset"],
+            "description": "Entry point as a section:offset location, or null when the map gives none.",
+            "properties": {
+                "section": {"type": "integer", "description": "Section number of the entry point."},
+                "offset": dict(INT_OR_NULL, description="Offset into the section (null above 2**53-1)."),
+            },
+        },
+        "sections": {
+            "type": "array",
+            "maxItems": MAX_LISTED_SECTIONS,
+            "description": "The map's section table (the first MAX_LISTED_SECTIONS sections).",
+            "items": {
+                "type": "object",
+                "required": ["number", "offset", "length", "name", "class"],
+                "properties": {
+                    "number": {"type": "integer", "description": "Section number as the map lists it."},
+                    "offset": dict(INT_OR_NULL, description="Section offset (null above 2**53-1)."),
+                    "length": dict(INT_OR_NULL, description="Section length in bytes (null above 2**53-1)."),
+                    "name": {"type": "string", "description": "Section name."},
+                    "class": {"type": "string", "description": "Section class/attribute text from the map."},
+                },
+            },
+        },
+        "section_count": {"type": "integer", "minimum": 0, "description": "Total number of map sections."},
+        "counts": {
+            "type": "object",
+            "required": ["publics", "statics", "functions", "importable", "matched"],
+            "description": "Symbol counts over the whole map.",
+            "properties": {
+                "publics": {"type": "integer", "minimum": 0, "description": "Public (non-static) symbols."},
+                "statics": {"type": "integer", "minimum": 0, "description": "Static symbols."},
+                "functions": {"type": "integer", "minimum": 0, "description": "Symbols marked as functions."},
+                "importable": {"type": "integer", "minimum": 0,
+                               "description": "Symbols that could be imported as addressed symbols."},
+                "matched": {"type": "integer", "minimum": 0, "description": "Publics passing the name filter."},
+            },
+        },
+        "publics": _page_of({
+            "type": "object",
+            "required": ["name", "section", "offset", "address", "function", "object", "static"],
+            "properties": {
+                "name": {"type": "string", "description": "Symbol name."},
+                "section": {"type": "integer", "description": "Section number the symbol lives in."},
+                "offset": dict(INT_OR_NULL, description="Offset into the section (null above 2**53-1)."),
+                "address": dict(HEX_OR_NULL, description="Absolute address as a hex string, or null."),
+                "function": {"type": "boolean", "description": "True when the map marks it a function."},
+                "object": dict(STR_OR_NULL, description="Owning object/.obj file name, or null."),
+                "static": {"type": "boolean", "description": "True for a static (non-public) symbol."},
+            },
+        }),
     },
 }
 
@@ -432,15 +623,36 @@ VERIFY_DATA_SCHEMA = {
     "required": ["valid", "dialect", "problem", "line", "commands", "symbol_files", "variables", "sections",
                  "addresses"],
     "properties": {
-        "valid": {"type": "boolean"},
-        "dialect": {"enum": ["gdb", "lldb"]},
-        "problem": STR_OR_NULL,
-        "line": INT_OR_NULL,
-        "commands": {"type": "integer", "minimum": 0},
-        "symbol_files": {"type": "array", "maxItems": MAX_SCRIPT_ITEMS, "items": {"type": "string"}},
-        "variables": {"type": "array", "maxItems": MAX_SCRIPT_ITEMS},
-        "sections": {"type": "array", "maxItems": MAX_LISTED_SECTIONS},
-        "addresses": PAGE,
+        "valid": {"type": "boolean", "description": "True when the script stays within the safe command subset."},
+        "dialect": {"enum": ["gdb", "lldb"], "description": "Debugger the script is for."},
+        "problem": dict(STR_OR_NULL, description="The first problem found, or null when the script is valid."),
+        "line": dict(INT_OR_NULL, description="1-based line of the problem, or null."),
+        "commands": {"type": "integer", "minimum": 0, "description": "Number of commands the script holds."},
+        "symbol_files": {"type": "array", "maxItems": MAX_SCRIPT_ITEMS, "items": {"type": "string"},
+                         "description": "Symbol-file paths the script loads."},
+        "variables": {
+            "type": "array",
+            "maxItems": MAX_SCRIPT_ITEMS,
+            "description": "Convenience variables the script sets.",
+            "items": {
+                "type": "object",
+                "required": ["name", "value"],
+                "properties": {"name": {"type": "string", "description": "Variable name."},
+                               "value": dict(HEX, description="Assigned address as a hex string.")},
+            },
+        },
+        "sections": {
+            "type": "array",
+            "maxItems": MAX_LISTED_SECTIONS,
+            "description": "Section addresses the script loads the symbol file at.",
+            "items": {
+                "type": "object",
+                "required": ["name", "address"],
+                "properties": {"name": {"type": "string", "description": "Section name."},
+                               "address": dict(HEX, description="Section address as a hex string.")},
+            },
+        },
+        "addresses": _page_of(dict(HEX, description="An evaluated look-up address as a hex string.")),
     },
 }
 
@@ -678,22 +890,116 @@ EXPORT_DATA_SCHEMA = {
     "required": ["architecture", "image_base", "origin", "identity", "counts", "skipped", "sections", "symbol_file",
                  "linker_map", "gdb_script", "lldb_script", "symbols"],
     "properties": {
-        "architecture": {"type": "object", "required": ["name", "machine", "bits", "endianness", "flags",
-                                                        "thumb_bit"]},
-        "image_base": HEX,
-        "origin": HEX,
-        "identity": {"type": ["object", "null"], "required": ["format", "uuid"]},
-        "counts": {"type": "object",
-                   "required": ["functions", "objects", "labels", "aliases", "types", "sections"]},
-        "skipped": {"type": "object", "required": ["total", "items"],
-                    "properties": {"items": {"type": "array", "maxItems": MAX_SKIP_DETAILS}}},
-        "sections": {"type": "array", "maxItems": MAX_LISTED_SECTIONS},
-        "symbol_file": {"type": "object",
-                        "required": ["format", "size", "sha256", "dwarf", "build_id", "verified"]},
+        "architecture": {
+            "type": "object",
+            "required": ["name", "machine", "bits", "endianness", "flags", "thumb_bit"],
+            "description": "The resolved target architecture.",
+            "properties": {
+                "name": {"type": "string", "description": "Architecture name."},
+                "machine": {"type": "integer", "description": "ELF e_machine number (EM_* value)."},
+                "bits": {"enum": [32, 64], "description": "Address size in bits."},
+                "endianness": {"enum": ["little", "big"], "description": "Byte order."},
+                "flags": dict(HEX, description="ELF e_flags as a hex string."),
+                "thumb_bit": {"type": "boolean",
+                              "description": "True on ARM targets that mark Thumb functions in bit 0."},
+            },
+        },
+        "image_base": dict(HEX, description="The view's image base as a hex string."),
+        "origin": dict(HEX, description="Lowest mapped address; symbol addresses are relative to it."),
+        "identity": {
+            "type": ["object", "null"],
+            "required": ["format", "uuid"],
+            "description": "Identity embedded in the symbol file (from the analysed file), or null when none.",
+            "properties": {
+                "format": {"enum": ["elf", "pe", "macho"], "description": "Object format the identity came from."},
+                "uuid": dict(STR_OR_NULL, description="The identity as text, or null."),
+            },
+        },
+        "counts": {
+            "type": "object",
+            "required": ["functions", "objects", "labels", "aliases", "types", "sections"],
+            "description": "Counts of what was exported.",
+            "properties": {
+                "functions": {"type": "integer", "minimum": 0, "description": "Function symbols exported."},
+                "objects": {"type": "integer", "minimum": 0, "description": "Data-object symbols exported."},
+                "labels": {"type": "integer", "minimum": 0, "description": "Label (NOTYPE) symbols exported."},
+                "aliases": {"type": "integer", "minimum": 0,
+                            "description": "Symbol-table-only aliases (extra names at an address)."},
+                "types": {"type": "integer", "minimum": 0, "description": "DWARF types written."},
+                "sections": {"type": "integer", "minimum": 0, "description": "Planned sections."},
+            },
+        },
+        "skipped": {
+            "type": "object",
+            "required": ["total", "items"],
+            "description": "Supplied entries that cannot be represented and were dropped.",
+            "properties": {
+                "total": {"type": "integer", "minimum": 0, "description": "Total skipped entries."},
+                "items": {
+                    "type": "array",
+                    "maxItems": MAX_SKIP_DETAILS,
+                    "description": f"Up to {MAX_SKIP_DETAILS} skip details.",
+                    "items": {
+                        "type": "object",
+                        "required": ["where", "name", "address", "reason"],
+                        "properties": {
+                            "where": {"type": "string",
+                                      "description": "JSON path of the skipped analysis entry."},
+                            "name": dict(STR_OR_NULL, description="Name of the skipped entry, or null."),
+                            "address": dict(HEX_OR_NULL, description="Address of the skipped entry, or null."),
+                            "reason": {"type": "string", "description": "Why the entry was skipped."},
+                        },
+                    },
+                },
+            },
+        },
+        "sections": {
+            "type": "array",
+            "maxItems": MAX_LISTED_SECTIONS,
+            "description": "The planned output sections (the first MAX_LISTED_SECTIONS).",
+            "items": {
+                "type": "object",
+                "required": ["name", "start", "size", "kind", "synthetic"],
+                "properties": {
+                    "name": {"type": "string", "description": "Section name."},
+                    "start": dict(HEX, description="Section start address as a hex string."),
+                    "size": dict(INT_OR_NULL, description="Section size in bytes (null above 2**53-1)."),
+                    "kind": {"enum": ["code", "rodata", "data"], "description": "Section contents class."},
+                    "synthetic": {"type": "boolean",
+                                  "description": "True for a .text/.data section the exporter synthesised."},
+                },
+            },
+        },
+        "symbol_file": {
+            "type": "object",
+            "required": ["format", "size", "sha256", "dwarf", "build_id", "verified"],
+            "description": "The generated symbol file, reported by size/hash and a read-back check (never returned).",
+            "properties": {
+                "format": {"type": "string", "description": "Container format sniffed from the generated bytes."},
+                "size": {"type": "integer", "minimum": 0, "description": "Symbol-file size in bytes."},
+                "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the file (hex)."},
+                "dwarf": {"type": "boolean", "description": "True when the read-back file carries DWARF."},
+                "build_id": {"type": ["string", "null"], "pattern": "^[0-9a-f]+$",
+                             "description": "Embedded build-id as hex, or null."},
+                "verified": {
+                    "type": "object",
+                    "required": ["symbols", "functions", "objects", "types", "dwarf_units"],
+                    "description": "Counts from reading the generated file back.",
+                    "properties": {
+                        "symbols": {"type": "integer", "minimum": 0, "description": "Symbols read back."},
+                        "functions": {"type": "integer", "minimum": 0, "description": "Function symbols read back."},
+                        "objects": {"type": "integer", "minimum": 0, "description": "Object symbols read back."},
+                        "types": {"type": "integer", "minimum": 0, "description": "DWARF types read back."},
+                        "dwarf_units": {"type": "integer", "minimum": 0,
+                                        "description": "DWARF compilation units read back."},
+                    },
+                },
+            },
+        },
         "linker_map": TEXT_ARTIFACT,
         "gdb_script": TEXT_ARTIFACT,
         "lldb_script": TEXT_ARTIFACT,
-        "symbols": PAGE,
+        "symbols": _page_of(SYMBOL_ITEM),
     },
 }
 

@@ -182,13 +182,84 @@ ANALYSIS_SCHEMA = object_schema(
 )
 
 _FLAG_FIELDS = {
-    "flag": _STR,
-    "flag_constant": _STR,
-    "category": {"enum": CATEGORIES},
-    "severity": {"type": "integer", "minimum": 0, "maximum": 5},
-    "bit": dict(_BIT_OUT),
-    "is_trusted_consumer": {"type": "boolean"},
-    "detail": _STR,
+    "flag": {"type": "string", "description": "Canonical attribute-flag name (token, security, view, "
+             "work_on_behalf, context, handle, direct, or the short display name of an unrecognized flag)."},
+    "flag_constant": {"type": "string", "description": "The ALPC_MESSAGE_*_ATTRIBUTE constant name, or the "
+                      "display name when the flag is unrecognized."},
+    "category": {"enum": CATEGORIES, "description": "Trust category of the flag: identity, trusted_section or "
+                 "other."},
+    "severity": {"type": "integer", "minimum": 0, "maximum": 5, "description": "Strength of the trust tell, 1 "
+                 "(weakest) to 5 (strongest); 0 for a non-trust (other) attribute."},
+    "bit": {**_BIT_OUT, "description": "The documented ALPC_MESSAGE_*_ATTRIBUTE bit as a 0x hex string, or null "
+            "for an unrecognized flag."},
+    "is_trusted_consumer": {"type": "boolean", "description": "True when trusting this attribute is an identity "
+                            "or trusted-section decision."},
+    "detail": {"type": "string", "description": "One-sentence explanation of the flag and why it is or is not a "
+               "trust consumer."},
+}
+
+
+def _page(item_schema: Dict[str, Any]) -> Dict[str, Any]:
+    """A paginated envelope page (the {items, total, offset, limit, returned, truncated, next_offset} shape, as
+    bn_orchestrator.envelope.page builds it) whose items follow ``item_schema``."""
+    return {
+        "type": "object",
+        "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"],
+        "properties": {
+            "items": {"type": "array", "items": item_schema},
+            "total": {"type": "integer", "minimum": 0, "description": "Total rows before paging."},
+            "offset": {"type": "integer", "minimum": 0, "description": "Index of the first row in this page."},
+            "limit": {"type": "integer", "minimum": 0, "description": "Page size requested."},
+            "returned": {"type": "integer", "minimum": 0, "description": "Rows actually in this page."},
+            "truncated": {"type": "boolean", "description": "True when this page does not hold every row."},
+            "next_offset": {"type": ["integer", "null"], "minimum": 0,
+                            "description": "Offset of the next page, or null when this page is the last."},
+        },
+    }
+
+
+#: One untrusted attribute-read finding row (alpc_attribute_mask_trust adapter._finding_out).
+_FINDING_OUT = {
+    "type": "object",
+    "required": ["flag", "flag_constant", "category", "severity", "addr", "via_api", "consumed_as",
+                 "trusted_consumer", "mask_tested", "gated_by_guard", "honors_null", "in_allowed_mask",
+                 "site_verdict", "site_summary"],
+    "properties": {
+        "flag": {"type": "string", "description": "Canonical attribute-flag name consumed at this site."},
+        "flag_constant": {"type": "string", "description": "The ALPC_MESSAGE_*_ATTRIBUTE constant for the flag."},
+        "category": {"enum": CATEGORIES, "description": "Trust category: identity, trusted_section or other."},
+        "severity": {"type": "integer", "minimum": 0, "maximum": 5, "description": "Strength of the trust tell, "
+                     "1 (weakest) to 5 (strongest); 0 for a non-trust attribute."},
+        "addr": {**_ADDR_OUT, "description": "Address of the consume site as a 0x hex string, or null when the "
+                 "site reported no address."},
+        "via_api": {"type": "string", "description": "Getter the attribute is read through (default "
+                    "AlpcGetMessageAttribute)."},
+        "consumed_as": {"type": "string", "description": "Role the attribute is consumed in (identity, section, "
+                        "logged, copied, ...)."},
+        "trusted_consumer": {"type": "boolean", "description": "True when the attribute value feeds a trust "
+                             "decision (caller identity or a trusted mapped section)."},
+        "mask_tested": {"type": "boolean", "description": "True when a dominating ValidAttributes & flag test "
+                        "gates this site (the site's own explicit result, else the correlated dominating guards)."},
+        "gated_by_guard": {"type": "boolean", "description": "True when a dominating ValidAttributes guard for "
+                           "this flag was found in the handler (the correlated-guard fallback result)."},
+        "honors_null": {"type": "boolean", "description": "True when the consumer NULL-checks the "
+                        "AlpcGetMessageAttribute result before trusting the attribute."},
+        "in_allowed_mask": {"type": "boolean", "description": "True when the flag is within the port's declared "
+                            "allowed-attribute mask (always true when the create-port mask is unknown)."},
+        "site_verdict": {"enum": SITE_VERDICTS, "description": "Per-site verdict; a finding row is "
+                         "trusted-without-mask-gate or consumed-outside-allowed-mask."},
+        "site_summary": {"type": "string", "description": "One-line explanation of the per-site verdict."},
+    },
+}
+
+#: One classify_flags classification row (input echo plus the classified-flag reference fields).
+_CLASSIFY_ROW = {
+    "type": "object",
+    "required": ["input"] + sorted(_FLAG_FIELDS),
+    "properties": {
+        "input": {"type": "string", "description": "The flag name exactly as supplied by the caller."},
+        **{name: dict(schema) for name, schema in _FLAG_FIELDS.items()},
+    },
 }
 
 AUDIT_DATA_SCHEMA = {
@@ -202,7 +273,9 @@ AUDIT_DATA_SCHEMA = {
         "handler_addr": dict(_ADDR_OUT),
         "verdict": {"enum": VERDICTS},
         "summary": _STR,
-        "confidence": _STR,
+        "confidence": {"enum": ["high", "medium", "low", "n/a", "indeterminate"],
+                       "description": "Confidence of the handler verdict: high/medium/low for a fired or validated "
+                       "call, n/a = no trusted-attribute consume, indeterminate = a core cap truncated the input."},
         "cwe": {"type": "array", "maxItems": 16, "items": _STR},
         "flagged": {"type": "boolean"},
         "indeterminate": {"type": "boolean"},
@@ -218,7 +291,7 @@ AUDIT_DATA_SCHEMA = {
             "required": SITE_VERDICTS,
             "properties": {verdict: {"type": "integer", "minimum": 0} for verdict in SITE_VERDICTS},
         },
-        "untrusted_attribute_reads": dict(PAGE),
+        "untrusted_attribute_reads": _page(_FINDING_OUT),
     },
 }
 
@@ -226,7 +299,7 @@ CLASSIFY_FLAGS_DATA_SCHEMA = {
     "type": "object",
     "required": ["classified", "identity_count", "section_count", "other_count"],
     "properties": {
-        "classified": dict(PAGE),
+        "classified": _page(_CLASSIFY_ROW),
         "identity_count": {"type": "integer", "minimum": 0},
         "section_count": {"type": "integer", "minimum": 0},
         "other_count": {"type": "integer", "minimum": 0},

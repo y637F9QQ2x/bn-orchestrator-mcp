@@ -61,18 +61,55 @@ INTERFACE = {
         "interface_version": VERSION,
         "transfer_syntax_uuid": GUID,
         "transfer_syntax_version": VERSION,
-        "flags": HEX_OR_NULL,
+        "flags": dict(
+            HEX_OR_NULL,
+            description="The RPC_SERVER_INTERFACE.Flags field as a 0x hex string: the RPC_IF_* flag bitmask "
+            "(for example RPC_IF_AUTOLISTEN, RPC_IF_OLE, RPC_IF_ALLOW_SECURE_ONLY); null when it could not be "
+            "read.",
+        ),
         "dispatch_table_rva": HEX_OR_NULL,
-        "opnum_count": {"type": ["integer", "null"], "minimum": 0},
-        "opnum_count_at_least": {"type": "boolean"},
+        "opnum_count": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "description": "Number of procedures the dispatch table declares (DispatchTableCount); null when "
+            "the dispatch table did not resolve. See opnum_count_at_least.",
+        },
+        "opnum_count_at_least": {
+            "type": "boolean",
+            "description": "When true, opnum_count is a lower bound: DispatchTableCount exceeded the core's "
+            "per-interface opnum cap and was clamped, so the interface has at least opnum_count procedures.",
+        },
         "interpreter_info_rva": HEX_OR_NULL,
         "server_info_dispatch_rva": HEX_OR_NULL,
         "proc_format_string_rva": HEX_OR_NULL,
         "type_format_string_rva": HEX_OR_NULL,
-        "handler_rvas": {"type": "array", "maxItems": MAX_HANDLER_RVAS, "items": HEX_OR_NULL},
-        "handler_count": {"type": "integer", "minimum": 0},
-        "handler_rvas_at_least": {"type": "boolean"},
-        "notes": {"type": "array", "items": {"type": "string"}},
+        "handler_rvas": {
+            "type": "array",
+            "maxItems": MAX_HANDLER_RVAS,
+            "items": HEX_OR_NULL,
+            "description": "RVAs of the per-opnum server-routine handlers as 0x hex strings (null for a slot "
+            "whose pointer did not resolve in the image); at most the first handler_count of them, capped for "
+            "display. See handler_rvas_at_least.",
+        },
+        "handler_count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of handler RVAs the core recovered for this interface; may exceed the length "
+            "of handler_rvas, which is capped for display.",
+        },
+        "handler_rvas_at_least": {
+            "type": "boolean",
+            "description": "When true, handler_rvas is a lower bound: more handler RVAs exist than are listed, "
+            "because a core cap (the per-interface opnum cap or the whole-image handler budget) or this tool's "
+            "per-interface display cap clamped the list.",
+        },
+        "notes": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Per-interface parse diagnostics as short English strings, for example that the "
+            "interface carries no interpreter information (hand-written or stubless stubs) or that its "
+            "interpreter-information pointer does not resolve in this image. Advisory; may be empty.",
+        },
     },
 }
 
@@ -90,17 +127,49 @@ DATA_SCHEMA = {
         "interface_count", "interfaces",
     ],
     "properties": {
-        "arch": {"type": "string"},
-        "pointer_size": {"type": "integer", "enum": [4, 8]},
-        "image_base": HEX_OR_NULL,
-        "ndr32_guid": GUID,
-        "ndr64_guid": GUID,
-        "ndr64_present": {"type": "boolean"},
-        "ndr32_occurrences": {"type": "integer", "minimum": 0},
-        "ndr32_occurrences_at_least": {"type": "boolean"},
-        "ndr64_occurrences": {"type": "integer", "minimum": 0},
-        "ndr64_occurrences_at_least": {"type": "boolean"},
-        "interface_count": {"type": "integer", "minimum": 0},
+        "arch": {
+            "type": "string",
+            "description": "Short architecture name from the PE COFF machine field (for example x86, x64, "
+            "arm64, arm64ec); 'pe-<hex>' when the machine value is unrecognized.",
+        },
+        "pointer_size": {
+            "type": "integer",
+            "enum": [4, 8],
+            "description": "Pointer width of the image in bytes (4 for PE32, 8 for PE32+).",
+        },
+        "image_base": dict(HEX_OR_NULL, description="Preferred load address (ImageBase) as a 0x hex string."),
+        "ndr32_guid": dict(GUID, description="The NDR32 transfer-syntax GUID the scan looks for (a constant)."),
+        "ndr64_guid": dict(GUID, description="The NDR64 transfer-syntax GUID the scan looks for (a constant)."),
+        "ndr64_present": {
+            "type": "boolean",
+            "description": "True when the image contains the NDR64 transfer-syntax GUID, so it negotiates NDR64.",
+        },
+        "ndr32_occurrences": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many times the NDR32 GUID was found in the image. See ndr32_occurrences_at_least.",
+        },
+        "ndr32_occurrences_at_least": {
+            "type": "boolean",
+            "description": "When true, ndr32_occurrences is a lower bound: the NDR32 GUID scan hit its cap, so "
+            "at least that many occurrences exist in the image.",
+        },
+        "ndr64_occurrences": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many times the NDR64 GUID was found in the image. See ndr64_occurrences_at_least.",
+        },
+        "ndr64_occurrences_at_least": {
+            "type": "boolean",
+            "description": "When true, ndr64_occurrences is a lower bound: the NDR64 GUID scan hit its cap, so "
+            "at least that many occurrences exist in the image.",
+        },
+        "interface_count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Total number of RPC_SERVER_INTERFACE records recovered (the full count; interfaces "
+            "is a paginated view of them).",
+        },
         "interfaces": PAGE,
     },
 }
@@ -185,7 +254,9 @@ TOOLS = [
             "opnum count, and the RVAs of the dispatch table, interpreter information, proc and type format "
             "strings and per-opnum handler routines; plus module facts (architecture, pointer size, image "
             "base) and whether the image negotiates the NDR64 transfer syntax. Returns a paginated list of "
-            "interfaces with module-level counts."
+            "interfaces with module-level counts. Any count a cap clamped is paired with an '_at_least' "
+            "boolean: when it is true the paired count is a lower bound and the real value is at least that "
+            "number."
         ),
         requirement=RAW_BYTES,
         input_schema=object_schema(

@@ -81,6 +81,10 @@ PAGE = {
 }
 NULLABLE_INT = {"type": ["integer", "null"], "minimum": 0}
 NULLABLE_STR = {"type": ["string", "null"]}
+INT = {"type": "integer", "minimum": 0}
+NUMBER = {"type": "number"}
+#: Candidate names listed per collision or near miss (the planner caps them at MAX_CANDIDATES).
+CANDIDATE_NAMES = {"type": "array", "maxItems": MAX_CANDIDATES, "items": {"type": "string"}}
 
 SIGNATURES_SCHEMA = {
     "type": "object",
@@ -123,6 +127,20 @@ PARSE_DATA_SCHEMA = {
                         "type": "object",
                         "required": ["name", "offset", "module_length", "crc_length", "local", "collision",
                                      "reference_count"],
+                        "properties": {
+                            "name": {"type": "string", "description": "A name the module (or pattern) defines."},
+                            "offset": {"type": "integer",
+                                       "description": "Byte offset of the name from the module start."},
+                            "module_length": dict(INT, description="Length in bytes of the module pattern (.sig) or "
+                                                  "pattern line (.pat)."),
+                            "crc_length": dict(INT, description="Bytes after the first 32 covered by the module's "
+                                               "CRC16."),
+                            "local": {"type": "boolean", "description": "True for a local (non-public) name."},
+                            "collision": {"type": "boolean",
+                                          "description": "True when this name collides with another module's (.sig "
+                                          "only; always false for .pat)."},
+                            "reference_count": dict(INT, description="Names this module (or pattern) refers to."),
+                        },
                     },
                 },
             },
@@ -149,11 +167,39 @@ IDENTIFY_DATA_SCHEMA = {
         "settings": {
             "type": "object",
             "required": ["min_confidence", "rename_named", "apply_module_names", "verify_references"],
+            "properties": {
+                "min_confidence": {"type": "number", "minimum": 0, "maximum": 1,
+                                   "description": "Least confidence a name needed to be planned."},
+                "rename_named": {"type": "boolean",
+                                 "description": "Whether functions with a non-default name were also renamed."},
+                "apply_module_names": {"type": "boolean",
+                                       "description": "Whether the other public names of a matched module were "
+                                       "applied."},
+                "verify_references": {"type": "boolean",
+                                      "description": "Whether referenced names were checked against the supplied "
+                                      "references and symbols."},
+            },
         },
         "summary": {
             "type": "object",
             "required": ["functions", "scanned", "without_bytes", "matched", "renames", "collisions", "unchanged",
                          "kept", "below_threshold", "dropped", "needs_more_bytes", "reference_passes"],
+            "properties": {
+                "functions": dict(INT, description="Functions supplied in analysis.functions."),
+                "scanned": dict(INT, description="Functions with bytes that were matched against the signatures."),
+                "without_bytes": dict(INT, description="Functions without bytes_hex, which were not matched."),
+                "matched": dict(INT, description="Functions with at least one signature match."),
+                "renames": dict(INT, description="Names planned (the renames page total)."),
+                "collisions": dict(INT, description="Addresses where several modules match (collisions)."),
+                "unchanged": dict(INT, description="Functions already carrying the proposed name."),
+                "kept": dict(INT, description="Functions whose existing non-default name was kept."),
+                "below_threshold": dict(INT, description="Matches below min_confidence (near misses)."),
+                "dropped": dict(INT, description="Module names pointing where no supplied function starts."),
+                "needs_more_bytes": dict(INT, description="Functions supplied with fewer bytes than a module "
+                                         "needs."),
+                "reference_passes": dict(INT, description="Matching passes run (more than 1 when references were "
+                                         "re-checked against planned names)."),
+            },
         },
         "renames": {
             **PAGE,
@@ -163,19 +209,71 @@ IDENTIFY_DATA_SCHEMA = {
                     "items": {
                         "type": "object",
                         "required": ["address", "old_name", "new_name", "confidence", "kind", "matched_at"],
-                        "properties": {"address": HEX, "matched_at": HEX,
-                                       "kind": {"enum": ["signature_match", "module_name"]}},
+                        "properties": {
+                            "address": dict(HEX, description="Function start the name applies to."),
+                            "old_name": {"type": "string", "description": "Current name (often a sub_... default)."},
+                            "new_name": {"type": "string", "description": "Name planned for the function."},
+                            "confidence": dict(NUMBER, description="Match confidence, 0 to 1."),
+                            "kind": {"enum": ["signature_match", "module_name"],
+                                     "description": "signature_match: this function matched a signature; "
+                                     "module_name: named from another public of a matched module."},
+                            "matched_at": dict(HEX, description="Function whose match produced the name."),
+                        },
                     },
                 },
             },
         },
-        "collisions": _capped({"type": "object", "required": ["address", "current_name", "candidates",
-                                                              "candidate_count", "confidence", "reason"]}),
-        "near_misses": _capped({"type": "object", "required": ["address", "current_name", "candidates",
-                                                               "candidate_count", "confidence"]}),
-        "kept": _capped({"type": "object", "required": ["address", "current_name", "proposed_name", "confidence"]}),
-        "dropped": _capped({"type": "object", "required": ["address", "name", "matched_at"]}),
-        "needs_more_bytes": _capped({"type": "object", "required": ["address", "supplied", "needed"]}),
+        "collisions": _capped({"type": "object",
+                               "required": ["address", "current_name", "candidates", "candidate_count",
+                                            "confidence", "reason"],
+                               "properties": {
+                                   "address": dict(HEX, description="Function start with colliding matches."),
+                                   "current_name": dict(NULLABLE_STR, description="Current name; null when the "
+                                                        "function has only a default name."),
+                                   "candidates": dict(CANDIDATE_NAMES, description="Names that match here."),
+                                   "candidate_count": dict(INT, description="Total matching names (candidates may "
+                                                           "be capped)."),
+                                   "confidence": dict(NUMBER, description="Best confidence before the collision "
+                                                      "penalty, 0 to 1."),
+                                   "reason": {"enum": ["collision", "conflict"],
+                                              "description": "collision: several modules match the bytes; "
+                                              "conflict: matched modules name the function differently."},
+                               }}),
+        "near_misses": _capped({"type": "object",
+                                "required": ["address", "current_name", "candidates", "candidate_count",
+                                             "confidence"],
+                                "properties": {
+                                    "address": dict(HEX, description="Function start of the below-threshold match."),
+                                    "current_name": dict(NULLABLE_STR, description="Current name; null when the "
+                                                         "function has only a default name."),
+                                    "candidates": dict(CANDIDATE_NAMES, description="The matched name(s)."),
+                                    "candidate_count": dict(INT, description="Total matched names."),
+                                    "confidence": dict(NUMBER, description="Confidence, below min_confidence, 0 to "
+                                                       "1."),
+                                }}),
+        "kept": _capped({"type": "object",
+                         "required": ["address", "current_name", "proposed_name", "confidence"],
+                         "properties": {
+                             "address": dict(HEX, description="Function start that kept its name."),
+                             "current_name": {"type": "string", "description": "Existing non-default name kept."},
+                             "proposed_name": {"type": "string", "description": "Name the signature proposed."},
+                             "confidence": dict(NUMBER, description="Confidence of the proposed name, 0 to 1."),
+                         }}),
+        "dropped": _capped({"type": "object",
+                            "required": ["address", "name", "matched_at"],
+                            "properties": {
+                                "address": dict(HEX, description="Address a module name pointed at where no "
+                                                "supplied function starts."),
+                                "name": {"type": "string", "description": "Module name that was not applied."},
+                                "matched_at": dict(HEX, description="Function whose match produced the name."),
+                            }}),
+        "needs_more_bytes": _capped({"type": "object",
+                                     "required": ["address", "supplied", "needed"],
+                                     "properties": {
+                                         "address": dict(HEX, description="Function start that needs more bytes."),
+                                         "supplied": dict(INT, description="Bytes supplied in bytes_hex."),
+                                         "needed": dict(INT, description="Bytes a module needs to be verified."),
+                                     }}),
     },
 }
 

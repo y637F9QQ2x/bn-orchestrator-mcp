@@ -223,6 +223,14 @@ NAMES = {"type": "array", "maxItems": MAX_NAMES_PER_STRING, "items": NAME_ITEM}
 OPTIONS = {
     "type": "object",
     "required": ["kinds", "keep_scope", "max_name_length", "max_string_length"],
+    "properties": {
+        "kinds": {"type": "array", "items": {"enum": list(KINDS)},
+                  "description": "The string kinds that were allowed to give a name (sorted)."},
+        "keep_scope": {"type": "boolean", "description": "Whether C++ scopes were kept, joined with ::."},
+        "max_name_length": {"type": "integer", "minimum": 0, "description": "Longest proposed name, in characters."},
+        "max_string_length": {"type": "integer", "minimum": 0,
+                              "description": "Characters of each string that were examined."},
+    },
 }
 
 
@@ -234,7 +242,27 @@ CLASSIFY_DATA_SCHEMA = {
     "type": "object",
     "required": ["results", "summary", "options"],
     "properties": {
-        "results": PAGE,
+        "results": {
+            **PAGE,
+            "properties": {
+                "items": {"type": "array", "items": {
+                    "type": "object",
+                    "required": ["address", "excerpt", "length", "complete", "names", "diagnosis"],
+                    "properties": {
+                        "address": HEX,
+                        "excerpt": {"type": "string",
+                                    "description": "The examined text, cut to the first 200 characters."},
+                        "length": {"type": "integer", "minimum": 0,
+                                   "description": "Length of the original string in characters."},
+                        "complete": {"type": "boolean",
+                                     "description": "False when the string was cut (a prefix of a longer one)."},
+                        "names": NAMES,
+                        "diagnosis": {"type": "string",
+                                      "description": "One-line reading of the string, including why it gives no name."},
+                    },
+                }},
+            },
+        },
         "summary": {
             "type": "object",
             "required": ["strings", "named", "unnamed"],
@@ -322,14 +350,63 @@ RESOLVE_DATA_SCHEMA = {
     "type": "object",
     "required": ["renames", "rejections", "inferred_loggers", "stats", "options"],
     "properties": {
-        "renames": PAGE,
+        "renames": {
+            **PAGE,
+            "properties": {
+                "items": {"type": "array", "items": {
+                    "type": "object",
+                    "required": ["address", "old_name", "new_name", "score", "evidence", "evidence_count",
+                                 "alternatives"],
+                    "properties": {
+                        "address": HEX,
+                        "old_name": {"type": ["string", "null"], "description": "The function's current name, or "
+                                     "null when it is not among analysis.functions (treated as unnamed)."},
+                        "new_name": {"type": "string", "description": "The proposed name."},
+                        "score": {"type": "number",
+                                  "description": "Score of the winning candidate (0-1; higher is stronger)."},
+                        "evidence": {"anyOf": [{"type": "null"}, EVIDENCE],
+                                     "description": "The strongest piece of evidence for the winning name, or null."},
+                        "evidence_count": {"type": "integer", "minimum": 0,
+                                           "description": "Total pieces of evidence for the winning name."},
+                        "alternatives": {
+                            "type": "array", "maxItems": MAX_ALTERNATIVES,
+                            "description": "Other candidate names for this function, best first.",
+                            "items": {
+                                "type": "object",
+                                "required": ["name", "score"],
+                                "properties": {"name": {"type": "string"}, "score": {"type": "number"}},
+                            },
+                        },
+                    },
+                }},
+            },
+        },
         "rejections": {
             "type": "object",
             "required": ["total", "counts", "items"],
             "properties": {
                 "total": {"type": "integer", "minimum": 0},
-                "counts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}},
-                "items": {"type": "array", "maxItems": MAX_REJECTIONS_LISTED},
+                "counts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1},
+                           "description": "Rejection reason (snake_cased) mapped to how many candidates it rejected."},
+                "items": {"type": "array", "maxItems": MAX_REJECTIONS_LISTED, "items": {
+                    "type": "object",
+                    "required": ["address", "name", "score", "reason", "meaning", "winner"],
+                    "properties": {
+                        "address": dict(NULLABLE_HEX, description="Function the candidate was for; null when the "
+                                        "candidate itself was malformed."),
+                        "name": {"type": "string", "description": "The rejected candidate name."},
+                        "score": {"type": "number", "description": "Score of the rejected candidate."},
+                        "reason": {
+                            "enum": ["conflict", "tie", "ambiguous", "competing_names", "shared_name", "superseded",
+                                     "name_taken", "already_named", "below_threshold", "duplicate", "invalid_name",
+                                     "invalid", "limit"],
+                            "description": "Why the candidate was not used (the rejection reason, snake_cased).",
+                        },
+                        "meaning": {"type": "string", "description": "Human-readable explanation of the reason."},
+                        "winner": dict(NULLABLE_HEX, description="Address that won the name for conflict/tie "
+                                       "rejections; null otherwise."),
+                    },
+                }},
             },
         },
         "inferred_loggers": {
@@ -338,7 +415,11 @@ RESOLVE_DATA_SCHEMA = {
             "items": {
                 "type": "object",
                 "required": ["address", "name", "callers", "description"],
-                "properties": {"address": HEX, "name": {"type": "string"}, "callers": {"type": "integer"}},
+                "properties": {"address": HEX, "name": {"type": "string"},
+                               "callers": {"type": "integer", "minimum": 0,
+                                           "description": "How many call sites were judged logging calls."},
+                               "description": {"type": "string",
+                                               "description": "Why this function is judged a logging function."}},
             },
         },
         "stats": {
@@ -356,6 +437,14 @@ RESOLVE_DATA_SCHEMA = {
                 "xrefs_ignored",
                 "truncated",
             ],
+            "properties": dict(
+                {name: {"type": "integer", "minimum": 0} for name in [
+                    "strings_supplied", "strings_in_code_sections", "string_records", "strings_used", "candidates",
+                    "functions_with_candidates", "referencing_functions", "call_sites_examined", "log_functions",
+                    "xrefs_ignored"]},
+                truncated={"type": "boolean",
+                           "description": "Whether the core stopped collecting candidates at one of its limits."},
+            ),
         },
         "options": {
             "type": "object",
@@ -372,6 +461,31 @@ RESOLVE_DATA_SCHEMA = {
                 "infer_log_functions",
                 "follow_data_refs",
             ],
+            "properties": {
+                "kinds": {"type": "array", "items": {"enum": list(KINDS)},
+                          "description": "The string kinds that were allowed to give a name (sorted)."},
+                "keep_scope": {"type": "boolean", "description": "Whether C++ scopes were kept, joined with ::."},
+                "max_name_length": {"type": "integer", "minimum": 0,
+                                    "description": "Longest proposed name, in characters."},
+                "max_string_length": {"type": "integer", "minimum": 0,
+                                      "description": "Characters of each string that were examined."},
+                "threshold": {"type": "number", "minimum": 0, "maximum": 1,
+                              "description": "Lowest score that became a rename."},
+                "margin": {"type": "number", "minimum": 0, "maximum": 1,
+                           "description": "A function whose best two names scored within this margin was left alone."},
+                "max_claimants": {"type": "integer", "minimum": 1,
+                                  "description": "A name claimed by more functions than this was treated as a "
+                                  "module or class tag and not used."},
+                "max_refs_per_string": {"type": "integer", "minimum": 1,
+                                        "description": "Strings referenced by more functions than this were ignored."},
+                "detect_log_calls": {"type": "boolean",
+                                     "description": "Whether call sites were used to find logging/assertion calls."},
+                "infer_log_functions": {"type": "boolean",
+                                        "description": "Whether unnamed logging functions were inferred."},
+                "follow_data_refs": {"type": "boolean",
+                                     "description": "Whether strings reached only through data structures were "
+                                     "credited."},
+            },
         },
     },
 }

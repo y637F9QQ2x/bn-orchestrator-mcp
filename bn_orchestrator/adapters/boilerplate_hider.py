@@ -265,12 +265,22 @@ ITEM_SCHEMA = {
         "index": {"type": "integer", "minimum": 0},
         "address": NULLABLE_HEX,
         "depth": {"type": "integer", "minimum": 0},
-        "pattern": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"},
-        "role": {"type": "string"},
+        "pattern": {"type": "string", "enum": list(ALL_PATTERNS),
+                    "description": "The boilerplate pattern that recognised the statement "
+                    "(see boilerplate-hider.list_patterns)."},
+        "role": {"type": "string",
+                 "description": "The statement's function within its pattern. The recognizer role set is closed: "
+                 "cookie setup, cookie check, failure path (MSVC_GS); canary load, canary check, failure call "
+                 "(GCC_STACK_PROTECTOR); check call, dispatch call (CFG); probe call, probe check (CHKSTK); "
+                 "prolog helper (MSVC_EH_PROLOG); stack check (MSVC_RTC); and declaration (a declaration used only "
+                 "by hidden statements)."},
         "text": {"type": "string", "maxLength": MAX_ITEM_TEXT},
         "text_truncated": {"type": "boolean"},
         "hidden": {"type": "boolean"},
-        "reason": {"type": ["string", "null"]},
+        "reason": {"type": ["string", "null"],
+                   "description": "When hidden is false, why the match stays visible (a compiler runtime routine, "
+                   "a value real code also uses, the CFG dispatch call, or a listing-consistency rule); null when "
+                   "the statement is hidden."},
     },
 }
 
@@ -349,6 +359,18 @@ SCAN_DATA_SCHEMA = {
                 "functions_skipped", "functions_skipped_runtime", "functions_failed", "hidden_statements",
                 "hidden_per_pattern", "functions_per_pattern",
             ],
+            "properties": {
+                "functions_supplied": {"type": "integer", "minimum": 0, "description": "Functions given in the request."},
+                "functions": {"type": "integer", "minimum": 0, "description": "Functions reported on (those not cut off by a stop)."},
+                "functions_analysed": {"type": "integer", "minimum": 0, "description": "Functions analysed, not skipped or failed."},
+                "functions_with_hidden": {"type": "integer", "minimum": 0, "description": "Functions with at least one hidden statement."},
+                "functions_skipped": {"type": "integer", "minimum": 0, "description": "Functions skipped (runtime routine or too many statements)."},
+                "functions_skipped_runtime": {"type": "integer", "minimum": 0, "description": "Functions skipped as compiler runtime routines."},
+                "functions_failed": {"type": "integer", "minimum": 0, "description": "Functions that could not be analysed."},
+                "hidden_statements": {"type": "integer", "minimum": 0, "description": "Total hidden statements over all functions."},
+                "hidden_per_pattern": dict(COUNTS, description="Hidden statements per pattern name."),
+                "functions_per_pattern": dict(COUNTS, description="Functions with a hidden statement, per pattern name."),
+            },
         },
         "functions": dict(PAGE, properties={"items": {"type": "array", "items": FUNCTION_SUMMARY_SCHEMA}}),
         "hint": {"type": ["string", "null"]},

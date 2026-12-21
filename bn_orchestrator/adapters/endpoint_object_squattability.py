@@ -177,17 +177,49 @@ ANALYSIS_SCHEMA = object_schema(
 # output schema
 # ---------------------------------------------------------------------------
 
+#: The complete closed value set of a row's ``kind`` field. A row comes from one of two classifiers: the
+#: object classifier (endpoint_object_squattability.core.objsites) sets ``kind`` to the ObjSite kind, one of
+#: OBJECT_KINDS; the endpoint classifier (core.regsites.classify_registrations) emits a row only for an
+#: endpoint-mapper registration, so the sole endpoint kinds that reach a row are ``ep_register``
+#: (RpcEpRegister) and ``ep_register_no_replace`` (RpcEpRegisterNoReplace).
+ROW_KINDS = list(OBJECT_KINDS) + ["ep_register", "ep_register_no_replace"]
+
 _ROW_OUT = {
     "type": "object",
     "required": ["category", "severity", "surface", "message", "addr", "api", "kind"],
     "properties": {
-        "category": {"enum": CATEGORIES},
-        "severity": {"enum": SEVERITIES},
-        "surface": {"enum": SURFACES},
-        "message": {"type": "string"},
-        "addr": dict(_HEXADDR_OR_NULL),
-        "api": {"type": "string"},
-        "kind": {"type": "string"},
+        "category": {"enum": CATEGORIES, "description": "Which first-writer posture this row reports."},
+        "severity": {
+            "enum": SEVERITIES,
+            "description": "Row severity (high, medium or low); rows are returned high first. An inferred "
+            "EPM-dynamic verdict is medium and an unresolved-operand review row is low.",
+        },
+        "surface": {
+            "enum": SURFACES,
+            "description": "The surface the row belongs to: 'endpoint' (an RPC endpoint registration) or "
+            "'object' (a named-object creation site).",
+        },
+        "message": {
+            "type": "string",
+            "description": "A single-line human-readable explanation of why the site is first-writer "
+            "squattable, naming the site and the operand that drove the verdict.",
+        },
+        "addr": dict(
+            _HEXADDR_OR_NULL,
+            description="Address of the call site this row names, as a 0x hex string; null when the row names "
+            "no address.",
+        ),
+        "api": {
+            "type": "string",
+            "description": "Callee label of the site (for example RpcEpRegister or CreateNamedPipeW), as "
+            "supplied in the analysis.",
+        },
+        "kind": {
+            "enum": ROW_KINDS,
+            "description": "The object kind when surface=object (one of pipe, port, event, mutex, section, "
+            "semaphore, timer, job, other) or the RPC registration kind when surface=endpoint (ep_register for "
+            "RpcEpRegister, ep_register_no_replace for RpcEpRegisterNoReplace).",
+        },
     },
 }
 

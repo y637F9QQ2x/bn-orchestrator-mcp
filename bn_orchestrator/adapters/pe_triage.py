@@ -111,9 +111,14 @@ def _closed(properties: Dict[str, Any]) -> Dict[str, Any]:
     return {"type": "object", "required": sorted(properties), "properties": properties}
 
 
+#: The closed set of detection categories (pe_triage.core.sigdata CATEGORIES).
+CATEGORIES = ["packer", "protector", "compiler", "installer", "bundler", "tool", "user"]
+
 DETECTION = _closed({
     "name": {"type": "string"},
-    "category": {"type": "string"},
+    "category": {"enum": CATEGORIES,
+                 "description": "Kind of signature that matched: packer, protector, compiler, installer, bundler, "
+                 "tool, or user (a match from the supplied signature_path)."},
     "confidence": {"type": "number", "minimum": 0, "maximum": 1},
     "evidence": {"type": "array", "maxItems": MAX_EVIDENCE, "items": {"type": "string"}},
 })
@@ -136,6 +141,50 @@ PROBLEMS = {"type": "array", "maxItems": MAX_PROBLEMS, "items": {"type": "string
 VERSION_STRINGS = {"type": "array", "maxItems": MAX_VERSION_STRINGS,
                    "items": _closed({"key": {"type": "string"}, "value": {"type": "string"}})}
 
+#: The scan's overlay summary (pe-triage.scan _scan), or null when the file has no overlay.
+OVERLAY_SCHEMA = {
+    "type": ["object", "null"],
+    "required": ["file_offset", "size", "type", "unexplained_bytes", "explained_by"],
+    "properties": {
+        "file_offset": dict(COUNT, description="File offset where the overlay (data after the last section) begins."),
+        "size": dict(COUNT, description="Size of the overlay in bytes."),
+        "type": dict(NULLABLE_STRING, description="Detected overlay structure, or null when unrecognized."),
+        "unexplained_bytes": dict(COUNT, description="Overlay bytes not attributed to a known structure."),
+        "explained_by": {"type": "array", "maxItems": MAX_OVERLAY_PARTS, "items": {"type": "string"},
+                         "description": "Names of the structures that account for part of the overlay."},
+    },
+    "description": "The file's overlay (bytes after the last section), or null when there is none.",
+}
+
+#: The scan's Rich-header summary (pe-triage.scan _scan), or null when the file has no Rich header.
+SCAN_RICH_SCHEMA = {
+    "type": ["object", "null"],
+    "required": ["file_offset", "key", "checksum_valid", "padding_valid", "richhash", "entries"],
+    "properties": {
+        "file_offset": dict(COUNT, description="File offset of the Rich header."),
+        "key": dict(HEX, description="The XOR key the header is masked with."),
+        "checksum_valid": {"type": "boolean", "description": "True when the stored checksum matches the computed one."},
+        "padding_valid": {"type": "boolean", "description": "True when the pre-header padding is intact."},
+        "richhash": {"type": ["string", "null"], "pattern": "^[0-9a-f]{32}$",
+                     "description": "Rich-header hash (as pefile/VirusTotal compute it), or null when absent."},
+        "entries": dict(COUNT, description="Number of tool records in the header (see pe-triage.parse_rich_header)."),
+    },
+    "description": "Summary of the Microsoft linker's Rich header, or null when there is none.",
+}
+
+#: The scan's CLR/.NET summary (pe-triage.scan _scan), or null when the file carries no CLR metadata.
+CLR_SCHEMA = {
+    "type": ["object", "null"],
+    "required": ["runtime_version", "metadata_version", "flags", "problem"],
+    "properties": {
+        "runtime_version": dict(NULLABLE_STRING, description="CLR runtime version string, or null when absent."),
+        "metadata_version": dict(NULLABLE_STRING, description="CLR metadata version string, or null when absent."),
+        "flags": dict(FLAG_NAMES, description="Names of the COM descriptor (COR) flags that are set."),
+        "problem": dict(NULLABLE_STRING, description="Reason the CLR header could not be parsed, or null when fine."),
+    },
+    "description": "The .NET/CLR header summary, or null when the file is not a managed assembly.",
+}
+
 SCAN_SCHEMA = _closed({
     "file": _closed({
         "name": {"type": "string"},
@@ -155,7 +204,10 @@ SCAN_SCHEMA = _closed({
         "entry_point_rva": HEX,
         "entry_section": NULLABLE_STRING,
         "entry_hops": {"type": "array", "maxItems": MAX_ENTRY_HOPS,
-                       "items": _closed({"target_rva": HEX, "kind": {"type": "string"}})},
+                       "items": _closed({"target_rva": HEX,
+                                         "kind": {"type": "string",
+                                                  "description": "The transfer that was followed at this hop, for "
+                                                  "example 'jmp rel32', 'push imm32; ret' or 'jmp [pointer]'."}})},
         "size_of_image": COUNT,
         "timestamp": COUNT,
         "timestamp_text": {"type": "string"},
@@ -166,12 +218,12 @@ SCAN_SCHEMA = _closed({
         "dll_flags": FLAG_NAMES,
         "pdb_path": NULLABLE_STRING,
         "dotnet": {"type": "boolean"},
-        "clr": {"type": ["object", "null"]},
+        "clr": CLR_SCHEMA,
     }),
     "imports": _closed({"dlls": COUNT, "functions": COUNT, "delay_dlls": COUNT, "delay_functions": COUNT}),
     "exports": _closed({"dll_name": NULLABLE_STRING, "count": COUNT, "forwarded": COUNT}),
-    "overlay": {"type": ["object", "null"]},
-    "rich": {"type": ["object", "null"]},
+    "overlay": OVERLAY_SCHEMA,
+    "rich": SCAN_RICH_SCHEMA,
     "version_info": VERSION_STRINGS,
     "manifest_execution_level": NULLABLE_STRING,
     "resources": _closed({
@@ -183,7 +235,9 @@ SCAN_SCHEMA = _closed({
             "rva": HEX,
             "size": COUNT,
             "entropy": {"type": "number", "minimum": 0, "maximum": 8},
-            "kind": NULLABLE_STRING,
+            "kind": {"type": ["string", "null"], "enum": ["PE image", "high entropy", None],
+                     "description": "Notable trait of the resource: 'PE image' (starts with an embedded PE), "
+                     "'high entropy' (likely packed or encrypted), or null when neither."},
         })},
     }),
     "certificates": {"type": "array", "maxItems": MAX_CERTIFICATES, "items": _closed({

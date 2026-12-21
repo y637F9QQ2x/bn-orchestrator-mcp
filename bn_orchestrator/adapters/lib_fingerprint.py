@@ -104,7 +104,11 @@ HIT_SCHEMA = {
     "type": "object",
     "required": ["kind", "address_space", "address", "file_offset", "length", "text", "encoding"],
     "properties": {
-        "kind": {"enum": ["version", "string", "constant", "buildinfo", "path", "symbol", "identifier"]},
+        "kind": {"enum": ["version", "string", "constant", "buildinfo", "path", "symbol", "identifier"],
+                 "description": "The kind of evidence this hit is: 'version' a version banner, 'string' a "
+                 "characteristic string, 'constant' a lookup-table constant (such as an AES S-box), 'buildinfo' Go "
+                 "build information, 'path' a build or source path, 'symbol' a matched symbol name, 'identifier' "
+                 "another identifying token."},
         "address_space": {"enum": ["virtual", "file"]},
         "address": NULLABLE_HEX,
         "file_offset": {"type": ["integer", "null"], "minimum": 0},
@@ -176,6 +180,21 @@ SETTINGS_SCHEMA = {
         "min_confidence", "min_string_hits", "min_symbol_hits", "constants_alone", "wide_strings",
         "source_paths", "go_buildinfo", "rust_crates", "max_scan_mib",
     ],
+    "properties": {
+        "min_confidence": {"type": "number", "minimum": 0, "maximum": 1,
+                           "description": "Effective minimum confidence (0-1); matches below it were hidden."},
+        "min_string_hits": {"type": "integer", "minimum": 1,
+                            "description": "Distinct characteristic strings a string-only match needed."},
+        "min_symbol_hits": {"type": "integer", "minimum": 1,
+                            "description": "Distinct matching symbol names a symbol-only match needed."},
+        "constants_alone": {"type": "boolean",
+                            "description": "Whether a library seen only through lookup-table constants was reported."},
+        "wide_strings": {"type": "boolean", "description": "Whether UTF-16LE text was also searched."},
+        "source_paths": {"type": "boolean", "description": "Whether versions were read from build/source paths."},
+        "go_buildinfo": {"type": "boolean", "description": "Whether Go build information was decoded."},
+        "rust_crates": {"type": "boolean", "description": "Whether Rust crates were reported."},
+        "max_scan_mib": {"type": "integer", "minimum": 1, "description": "MiB of the file the scan was limited to."},
+    },
 }
 
 NOTES_SCHEMA = {"type": "array", "maxItems": MAX_NOTES + 8, "items": {"type": "string"}}
@@ -263,6 +282,9 @@ SIGNATURE_ITEM_SCHEMA = {
             "type": "object",
             "required": ["version_patterns", "error_strings", "constants", "symbols", "symbol_prefixes",
                          "path_names"],
+            "properties": {name: COUNT for name in ["version_patterns", "error_strings", "constants", "symbols",
+                                                     "symbol_prefixes", "path_names"]},
+            "description": "How many of each kind of evidence identify this signature (counts, not the values).",
         },
         "version_symbols": {"type": "array", "items": {"type": "string"}},
         "supersedes": {"type": "array", "maxItems": MAX_SUPERSEDES, "items": {"type": "string"}},

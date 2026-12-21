@@ -80,34 +80,109 @@ MAX_BUILD_QUERY = 128
 
 HEX = {"type": "string", "pattern": "^0x[0-9a-f]+$"}
 NULLABLE_HEX = {"type": ["string", "null"], "pattern": "^0x[0-9a-f]+$"}
-PAGE = {
-    "type": "object",
-    "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"],
-}
+#: Lowercase hex digits, as ``bytes.hex()`` emits for a byte preview (an even number, possibly empty).
+HEX_DIGITS_PATTERN = "^[0-9a-f]*$"
+_PAGE_KEYS = ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"]
+
+
+def _page_schema(item: Dict[str, Any]) -> Dict[str, Any]:
+    """The uniform envelope page ({items, total, offset, limit, returned, truncated, next_offset}) whose
+    ``items`` are ``item`` objects."""
+    return {
+        "type": "object",
+        "required": list(_PAGE_KEYS),
+        "properties": {
+            "items": {"type": "array", "items": item, "description": "The items on this page."},
+            "total": {"type": "integer", "minimum": 0, "description": "Total number of items across all pages."},
+            "offset": {"type": "integer", "minimum": 0, "description": "Index of the first item on this page."},
+            "limit": {"type": "integer", "minimum": 1, "description": "Page size that was applied."},
+            "returned": {"type": "integer", "minimum": 0, "description": "Number of items on this page."},
+            "truncated": {"type": "boolean",
+                          "description": "True when items before offset, or after this page, were not returned."},
+            "next_offset": {"type": ["integer", "null"], "minimum": 0,
+                            "description": "Offset to request the next page, or null when this is the last page."},
+        },
+    }
+
+
 NUMBERING_VALUES = ["x64", "wow64", "x86"]
 ARCH_VALUES = ["x64", "x86"]
+#: The complete set of stub kinds the core reports (syscall_resolver.core.stubs KIND_* constants).
+KIND_VALUES = ["direct", "indirect", "hooked", "dynamic", "hells_gate", "sysenter", "int2e", "wow64"]
 SYSCALL_NAME = {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,255}$"}
+
+#: The analysed file's identity ({name, format}); format is the loader's container detection.
+FILE = {
+    "type": "object",
+    "required": ["name", "format"],
+    "properties": {
+        "name": {"type": "string", "description": "File name (basename) of the analysed file."},
+        "format": {"type": "string",
+                   "description": "Container format the loader detected (for example 'pe', 'raw' or 'empty')."},
+    },
+}
+
+#: One SSN-table source the database was built from (syscall_resolver._table_database).
+SOURCE = {
+    "type": "object",
+    "required": ["kind", "name", "builds", "entries", "detail"],
+    "properties": {
+        "kind": {"enum": ["file"], "description": "Where the SSN table came from; always 'file' here."},
+        "name": {"type": "string", "description": "File name the SSN table was read from."},
+        "builds": {"type": "integer", "minimum": 0, "description": "Number of Windows builds the source contributed."},
+        "entries": {"type": "integer", "minimum": 0, "description": "Total SSN entries across the source's builds."},
+        "detail": {"type": "string",
+                   "description": "Human-readable summary of the source (version, numbering, method)."},
+    },
+}
+
+#: The build support behind one name or SSN (syscall_resolver._builds_listing): a count plus a capped list of ids.
+_BUILDS_LISTING_PROPERTIES = {
+    "build_count": {"type": "integer", "minimum": 0, "description": "Number of builds that agree on this mapping."},
+    "builds": {"type": "array", "maxItems": MAX_BUILDS_LISTED, "items": {"type": "string"},
+               "description": f"Build ids that agree (at most {MAX_BUILDS_LISTED}; build_count gives the full count)."},
+}
 
 FINDING = {
     "type": "object",
     "required": ["address", "region", "file_offset", "kind", "ssn", "name", "names", "names_total", "ambiguous",
                  "confidence", "table_arch", "agreeing_builds", "detail", "bytes", "annotation"],
     "properties": {
-        "address": HEX,
-        "region": {"type": "string"},
-        "file_offset": {"type": ["integer", "null"], "minimum": 0},
-        "kind": {"type": "string"},
-        "ssn": {"type": ["integer", "null"], "minimum": 0, "maximum": MAX_SSN},
-        "name": {"type": ["string", "null"]},
-        "names": {"type": "array", "maxItems": MAX_NAMES, "items": {"type": "string"}},
-        "names_total": {"type": "integer", "minimum": 0},
-        "ambiguous": {"type": "boolean"},
-        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-        "table_arch": {"type": ["string", "null"], "enum": NUMBERING_VALUES + [None]},
-        "agreeing_builds": {"type": "integer", "minimum": 0},
-        "detail": {"type": "string"},
-        "bytes": {"type": "object", "required": ["hex", "size", "truncated"]},
-        "annotation": {"type": "string"},
+        "address": dict(HEX, description="Virtual address of the stub."),
+        "region": {"type": "string", "description": "Name of the scanned region the stub was found in."},
+        "file_offset": {"type": ["integer", "null"], "minimum": 0,
+                        "description": "File offset of the stub, or null when the bytes have no file backing."},
+        "kind": {"enum": KIND_VALUES,
+                 "description": "Stub kind: direct/indirect syscall, hooked ntdll stub, dynamic (run-time SSN), "
+                 "hells_gate (SSN resolver), or the x86 gates sysenter/int2e/wow64."},
+        "ssn": {"type": ["integer", "null"], "minimum": 0, "maximum": MAX_SSN,
+                "description": "System service number of the stub, or null when it is computed at run time."},
+        "name": {"type": ["string", "null"],
+                 "description": "Best candidate name for the SSN, or null when unresolved or no table was given."},
+        "names": {"type": "array", "maxItems": MAX_NAMES, "items": {"type": "string"},
+                  "description": f"Candidate names for the SSN (at most {MAX_NAMES}; names_total is the full count)."},
+        "names_total": {"type": "integer", "minimum": 0, "description": "Total number of candidate names."},
+        "ambiguous": {"type": "boolean", "description": "True when the SSN names differ across the table's builds."},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1,
+                       "description": "Heuristic confidence of the match, 0..1 (higher is stronger)."},
+        "table_arch": {"type": ["string", "null"], "enum": NUMBERING_VALUES + [None],
+                       "description": "SSN numbering of the table the name came from, or null when unresolved."},
+        "agreeing_builds": {"type": "integer", "minimum": 0,
+                            "description": "Number of table builds that agree on the resolved name."},
+        "detail": {"type": "string", "description": "Short description of the decoded stub (the matched instruction)."},
+        "bytes": {
+            "type": "object",
+            "required": ["hex", "size", "truncated"],
+            "properties": {
+                "hex": {"type": "string", "pattern": HEX_DIGITS_PATTERN,
+                        "description": "First bytes of the stub as lowercase hex."},
+                "size": {"type": "integer", "minimum": 0, "description": "Total size of the matched bytes."},
+                "truncated": {"type": "boolean", "description": "True when hex shows only a prefix of the bytes."},
+            },
+            "description": "A short preview of the matched instruction bytes.",
+        },
+        "annotation": {"type": "string",
+                       "description": "The comment line the plugin would place at the stub in Binary Ninja."},
     },
 }
 
@@ -115,10 +190,11 @@ REGION = {
     "type": "object",
     "required": ["name", "address", "size", "file_offset"],
     "properties": {
-        "name": {"type": "string"},
-        "address": HEX,
-        "size": {"type": "integer", "minimum": 0},
-        "file_offset": {"type": ["integer", "null"], "minimum": 0},
+        "name": {"type": "string", "description": "Name of the scanned region (a PE section name, or 'file')."},
+        "address": dict(HEX, description="Virtual address of the region's first byte."),
+        "size": {"type": "integer", "minimum": 0, "description": "Number of bytes scanned in the region."},
+        "file_offset": {"type": ["integer", "null"], "minimum": 0,
+                        "description": "File offset of the region, or null when the bytes have no file backing."},
     },
 }
 
@@ -126,11 +202,16 @@ DATABASE = {
     "type": "object",
     "required": ["builds", "entries", "build_filter", "selected_builds", "sources"],
     "properties": {
-        "builds": {"type": "integer", "minimum": 0},
-        "entries": {"type": "integer", "minimum": 0},
-        "build_filter": {"type": ["string", "null"]},
-        "selected_builds": {"type": "integer", "minimum": 0},
-        "sources": {"type": "array", "maxItems": 1},
+        "builds": {"type": "integer", "minimum": 0,
+                   "description": "Total number of Windows builds in the loaded SSN database."},
+        "entries": {"type": "integer", "minimum": 0,
+                    "description": "Total number of SSN entries across all builds."},
+        "build_filter": {"type": ["string", "null"],
+                         "description": "The build filter that was applied, or null when every build was used."},
+        "selected_builds": {"type": "integer", "minimum": 0,
+                            "description": "Number of builds selected after the filter."},
+        "sources": {"type": "array", "maxItems": 1, "items": SOURCE,
+                    "description": "The SSN-table sources the database was built from (at most one here)."},
     },
 }
 
@@ -138,30 +219,50 @@ SUMMARY = {
     "type": "object",
     "required": ["findings", "by_kind", "resolved", "unresolved", "runtime_ssn", "ambiguous"],
     "properties": {
-        "findings": {"type": "integer", "minimum": 0},
-        "by_kind": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}},
-        "resolved": {"type": "integer", "minimum": 0},
-        "unresolved": {"type": "integer", "minimum": 0},
-        "runtime_ssn": {"type": "integer", "minimum": 0},
-        "ambiguous": {"type": "integer", "minimum": 0},
+        "findings": {"type": "integer", "minimum": 0, "description": "Total number of stubs found."},
+        "by_kind": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1},
+                    "description": "Count of findings per kind, keyed by the stub kind (see a finding's 'kind')."},
+        "resolved": {"type": "integer", "minimum": 0, "description": "Stubs whose SSN was named from the table."},
+        "unresolved": {"type": "integer", "minimum": 0,
+                       "description": "Stubs with a known SSN that no selected build of the table names."},
+        "runtime_ssn": {"type": "integer", "minimum": 0,
+                        "description": "Stubs whose SSN is computed at run time (no static SSN)."},
+        "ambiguous": {"type": "integer", "minimum": 0,
+                      "description": "Stubs whose SSN maps to different names across builds."},
     },
 }
+
+#: machine is image.arch: "x64", "x86", or null for a PE whose machine is neither (scanned as the requested arch).
+_IMAGE = {
+    "type": ["object", "null"],
+    "required": ["machine", "image_base", "base", "mapped", "executable_only"],
+    "properties": {
+        "machine": {"type": ["string", "null"], "enum": ARCH_VALUES + [None],
+                    "description": "The PE machine as an architecture (x64/x86), or null for a non-x64/x86 machine."},
+        "image_base": dict(HEX, description="The PE's preferred image base."),
+        "base": dict(HEX, description="Base address the sections were scanned at (the supplied base or image_base)."),
+        "mapped": {"type": "boolean", "description": "True when the PE was read as a mapped memory image."},
+        "executable_only": {"type": "boolean", "description": "True when only executable sections were scanned."},
+    },
+    "description": "PE image facts, or null when the input was a raw code blob (not a PE).",
+}
+_ARCH = {"enum": ARCH_VALUES, "description": "Architecture the code was scanned as (x64 or x86)."}
+_MIN_CONFIDENCE = {"type": "number", "minimum": 0, "maximum": 1,
+                   "description": "Confidence floor that was applied; findings below it were dropped."}
 
 SCAN_DATA_SCHEMA = {
     "type": "object",
     "required": ["file", "arch", "image", "regions", "database", "min_confidence", "summary", "findings"],
     "properties": {
-        "file": {"type": "object", "required": ["name", "format"]},
-        "arch": {"enum": ARCH_VALUES},
-        "image": {
-            "type": ["object", "null"],
-            "required": ["machine", "image_base", "base", "mapped", "executable_only"],
-        },
-        "regions": {"type": "array", "maxItems": MAX_SECTIONS, "items": REGION},
+        "file": FILE,
+        "arch": _ARCH,
+        "image": _IMAGE,
+        "regions": {"type": "array", "maxItems": MAX_SECTIONS, "items": REGION,
+                    "description": "The regions that were scanned (PE sections at their virtual addresses)."},
         "database": DATABASE,
-        "min_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "min_confidence": _MIN_CONFIDENCE,
         "summary": SUMMARY,
-        "findings": PAGE,
+        "findings": _page_schema(FINDING),
     },
 }
 
@@ -169,16 +270,61 @@ SCAN_REGIONS_DATA_SCHEMA = {
     "type": "object",
     "required": ["arch", "regions", "database", "min_confidence", "summary", "findings"],
     "properties": {
-        "arch": {"enum": ARCH_VALUES},
-        "regions": {"type": "array", "maxItems": MAX_BN_REGIONS, "items": REGION},
+        "arch": _ARCH,
+        "regions": {"type": "array", "maxItems": MAX_BN_REGIONS, "items": REGION,
+                    "description": "The supplied byte ranges that were scanned."},
         "database": DATABASE,
-        "min_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "min_confidence": _MIN_CONFIDENCE,
         "summary": SUMMARY,
-        "findings": PAGE,
+        "findings": _page_schema(FINDING),
     },
 }
 
-_LIMITED_LIST = {"type": "array", "maxItems": MAX_DETAIL_ITEMS}
+
+def _capped_group(item: Dict[str, Any]) -> Dict[str, Any]:
+    """A {total, items} group whose ``items`` list is capped at MAX_DETAIL_ITEMS (total gives the full count)."""
+    return {
+        "type": "object",
+        "required": ["total", "items"],
+        "properties": {
+            "total": {"type": "integer", "minimum": 0, "description": "Total number of entries before the cap."},
+            "items": {"type": "array", "maxItems": MAX_DETAIL_ITEMS, "items": item,
+                      "description": f"The first {MAX_DETAIL_ITEMS} entries."},
+        },
+    }
+
+
+#: An export whose decoded SSN differs from its sorted-Zw position (name, both SSNs); syscall_dll.mismatches.
+_MISMATCH = {
+    "type": "object",
+    "required": ["name", "sorted_ssn", "stub_ssn"],
+    "properties": {
+        "name": {"type": "string", "description": "Export name that disagrees."},
+        "sorted_ssn": {"type": "integer", "minimum": 0, "description": "SSN from the Zw* address order."},
+        "stub_ssn": {"type": "integer", "minimum": 0, "description": "SSN decoded from the stub (the one used)."},
+    },
+}
+
+#: Two exports that decode to one SSN (the SSN, the kept and dropped names); syscall_dll.conflicts.
+_CONFLICT = {
+    "type": "object",
+    "required": ["ssn", "kept", "dropped"],
+    "properties": {
+        "ssn": {"type": "integer", "minimum": 0, "maximum": MAX_SSN, "description": "The SSN two exports decode to."},
+        "kept": {"type": "string", "description": "The name kept for the SSN."},
+        "dropped": {"type": "string", "description": "The name dropped for the SSN."},
+    },
+}
+
+#: One {ssn, name} row of a parsed SSN table (syscall_resolver._parse_ssn_table).
+_SSN_ENTRY = {
+    "type": "object",
+    "required": ["ssn", "name"],
+    "properties": {
+        "ssn": {"type": "integer", "minimum": 0, "maximum": MAX_SSN, "description": "The system service number."},
+        "name": {"type": "string", "description": "The Nt*/Zw* name mapped to the SSN."},
+    },
+}
 
 SSN_TABLE_DATA_SCHEMA = {
     "type": "object",
@@ -186,32 +332,81 @@ SSN_TABLE_DATA_SCHEMA = {
                  "method", "decoded_stubs", "stub_kinds", "filled_from_sorted", "mismatches", "conflicts",
                  "ssns"],
     "properties": {
-        "file": {"type": "object", "required": ["name", "format"]},
-        "syscall_table_found": {"type": "boolean"},
-        "dll_name": {"type": ["string", "null"]},
-        "file_version": {"type": ["string", "null"]},
-        "build_id": {"type": "string"},
-        "numbering": {"enum": NUMBERING_VALUES},
-        "machine": {"enum": ARCH_VALUES},
-        "method": {"enum": ["stubs", "stubs+sorted-zw", "sorted-zw", "none"]},
-        "decoded_stubs": {"type": "integer", "minimum": 0},
-        "stub_kinds": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}},
-        "filled_from_sorted": {
-            "type": "object",
-            "required": ["total", "items"],
-            "properties": {"total": {"type": "integer", "minimum": 0}, "items": _LIMITED_LIST},
+        "file": FILE,
+        "syscall_table_found": {"type": "boolean",
+                                "description": "True when the file yielded an SSN table (is a syscall DLL)."},
+        "dll_name": {"type": ["string", "null"],
+                     "description": "Internal DLL name from the export directory, or null when absent."},
+        "file_version": {"type": ["string", "null"],
+                         "description": "File version from the version resource, or null when absent."},
+        "build_id": {"type": "string", "description": "Build id derived for the table (version plus numbering)."},
+        "numbering": {"enum": NUMBERING_VALUES,
+                      "description": "SSN numbering of the table: x64, wow64 or x86."},
+        "machine": {"enum": ARCH_VALUES, "description": "The DLL's PE machine as an architecture (x64 or x86)."},
+        "method": {"enum": ["stubs", "stubs+sorted-zw", "sorted-zw", "none"],
+                   "description": "How SSNs were obtained: decoded stubs, stubs plus sorted-Zw fill-in, "
+                   "sorted-Zw order alone, or none."},
+        "decoded_stubs": {"type": "integer", "minimum": 0, "description": "Number of export stubs decoded to an SSN."},
+        "stub_kinds": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1},
+                       "description": "Count of decoded stubs per stub kind, keyed by kind."},
+        "filled_from_sorted": _capped_group(
+            {"type": "string",
+             "description": "Export name whose SSN came from Zw* address order, not from a decoded stub."}),
+        "mismatches": _capped_group(_MISMATCH),
+        "conflicts": _capped_group(_CONFLICT),
+        "ssns": _page_schema(_SSN_ENTRY),
+    },
+}
+
+#: One queried-SSN row (syscall_resolver._resolve_syscalls): the names it maps to, with their build support.
+_RESOLVE_SSN_ROW = {
+    "type": "object",
+    "required": ["ssn", "name", "names", "names_total", "agreement", "builds_considered"],
+    "properties": {
+        "ssn": {"type": "integer", "minimum": 0, "maximum": MAX_SSN,
+                "description": "The requested system service number."},
+        "name": {"type": ["string", "null"],
+                 "description": "Most-agreed name for the SSN, or null when no selected build defines it."},
+        "names": {
+            "type": "array",
+            "maxItems": MAX_NAMES,
+            "items": {
+                "type": "object",
+                "required": ["name", "build_count", "builds"],
+                "properties": {"name": {"type": "string", "description": "A candidate name for the SSN."},
+                               **_BUILDS_LISTING_PROPERTIES},
+            },
+            "description": f"Candidate names, most-agreed first (at most {MAX_NAMES}; names_total is the full count).",
         },
-        "mismatches": {
-            "type": "object",
-            "required": ["total", "items"],
-            "properties": {"total": {"type": "integer", "minimum": 0}, "items": _LIMITED_LIST},
+        "names_total": {"type": "integer", "minimum": 0, "description": "Total number of distinct candidate names."},
+        "agreement": {"type": "number", "minimum": 0, "maximum": 1,
+                      "description": "Fraction of considered builds that agree with the top name (0 when unresolved)."},
+        "builds_considered": {"type": "integer", "minimum": 0,
+                              "description": "Number of selected builds that define this SSN."},
+    },
+}
+
+#: One queried-name row (syscall_resolver._resolve_syscalls): the SSNs it maps to, with their build support.
+_RESOLVE_NAME_ROW = {
+    "type": "object",
+    "required": ["name", "canonical_name", "ssns", "ssns_total"],
+    "properties": {
+        "name": {"type": "string", "description": "The requested syscall name."},
+        "canonical_name": {"type": "string",
+                           "description": "Canonical form of the name (Nt* and Zw* folded together)."},
+        "ssns": {
+            "type": "array",
+            "maxItems": MAX_NAMES,
+            "items": {
+                "type": "object",
+                "required": ["ssn", "build_count", "builds"],
+                "properties": {"ssn": {"type": "integer", "minimum": 0, "maximum": MAX_SSN,
+                                       "description": "An SSN this name maps to."},
+                               **_BUILDS_LISTING_PROPERTIES},
+            },
+            "description": f"SSNs this name maps to (at most {MAX_NAMES}; ssns_total is the full count).",
         },
-        "conflicts": {
-            "type": "object",
-            "required": ["total", "items"],
-            "properties": {"total": {"type": "integer", "minimum": 0}, "items": _LIMITED_LIST},
-        },
-        "ssns": PAGE,
+        "ssns_total": {"type": "integer", "minimum": 0, "description": "Total number of distinct SSNs for this name."},
     },
 }
 
@@ -219,28 +414,26 @@ RESOLVE_DATA_SCHEMA = {
     "type": "object",
     "required": ["file", "numbering", "database", "ssns", "names"],
     "properties": {
-        "file": {"type": "object", "required": ["name", "format"]},
-        "numbering": {"enum": NUMBERING_VALUES},
+        "file": FILE,
+        "numbering": {"enum": NUMBERING_VALUES,
+                      "description": "SSN numbering the lookups used: x64, wow64 or x86."},
         "database": DATABASE,
-        "ssns": {
-            "type": "array",
-            "maxItems": MAX_QUERY_SSNS,
-            "items": {
-                "type": "object",
-                "required": ["ssn", "name", "names", "names_total", "agreement", "builds_considered"],
-                "properties": {"names": {"type": "array", "maxItems": MAX_NAMES}},
-            },
-        },
-        "names": {
-            "type": "array",
-            "maxItems": MAX_QUERY_NAMES,
-            "items": {
-                "type": "object",
-                "required": ["name", "canonical_name", "ssns", "ssns_total"],
-                "properties": {"ssns": {"type": "array", "maxItems": MAX_NAMES},
-                               "ssns_total": {"type": "integer", "minimum": 0}},
-            },
-        },
+        "ssns": {"type": "array", "maxItems": MAX_QUERY_SSNS, "items": _RESOLVE_SSN_ROW,
+                 "description": "One row per requested SSN."},
+        "names": {"type": "array", "maxItems": MAX_QUERY_NAMES, "items": _RESOLVE_NAME_ROW,
+                  "description": "One row per requested name."},
+    },
+}
+
+#: One build row (syscall_resolver._list_builds).
+_BUILD_ROW = {
+    "type": "object",
+    "required": ["build_id", "numbering", "entries", "source"],
+    "properties": {
+        "build_id": {"type": "string", "description": "Build id; use it as the build filter of the other tools."},
+        "numbering": {"enum": NUMBERING_VALUES, "description": "SSN numbering of this build: x64, wow64 or x86."},
+        "entries": {"type": "integer", "minimum": 0, "description": "Number of SSN entries in this build."},
+        "source": {"type": ["string", "null"], "description": "Where the build came from, or null when unrecorded."},
     },
 }
 
@@ -248,13 +441,15 @@ LIST_BUILDS_DATA_SCHEMA = {
     "type": "object",
     "required": ["file", "source", "numbering", "total_builds", "entries", "ambiguous_ssns", "builds"],
     "properties": {
-        "file": {"type": "object", "required": ["name", "format"]},
-        "source": {"type": "object", "required": ["kind", "name", "builds", "entries", "detail"]},
-        "numbering": {"enum": NUMBERING_VALUES + [None]},
-        "total_builds": {"type": "integer", "minimum": 0},
-        "entries": {"type": "integer", "minimum": 0},
-        "ambiguous_ssns": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
-        "builds": PAGE,
+        "file": FILE,
+        "source": SOURCE,
+        "numbering": {"enum": NUMBERING_VALUES + [None],
+                      "description": "The numbering filter that was applied, or null when every numbering was listed."},
+        "total_builds": {"type": "integer", "minimum": 0, "description": "Total number of builds in the file."},
+        "entries": {"type": "integer", "minimum": 0, "description": "Total SSN entries across all builds."},
+        "ambiguous_ssns": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0},
+                           "description": "Count of SSNs with different names across builds, keyed by numbering."},
+        "builds": _page_schema(_BUILD_ROW),
     },
 }
 

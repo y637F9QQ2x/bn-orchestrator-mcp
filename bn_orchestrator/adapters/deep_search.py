@@ -97,7 +97,22 @@ _OPTION_KINDS: Dict[str, Tuple[str, ...]] = {
 HEX = {"type": "string", "pattern": "^0x[0-9a-f]+$"}
 NULLABLE_HEX = {"type": ["string", "null"], "pattern": "^0x[0-9a-f]+$"}
 COUNT = {"type": "integer", "minimum": 0}
-PREVIEW = {"type": "object", "required": ["hex", "size", "truncated"]}
+#: The output form of a byte preview (base.bytes_preview): the first PREVIEW_BYTES bytes as hex, the full
+#: byte length and whether more bytes follow.
+PREVIEW = {
+    "type": "object",
+    "required": ["hex", "size", "truncated"],
+    "properties": {
+        "hex": {"type": "string", "pattern": "^[0-9a-f]*$", "maxLength": 2 * PREVIEW_BYTES,
+                "description": f"The first {PREVIEW_BYTES} bytes, lower-case hex, two digits per byte (even length)."},
+        "size": {"type": "integer", "minimum": 0,
+                 "description": "Full byte length (may exceed the preview)."},
+        "truncated": {"type": "boolean",
+                      "description": f"True when the value is longer than {PREVIEW_BYTES} bytes, so hex is a prefix."},
+    },
+}
+#: An LLM-readable list of the loader container formats a file may have (bn_orchestrator.loader.FORMATS).
+FILE_FORMATS = ["pe", "mz", "elf", "macho", "macho_fat", "raw", "empty"]
 
 
 def _page_schema(item: Dict[str, Any]) -> Dict[str, Any]:
@@ -129,11 +144,15 @@ GROUP_SCHEMA = {
     "type": "object",
     "required": ["group", "name", "offset", "length", "bytes"],
     "properties": {
-        "group": {"type": "integer", "minimum": 1},
-        "name": {"type": ["string", "null"]},
-        "offset": {"type": ["integer", "null"]},
-        "length": {"type": ["integer", "null"]},
-        "bytes": {"type": ["object", "null"]},
+        "group": {"type": "integer", "minimum": 1, "description": "1-based capture-group number."},
+        "name": {"type": ["string", "null"], "description": "Group name, or null for an unnamed group."},
+        "offset": {"type": ["integer", "null"],
+                   "description": "Byte offset of the group from the match start; null when the group did not "
+                                  "participate. Negative when it lies before the match start (a lookbehind)."},
+        "length": {"type": ["integer", "null"], "description": "Byte length of the captured group, or null."},
+        "bytes": {**PREVIEW, "type": ["object", "null"],
+                  "description": "Byte preview of the captured group, or null when it lies outside the kept match "
+                                 "bytes (a lookbehind, or beyond the preview)."},
     },
 }
 
@@ -176,7 +195,16 @@ FIND_BYTES_DATA = {
     "type": "object",
     "required": ["file", "pattern", "range", "scan", "matches"],
     "properties": {
-        "file": {"type": "object", "required": ["name", "size", "format"]},
+        "file": {
+            "type": "object",
+            "required": ["name", "size", "format"],
+            "properties": {
+                "name": {"type": "string", "description": "File name of the searched file."},
+                "size": dict(COUNT, description="File size in bytes."),
+                "format": {"enum": FILE_FORMATS,
+                           "description": "Container format the loader detected for the file."},
+            },
+        },
         "pattern": PATTERN_INFO_SCHEMA,
         "range": {"type": "object", "required": ["file_offset", "end_offset"],
                   "properties": {"file_offset": COUNT, "end_offset": COUNT}},
@@ -232,11 +260,15 @@ FIND_TEXT_DATA = {
             "type": "object",
             "required": ["text", "label", "level", "match_mode", "case_sensitive", "function", "function_filter"],
             "properties": {
-                "level": {"enum": list(IL_LEVELS)},
-                "match_mode": {"enum": list(MATCH_MODES)},
-                "case_sensitive": {"type": "boolean"},
+                "text": {"type": "string", "description": "The query text (or regular expression) as compiled."},
+                "label": {"type": "string", "description": "Short human-readable label of the query."},
+                "level": {"enum": list(IL_LEVELS), "description": "The IL listing level the lines were taken at."},
+                "match_mode": {"enum": list(MATCH_MODES),
+                               "description": "How the query matched: substring, whole word or regex."},
+                "case_sensitive": {"type": "boolean", "description": "Whether matching was case-sensitive."},
                 "function": NULLABLE_HEX,
-                "function_filter": {"type": ["string", "null"]},
+                "function_filter": {"type": ["string", "null"],
+                                    "description": "Function-name filter that was applied, or null for none."},
             },
         },
         "searched": {

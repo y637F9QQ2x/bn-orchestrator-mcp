@@ -118,13 +118,28 @@ _MIN_CONSTANT = -(1 << 63)
 
 HEX = {"type": "string", "pattern": "^0x[0-9a-f]+$"}
 HEX_OR_NULL = {"type": ["string", "null"], "pattern": "^0x[0-9a-f]+$"}
+TEXT = {"type": "string"}
 TEXT_OR_NULL = {"type": ["string", "null"]}
 INT_OR_NULL = {"type": ["integer", "null"]}
+BOOL = {"type": "boolean"}
+#: A 0..1 confidence score.
+CONFIDENCE = {"type": "number", "minimum": 0, "maximum": 1}
+#: The argument-layout encodings a resolver spec may declare (core specs.ENCODINGS).
+_SPEC_ENCODINGS = ["ascii", "utf16", "ansi_string", "unicode_string", "cfstring"]
 PAGE = {"type": "object", "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"]}
 
 
 def _bounded(schema: Dict[str, Any], max_items: int) -> Dict[str, Any]:
     return {"type": "array", "maxItems": max_items, "items": schema}
+
+
+def _page_schema(item: Dict[str, Any]) -> Dict[str, Any]:
+    """The envelope page shape with its ``items`` element schema documented."""
+    return {
+        "type": "object",
+        "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"],
+        "properties": {"items": {"type": "array", "items": item}, "total": {"type": "integer", "minimum": 0}},
+    }
 
 
 # =========================================================================================================
@@ -498,12 +513,42 @@ def _strict_definitions(ctx: CallContext, lines: Sequence[str]) -> Dict[str, Any
     return specs
 
 
+_ARG_INDEX = dict(INT_OR_NULL, description="0-based index of this argument in the API's prototype, or null when "
+                                           "the API has no such argument.")
 _SPEC_SCHEMA = {
     "type": "object",
     "required": ["name", "role", "name_index", "module_index", "ordinal_index", "out_index", "flags_index",
                  "dest_index", "hash_index", "module_hash_index", "encoding", "module_encoding", "fixed_module",
                  "allows_ordinal", "result", "pseudo_handles", "hashing", "address"],
-    "properties": {"role": {"enum": list(ROLES)}, "address": HEX_OR_NULL},
+    "properties": {
+        "name": dict(TEXT, description="Canonical API name of the resolver."),
+        "role": {"enum": list(ROLES),
+                 "description": "resolve (returns an export address), load (returns a module handle), string_init "
+                                "(fills a counted-string structure) or forward (turns a symbol handle into an "
+                                "address)."},
+        "name_index": _ARG_INDEX,
+        "module_index": _ARG_INDEX,
+        "ordinal_index": _ARG_INDEX,
+        "out_index": _ARG_INDEX,
+        "flags_index": _ARG_INDEX,
+        "dest_index": _ARG_INDEX,
+        "hash_index": _ARG_INDEX,
+        "module_hash_index": _ARG_INDEX,
+        "encoding": {"enum": _SPEC_ENCODINGS, "description": "How the name argument is encoded."},
+        "module_encoding": {"enum": _SPEC_ENCODINGS + [None],
+                            "description": "Encoding of the module NAME argument (set when the module is a name, "
+                                           "not a handle), or null."},
+        "fixed_module": dict(TEXT_OR_NULL, description="Module this API always resolves against, or null."),
+        "allows_ordinal": dict(BOOL, description="Whether a small name argument is treated as an ordinal."),
+        "result": {"enum": ["pointer", "symbol"],
+                   "description": "pointer (the API's address) or symbol (a handle a forward API resolves)."},
+        "pseudo_handles": {"enum": ["dl", None],
+                           "description": "dl when the module argument may be a dlfcn.h pseudo-handle "
+                                          "(RTLD_DEFAULT, RTLD_NEXT, ...), else null."},
+        "hashing": dict(TEXT_OR_NULL,
+                        description="Hash-algorithm label for a hash resolver (e.g. 'ror13, lower'), or null."),
+        "address": dict(HEX_OR_NULL, description="Function address a user resolver is bound to, or null."),
+    },
 }
 
 
@@ -765,7 +810,15 @@ def _dest_out(dest: Any) -> Dict[str, Any]:
 DEST_OUT = {
     "type": "object",
     "required": ["kind", "text", "address", "variable"],
-    "properties": {"kind": {"enum": list(DEST_KINDS)}, "address": HEX_OR_NULL, "variable": TEXT_OR_NULL},
+    "properties": {
+        "kind": {"enum": list(DEST_KINDS),
+                 "description": "global (a pointer slot at `address`), local (the variable `variable`), field, "
+                                "table, return (the function returns it) or none (unknown or discarded)."},
+        "text": dict(TEXT, description="Human-readable form of the destination (for example [0x401000] or a "
+                                       "variable name)."),
+        "address": dict(HEX_OR_NULL, description="Slot address for a global destination, else null."),
+        "variable": dict(TEXT_OR_NULL, description="Variable name for a local destination, else null."),
+    },
 }
 
 RESOLVED_OUT = {
@@ -773,15 +826,143 @@ RESOLVED_OUT = {
     "required": ["call_site", "name", "module", "qualified_name", "confidence", "ordinal", "resolver", "function",
                  "function_name", "dest", "via", "notes", "index", "comment"],
     "properties": {
-        "call_site": HEX,
-        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-        "function": HEX_OR_NULL,
+        "call_site": dict(HEX, description="Address of the resolver call instruction."),
+        "name": dict(TEXT, description="Resolved API name."),
+        "module": dict(TEXT_OR_NULL, description="Canonical module the API belongs to, or null when unknown."),
+        "qualified_name": dict(TEXT, description="`module!name` when the module is known, else `name`."),
+        "confidence": dict(CONFIDENCE, description="Confidence 0..1 that the resolution is correct."),
+        "ordinal": dict(INT_OR_NULL, description="Export ordinal when resolved by ordinal, else null."),
+        "resolver": dict(TEXT_OR_NULL, description="Innermost resolver API (GetProcAddress, dlsym, ...), or null."),
+        "function": dict(HEX_OR_NULL, description="Start address of the function holding the call, or null."),
+        "function_name": dict(TEXT_OR_NULL, description="Name of that function, or null when unknown."),
         "dest": DEST_OUT,
-        "via": {"type": "array", "maxItems": MAX_VIA, "items": HEX},
-        "notes": {"type": "array", "maxItems": MAX_NOTES, "items": {"type": "string"}},
+        "via": {"type": "array", "maxItems": MAX_VIA, "items": HEX,
+                "description": "Wrapper function addresses the resolution went through, outermost first."},
+        "notes": {"type": "array", "maxItems": MAX_NOTES, "items": {"type": "string"},
+                  "description": "Short notes explaining deductions that lowered the confidence."},
+        "index": dict(INT_OR_NULL, description="Element number within a name-table loop, or null for a single "
+                                               "resolution."),
+        "comment": dict(TEXT, description="The plugin's one-line comment for this resolution."),
     },
 }
 
+_SUMMARY_COUNT = {"type": "integer", "minimum": 0}
+_TABLE_ENTRY_OUT = {
+    "type": "object",
+    "required": ["offset", "name", "module", "call_site", "confidence", "address"],
+    "properties": {
+        "offset": {"type": "integer", "minimum": 0, "description": "Byte offset of the slot from the table base."},
+        "name": dict(TEXT, description="Resolved API name stored in the slot."),
+        "module": dict(TEXT_OR_NULL, description="Module the API belongs to, or null."),
+        "call_site": dict(HEX, description="Resolver call that filled the slot."),
+        "confidence": dict(CONFIDENCE, description="Confidence 0..1 of the slot's resolution."),
+        "address": dict(HEX_OR_NULL, description="Absolute slot address for a global table, else null."),
+    },
+}
+_UNRESOLVED_OUT = {
+    "type": "object",
+    "required": ["call_site", "resolver", "reason", "function", "function_name"],
+    "properties": {
+        "call_site": dict(HEX, description="Address of the resolver call that could not be resolved."),
+        "resolver": dict(TEXT_OR_NULL, description="Resolver API that was called, or null."),
+        "reason": dict(TEXT, description="Why the API could not be determined."),
+        "function": dict(HEX_OR_NULL, description="Start address of the containing function, or null."),
+        "function_name": dict(TEXT_OR_NULL, description="Name of that function, or null."),
+    },
+}
+_WRAPPER_OUT = {
+    "type": "object",
+    "required": ["address", "name", "role", "inner_function", "depth", "parameters", "module", "module_status",
+                 "api", "returns", "name_encoding", "module_encoding", "call_site", "inner_wrapper", "comment"],
+    "properties": {
+        "address": dict(HEX, description="Start address of the wrapper function."),
+        "name": dict(TEXT_OR_NULL, description="Wrapper function name, or null when unknown."),
+        "role": {"enum": ["resolve", "load"],
+                 "description": "Whether the wrapper wraps a resolver (resolve) or a module loader (load)."},
+        "inner_function": dict(TEXT, description="Name of the resolver/loader (or inner wrapper) it calls."),
+        "depth": {"type": "integer", "minimum": 1,
+                  "description": "Wrapper level: 1 calls the API directly, 2 wraps such a wrapper, and so on."},
+        "parameters": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0},
+                       "description": "Maps the roles name/module/out/ordinal/hash/module_hash to the 0-based "
+                                      "wrapper-parameter index that feeds them."},
+        "module": dict(TEXT_OR_NULL, description="Module the wrapper fixes for the inner call, or null."),
+        "module_status": {"enum": ["ambiguous", "main", None],
+                          "description": "ambiguous (falls back between modules), main (the main module), or null "
+                                         "(module comes from `module`)."},
+        "api": dict(TEXT_OR_NULL, description="Fixed API the wrapper always resolves (a getter), or null."),
+        "returns": dict(BOOL, description="Whether the wrapper returns the result to its caller."),
+        "name_encoding": {"enum": _SPEC_ENCODINGS, "description": "Encoding of the wrapped name argument."},
+        "module_encoding": {"enum": _SPEC_ENCODINGS + [None],
+                            "description": "Encoding of the wrapped module-name argument, or null."},
+        "call_site": dict(HEX_OR_NULL, description="Address of the inner call inside the wrapper, or null."),
+        "inner_wrapper": dict(HEX_OR_NULL, description="Address of the wrapper this one wraps, or null."),
+        "comment": dict(TEXT, description="The plugin's one-line comment for this wrapper."),
+    },
+}
+_MODULE_LOAD_OUT = {
+    "type": "object",
+    "required": ["call_site", "module"],
+    "properties": {
+        "call_site": dict(HEX, description="Address of the module-loader call."),
+        "module": dict(TEXT_OR_NULL, description="Canonical module name loaded, or null when unknown."),
+    },
+}
+_CALL_TARGET_OUT = {
+    "type": "object",
+    "required": ["call_site", "name", "module", "confidence", "target", "function"],
+    "properties": {
+        "call_site": dict(HEX, description="Address of the indirect call."),
+        "name": dict(TEXT, description="API the call goes to (a resolved pointer)."),
+        "module": dict(TEXT_OR_NULL, description="Module of that API, or null."),
+        "confidence": dict(CONFIDENCE, description="Confidence 0..1 of the target."),
+        "target": dict(TEXT, description="Human-readable form of what the call goes through (e.g. [0x40a0])."),
+        "function": dict(HEX_OR_NULL, description="Start address of the containing function, or null."),
+    },
+}
+_STUB_OUT = {
+    "type": "object",
+    "required": ["address", "name", "api", "module", "confidence", "call_site"],
+    "properties": {
+        "address": dict(HEX, description="Start address of the lazy-binding stub function."),
+        "name": dict(TEXT_OR_NULL, description="Stub function name, or null."),
+        "api": dict(TEXT, description="API the stub resolves once and forwards to."),
+        "module": dict(TEXT_OR_NULL, description="Module of that API, or null."),
+        "confidence": dict(CONFIDENCE, description="Confidence 0..1 of the stub's resolution."),
+        "call_site": dict(HEX, description="Resolver call inside the stub."),
+    },
+}
+_POINTER_SLOT_OUT = {
+    "type": "object",
+    "required": ["address", "api"],
+    "properties": {
+        "address": dict(HEX, description="Global slot that holds a resolution or module-loading API."),
+        "api": dict(TEXT, description="API name stored at the slot."),
+    },
+}
+_TABLE_OUT = {
+    "type": "object",
+    "required": ["kind", "base", "base_value", "function", "pointer_size", "size", "entry_count",
+                 "conflict_count", "entries", "conflicts", "declaration", "truncated"],
+    "properties": {
+        "kind": {"enum": ["global", "field"],
+                 "description": "global (a run of absolute slots at `base`) or field (fields of one object)."},
+        "base": dict(HEX_OR_NULL, description="Absolute address of the first slot (global tables), else null."),
+        "base_value": dict(TEXT_OR_NULL, description="Human-readable base pointer of a field table, else null."),
+        "function": dict(HEX_OR_NULL, description="Function a field table's base belongs to, or null."),
+        "pointer_size": {"enum": [4, 8], "description": "Pointer size of the table in bytes."},
+        "size": {"type": "integer", "minimum": 0, "description": "Bytes from the base to the end of the last slot."},
+        "entry_count": {"type": "integer", "minimum": 1, "description": "Total entries in the table."},
+        "conflict_count": {"type": "integer", "minimum": 0,
+                           "description": "Total slots that received more than one API."},
+        "entries": {"type": "array", "maxItems": MAX_TABLE_ENTRIES, "items": _TABLE_ENTRY_OUT,
+                    "description": "The listed table slots (fewer than entry_count when truncated)."},
+        "conflicts": {"type": "array", "maxItems": MAX_TABLE_ENTRIES, "items": _TABLE_ENTRY_OUT,
+                      "description": "Other APIs written to the same slots (the most confident is in entries)."},
+        "declaration": dict(TEXT_OR_NULL, description="The table as a C structure declaration, or null when "
+                                                      "it did not fit the response budget."),
+        "truncated": dict(BOOL, description="True when entries, conflicts or the declaration were cut to fit."),
+    },
+}
 RESOLVE_DATA_SCHEMA = {
     "type": "object",
     "required": ["summary", "resolved", "unresolved", "wrappers", "module_loads", "call_targets", "stubs",
@@ -792,31 +973,31 @@ RESOLVE_DATA_SCHEMA = {
             "required": ["calls", "functions", "memory_bytes", "pointer_size", "iterations", "resolved",
                          "unresolved", "wrappers", "module_loads", "call_targets", "stubs", "pointer_slots",
                          "tables"],
+            "description": "Counts over the whole run.",
+            "properties": {
+                "calls": dict(_SUMMARY_COUNT, description="Call sites analysed."),
+                "functions": dict(_SUMMARY_COUNT, description="Functions with supplied facts."),
+                "memory_bytes": dict(_SUMMARY_COUNT, description="Bytes of memory and strings made readable."),
+                "pointer_size": {"enum": [4, 8], "description": "Pointer size used, in bytes."},
+                "iterations": dict(_SUMMARY_COUNT, description="Analysis passes until the result settled."),
+                "resolved": dict(_SUMMARY_COUNT, description="Resolutions produced (table loops expanded)."),
+                "unresolved": dict(_SUMMARY_COUNT, description="Resolver calls left unresolved."),
+                "wrappers": dict(_SUMMARY_COUNT, description="Wrapper functions detected."),
+                "module_loads": dict(_SUMMARY_COUNT, description="Module-loader calls."),
+                "call_targets": dict(_SUMMARY_COUNT, description="Indirect calls through resolved pointers."),
+                "stubs": dict(_SUMMARY_COUNT, description="Lazy-binding stub functions."),
+                "pointer_slots": dict(_SUMMARY_COUNT, description="Global slots holding a resolver/loader API."),
+                "tables": dict(_SUMMARY_COUNT, description="Pointer tables detected."),
+            },
         },
-        "resolved": PAGE,
-        "unresolved": _bounded({"type": "object", "required": ["call_site", "resolver", "reason", "function",
-                                                               "function_name"]}, MAX_LISTED),
-        "wrappers": _bounded({"type": "object", "required": ["address", "name", "role", "inner_function", "depth",
-                                                             "parameters", "module", "module_status", "api",
-                                                             "returns", "name_encoding", "module_encoding",
-                                                             "call_site", "inner_wrapper", "comment"]}, MAX_LISTED),
-        "module_loads": _bounded({"type": "object", "required": ["call_site", "module"]}, MAX_LISTED),
-        "call_targets": _bounded({"type": "object", "required": ["call_site", "name", "module", "confidence",
-                                                                 "target", "function"]}, MAX_LISTED),
-        "stubs": _bounded({"type": "object", "required": ["address", "name", "api", "module", "confidence",
-                                                          "call_site"]}, MAX_LISTED),
-        "pointer_slots": _bounded({"type": "object", "required": ["address", "api"]}, MAX_LISTED),
-        "tables": _bounded({
-            "type": "object",
-            "required": ["kind", "base", "base_value", "function", "pointer_size", "size", "entry_count",
-                         "conflict_count", "entries", "conflicts", "declaration", "truncated"],
-            "properties": {"entry_count": {"type": "integer", "minimum": 1},
-                           "conflict_count": {"type": "integer", "minimum": 0},
-                           "entries": {"type": "array", "maxItems": MAX_TABLE_ENTRIES},
-                           "conflicts": {"type": "array", "maxItems": MAX_TABLE_ENTRIES},
-                           "declaration": TEXT_OR_NULL,
-                           "truncated": {"type": "boolean"}},
-        }, MAX_TABLES),
+        "resolved": _page_schema(RESOLVED_OUT),
+        "unresolved": _bounded(_UNRESOLVED_OUT, MAX_LISTED),
+        "wrappers": _bounded(_WRAPPER_OUT, MAX_LISTED),
+        "module_loads": _bounded(_MODULE_LOAD_OUT, MAX_LISTED),
+        "call_targets": _bounded(_CALL_TARGET_OUT, MAX_LISTED),
+        "stubs": _bounded(_STUB_OUT, MAX_LISTED),
+        "pointer_slots": _bounded(_POINTER_SLOT_OUT, MAX_LISTED),
+        "tables": _bounded(_TABLE_OUT, MAX_TABLES),
     },
 }
 
@@ -1129,10 +1310,15 @@ COMPUTE_DATA_SCHEMA = {
     "type": "object",
     "required": ["algorithm", "bits", "uses_module", "module", "module_hash", "hashes"],
     "properties": {
-        "bits": {"enum": [32, 64]},
-        "module_hash": HEX_OR_NULL,
+        "algorithm": dict(TEXT, description="Canonical label of the hash algorithm and options used."),
+        "bits": {"enum": [32, 64], "description": "Width of the hash output in bits."},
+        "uses_module": dict(BOOL, description="True when the algorithm combines the module name with the API name."),
+        "module": dict(TEXT_OR_NULL, description="Module name used, or null when none was given."),
+        "module_hash": dict(HEX_OR_NULL, description="Hash of the module name as a hex string, or null."),
         "hashes": _bounded({"type": "object", "required": ["name", "hash"],
-                            "properties": {"hash": HEX}}, MAX_HASH_NAMES),
+                            "properties": {"name": dict(TEXT, description="The API name that was hashed."),
+                                           "hash": dict(HEX, description="Its hash constant as a hex string.")}},
+                           MAX_HASH_NAMES),
     },
 }
 
@@ -1164,16 +1350,25 @@ RESOLVE_HASHES_DATA_SCHEMA = {
     "type": "object",
     "required": ["algorithms", "modules", "names", "results"],
     "properties": {
-        "algorithms": _bounded({"type": "string"}, MAX_ALGORITHMS),
+        "algorithms": _bounded(dict(TEXT, description="A hash-algorithm label that was tried."), MAX_ALGORITHMS),
+        "modules": {"type": "integer", "minimum": 0, "description": "Number of candidate modules supplied."},
+        "names": {"type": "integer", "minimum": 0, "description": "Total candidate names supplied."},
         "results": _bounded({
             "type": "object",
             "required": ["hash", "matches", "module_matches"],
             "properties": {
-                "hash": HEX,
-                "matches": _bounded({"type": "object", "required": ["algorithm", "module", "name"]},
-                                    MAX_ALGORITHMS * MAX_HASH_MATCHES),
-                "module_matches": _bounded({"type": "object", "required": ["algorithm", "module"]},
-                                           MAX_ALGORITHMS * MAX_CANDIDATE_MODULES * 3),
+                "hash": dict(HEX, description="The queried hash constant as a hex string."),
+                "matches": _bounded(
+                    {"type": "object", "required": ["algorithm", "module", "name"],
+                     "properties": {"algorithm": dict(TEXT, description="Algorithm label that produced the match."),
+                                    "module": dict(TEXT, description="Module file name the API is exported by."),
+                                    "name": dict(TEXT, description="Matching export (API) name.")}},
+                    MAX_ALGORITHMS * MAX_HASH_MATCHES),
+                "module_matches": _bounded(
+                    {"type": "object", "required": ["algorithm", "module"],
+                     "properties": {"algorithm": dict(TEXT, description="Algorithm label that produced the match."),
+                                    "module": dict(TEXT, description="Module whose name hashes to the value.")}},
+                    MAX_ALGORITHMS * MAX_CANDIDATE_MODULES * 3),
             },
         }, MAX_HASH_VALUES),
     },
@@ -1246,7 +1441,16 @@ ORDINALS_DATA_SCHEMA = {
         "results": _bounded({
             "type": "object",
             "required": ["module", "canonical_module", "ordinal", "name", "source", "placeholder"],
-            "properties": {"source": {"enum": ["supplied", None]}},
+            "properties": {
+                "module": dict(TEXT, description="Module name as supplied in the query."),
+                "canonical_module": dict(TEXT_OR_NULL, description="Canonical (base, lower-case) module name, "
+                                                                  "or null when it does not look like a module."),
+                "ordinal": {"type": "integer", "minimum": 1, "maximum": 0xFFFF, "description": "The queried ordinal."},
+                "name": dict(TEXT_OR_NULL, description="Resolved export name, or null when no table supplied one."),
+                "source": {"enum": ["supplied", None],
+                           "description": "'supplied' when a caller table gave the name, else null."},
+                "placeholder": dict(TEXT, description="Synthetic identifier the plugin uses when no name is known."),
+            },
         }, MAX_ORDINAL_QUERIES),
     },
 }
@@ -1286,9 +1490,26 @@ CLASSIFY_DATA_SCHEMA = {
         "names": _bounded({
             "type": "object",
             "required": ["name", "undecorated", "canonical", "family", "module", "plausible", "resolver"],
-            "properties": {"resolver": {"anyOf": [{"type": "null"}, _SPEC_SCHEMA]}},
+            "properties": {
+                "name": dict(TEXT, description="The input name."),
+                "undecorated": dict(TEXT, description="The name with linker decoration removed."),
+                "canonical": dict(TEXT, description="Undecorated name with exact aliases resolved (Zw->Nt, ...)."),
+                "family": dict(TEXT, description="Family key (A/W and Ex suffixes folded)."),
+                "module": dict(TEXT_OR_NULL, description="Module from a MODULE! qualifier, or null."),
+                "plausible": dict(BOOL, description="Whether the name looks like a real export name."),
+                "resolver": {"anyOf": [{"type": "null"}, _SPEC_SCHEMA],
+                             "description": "The resolver spec when the name is a known resolution API, else null."},
+            },
         }, MAX_CLASSIFY),
-        "modules": _bounded({"type": "object", "required": ["name", "canonical", "plausible"]}, MAX_CLASSIFY),
+        "modules": _bounded({
+            "type": "object",
+            "required": ["name", "canonical", "plausible"],
+            "properties": {
+                "name": dict(TEXT, description="The input module name or path."),
+                "canonical": dict(TEXT_OR_NULL, description="Canonical (base, lower-case) module name, or null."),
+                "plausible": dict(BOOL, description="Whether it could name a real module file."),
+            },
+        }, MAX_CLASSIFY),
     },
 }
 

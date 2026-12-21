@@ -65,6 +65,11 @@ MAX_OUT_ATTRIBUTE_READS = MAX_CALLEES + MAX_ATTRIBUTE_READS
 #: The core's verdict vocabulary (rpc_callback_triviality.core.model), most fail-open first.
 VERDICTS = ["always-allow", "attribute-blind", "real-check", "no-callback"]
 
+#: Branch operand classes counted as a genuine authorization check
+#: (rpc_callback_triviality.core.model.AUTHORIZATION_CATEGORIES). The core keeps only branches in one of these
+#: classes in a verdict's authorization_branches, so the output category is always one of these four.
+AUTHORIZATION_CATEGORIES = ["procnum", "auth_level", "sid", "protseq"]
+
 # ---------------------------------------------------------------------------
 # input schemas
 # ---------------------------------------------------------------------------
@@ -237,7 +242,11 @@ _BRANCH_OUT = {
     "properties": {
         "address": dict(_HEXADDR_OR_NULL),
         "operand": dict(_STR_OR_NULL),
-        "category": {"type": "string"},
+        "category": {"enum": AUTHORIZATION_CATEGORIES,
+                     "description": "The operand class this branch tests. Always one of the authorization "
+                     "categories (procnum = the opnum/ProcNum, auth_level = the authentication level, sid = the "
+                     "client SID, protseq = the protocol sequence); only branches in one of these classes count "
+                     "as a genuine authorization check and are kept here."},
         "relation": dict(_STR_OR_NULL),
     },
 }

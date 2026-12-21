@@ -77,6 +77,13 @@ KIND_NAMES = (
     "pointer", "slice", "string", "struct", "unsafe_pointer",
 )
 ACTIONS = ("create", "rename", "unchanged", "keep")
+#: go_recover.core.moduledata.LAYOUTS keys: the runtime.moduledata field-layout generations the core decodes,
+#: each named by the earliest Go release that uses it.
+MODULEDATA_LAYOUTS = (
+    "go1.7", "go1.8", "go1.10", "go1.16", "go1.18", "go1.20", "go1.21", "go1.23", "go1.26", "go1.27",
+)
+#: The Go release range per pclntab generation (go_recover.core.pclntab.PclnVersion.go_releases).
+PCLNTAB_GO_RELEASES = ("go1.2-go1.15", "go1.16-go1.17", "go1.18-go1.19", "go1.20+")
 _EXECUTABLE_FORMATS = ("pe", "elf", "macho", "macho_fat")
 _VERSION_SOURCES = {"build info": "build_info", "runtime.buildVersion": "runtime_build_version"}
 _TEXT_SOURCES = {
@@ -98,6 +105,8 @@ HEX = {"type": "string", "pattern": "^0x[0-9a-f]+$"}
 NULLABLE_HEX = {"type": ["string", "null"], "pattern": "^0x[0-9a-f]+$"}
 NULLABLE_STR = {"type": ["string", "null"]}
 NULLABLE_INT = {"type": ["integer", "null"], "minimum": 0}
+#: A map name -> non-negative count (object with integer values).
+COUNT_MAP = {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}}
 PAGE = {
     "type": "object",
     "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"],
@@ -118,30 +127,77 @@ CONTAINER = {
 FILE = {
     "type": "object",
     "required": ["name", "size", "format", "container"],
-    "properties": {"size": {"type": "integer", "minimum": 1}, "container": CONTAINER},
+    "properties": {
+        "name": {"type": "string", "description": "Base name of the analysed file."},
+        "size": {"type": "integer", "minimum": 1, "description": "Size of the file in bytes."},
+        "format": {"type": "string", "description": "Container format the loader detected (e.g. pe, elf, macho, "
+                   "macho_fat, mz, or raw when the file is none of these: then addresses are file offsets)."},
+        "container": CONTAINER,
+    },
 }
 PCLNTAB = {
     "type": ["object", "null"],
     "required": ["address", "version", "go_releases", "ptrsize", "big_endian", "quantum", "nfunc", "magic_ok"],
     "properties": {
-        "address": HEX,
-        "version": {"enum": ["1.2", "1.16", "1.18", "1.20"]},
-        "ptrsize": {"enum": [4, 8]},
-        "quantum": {"type": "integer", "minimum": 1},
-        "nfunc": {"type": "integer", "minimum": 0},
-        "magic_ok": {"type": "boolean"},
+        "address": dict(HEX, description="Address of the pclntab (runtime.pclntab) in the mapped image."),
+        "version": {"enum": ["1.2", "1.16", "1.18", "1.20"],
+                    "description": "The pclntab header generation: 1.2 (Go 1.2-1.15), 1.16, 1.18 or 1.20 (Go 1.20+)."},
+        "go_releases": {"type": "string", "enum": list(PCLNTAB_GO_RELEASES),
+                        "description": "The range of Go releases that use this pclntab generation."},
+        "ptrsize": {"enum": [4, 8], "description": "Pointer size in bytes of the target (4 or 8)."},
+        "big_endian": {"type": "boolean", "description": "True when the target stores multi-byte values big-endian."},
+        "quantum": {"type": "integer", "minimum": 1, "description": "Smallest instruction step of the target's PC "
+                    "quantum (1 on x86, 4 on most RISC targets)."},
+        "nfunc": {"type": "integer", "minimum": 0, "description": "Number of functions the pclntab header declares."},
+        "magic_ok": {"type": "boolean", "description": "True when the pclntab magic matched the generation unaltered "
+                     "(false flags a tampered or non-standard header)."},
     },
 }
-MODULEDATA = {"type": ["object", "null"], "required": ["address", "layout"], "properties": {"address": HEX}}
+MODULEDATA = {
+    "type": ["object", "null"],
+    "required": ["address", "layout"],
+    "properties": {
+        "address": dict(HEX, description="Address of runtime.firstmoduledata in the mapped image."),
+        "layout": {"type": "string",
+                   "description": "The runtime.moduledata field-layout generation that fit, named by the earliest "
+                   "Go release that uses it; the core's current set is " + ", ".join(MODULEDATA_LAYOUTS) + " (the "
+                   "set grows with new Go releases, so treat it as open)."},
+    },
+}
+_MODULE_REPLACE = {
+    "type": ["object", "null"],
+    "required": ["path", "version", "sum", "replace"],
+    "properties": {
+        "path": {"type": "string", "description": "Import path of the replacement module."},
+        "version": dict(NULLABLE_STR, description="Version of the replacement module; null when none."),
+        "sum": dict(NULLABLE_STR, description="go.sum checksum of the replacement module; null when none."),
+        "replace": {"type": "null", "description": "Always null: a replacement module is not itself replaced."},
+    },
+}
 MODULE = {
     "type": ["object", "null"],
     "required": ["path", "version", "sum", "replace"],
-    "properties": {"version": NULLABLE_STR, "sum": NULLABLE_STR},
+    "properties": {
+        "path": {"type": "string", "description": "Module import path."},
+        "version": dict(NULLABLE_STR, description="Module version; null when none."),
+        "sum": dict(NULLABLE_STR, description="go.sum checksum of the module; null when none."),
+        "replace": dict(_MODULE_REPLACE, description="The module that replaces this one (a go.mod replace "
+                        "directive), or null when it is not replaced."),
+    },
 }
 BUILDINFO_SUMMARY = {
     "type": ["object", "null"],
     "required": ["address", "main_package", "main_module", "main_version", "dependencies", "settings"],
-    "properties": {"address": NULLABLE_HEX, "dependencies": {"type": "integer"}, "settings": {"type": "integer"}},
+    "properties": {
+        "address": dict(NULLABLE_HEX, description="Address the build info was found at; null when it was recovered "
+                        "without a located header."),
+        "main_package": dict(NULLABLE_STR, description="Import path of the program's main package; null when unknown."),
+        "main_module": dict(NULLABLE_STR, description="Path of the main module; null when unknown."),
+        "main_version": dict(NULLABLE_STR, description="Version of the main module; null when unknown."),
+        "dependencies": {"type": "integer", "minimum": 0, "description": "Number of dependency modules in the build "
+                         "info (use go-recover.parse_buildinfo for the list)."},
+        "settings": {"type": "integer", "minimum": 0, "description": "Number of build settings in the build info."},
+    },
 }
 IDENTITY_KEYS = [
     "file", "is_go", "go_version", "go_version_source", "pclntab", "moduledata", "text_start", "text_start_source",
@@ -165,24 +221,70 @@ SCAN_DATA = {
     "required": IDENTITY_KEYS + ["functions", "packages", "types", "itabs", "text_sections", "not_decoded"],
     "properties": dict(
         IDENTITY_PROPERTIES,
-        functions={"type": "object", "required": ["decoded", "count", "noreturn"]},
+        functions={
+            "type": "object",
+            "required": ["decoded", "count", "noreturn"],
+            "properties": {
+                "decoded": {"type": "boolean", "description": "True when the pclntab function table was decoded."},
+                "count": dict(NULLABLE_INT, description="Functions decoded; null when the table was not decoded."),
+                "noreturn": dict(NULLABLE_INT, description="No-return runtime functions among them; null when not "
+                                 "decoded."),
+            },
+        },
         packages={
             "type": "array",
             "maxItems": TOP_PACKAGES,
-            "items": {"type": "object", "required": ["package", "functions"]},
+            "items": {
+                "type": "object",
+                "required": ["package", "functions"],
+                "properties": {
+                    "package": {"type": "string", "description": "Package path, or '(compiler generated)' for "
+                                "functions without one."},
+                    "functions": {"type": "integer", "minimum": 0, "description": "Functions in this package."},
+                },
+            },
         },
         types={
             "type": "object",
             "required": ["decoded", "count", "named_structs", "named_interfaces", "with_methods", "from_scan",
                          "by_kind"],
+            "properties": {
+                "decoded": {"type": "boolean", "description": "True when type descriptors were decoded."},
+                "count": dict(NULLABLE_INT, description="Type descriptors decoded; null when not decoded."),
+                "named_structs": dict(NULLABLE_INT, description="Named struct types; null when not decoded."),
+                "named_interfaces": dict(NULLABLE_INT, description="Named interface types; null when not decoded."),
+                "with_methods": dict(NULLABLE_INT, description="Types that carry methods; null when not decoded."),
+                "from_scan": dict(NULLABLE_INT, description="Descriptors found by sweeping the type region, outside "
+                                  "typelinks and itabs; null when not decoded."),
+                "by_kind": dict(COUNT_MAP, description="Count of decoded descriptors per reflect kind name "
+                                "(struct, interface, pointer, ...)."),
+            },
         },
-        itabs={"type": "object", "required": ["decoded", "count"]},
+        itabs={
+            "type": "object",
+            "required": ["decoded", "count"],
+            "properties": {
+                "decoded": {"type": "boolean", "description": "True when itabs were decoded."},
+                "count": dict(NULLABLE_INT, description="Itabs decoded; null when not decoded."),
+            },
+        },
         text_sections={
             "type": "array",
             "maxItems": MAX_TEXT_SECTIONS,
-            "items": {"type": "object", "required": ["offset", "end_offset", "address"]},
+            "items": {
+                "type": "object",
+                "required": ["offset", "end_offset", "address"],
+                "properties": {
+                    "offset": dict(HEX, description="Virtual address where this split text section starts (a vaddr, "
+                                   "not a file offset, despite the field name)."),
+                    "end_offset": dict(HEX, description="Virtual address just past the end of this text section."),
+                    "address": dict(HEX, description="Mapped base address this section's PC values are relative to."),
+                },
+            },
         },
-        not_decoded={"type": "object"},
+        not_decoded={"type": "object", "additionalProperties": {"type": "string"},
+                     "description": "Parts that were not decoded, each mapped to the reason (part name such as "
+                     "functions, types, itabs or buildinfo -> a short English explanation)."},
     ),
 }
 BUILDINFO_DATA = {
@@ -191,41 +293,176 @@ BUILDINFO_DATA = {
                  "main_module", "settings", "dependencies"],
     "properties": {
         "file": FILE,
-        "found": {"type": "boolean"},
-        "address": NULLABLE_HEX,
-        "format": {"enum": [None, "inline", "pointers", "without_header"]},
+        "found": {"type": "boolean", "description": "True when Go build info was found in the file."},
+        "go_version": dict(NULLABLE_STR, description="Go toolchain version string (e.g. go1.21.3); null when "
+                           "unknown."),
+        "go_version_source": {"enum": [None, "build_info", "runtime_build_version"],
+                              "description": "Where go_version came from: build_info (the build info blob), "
+                              "runtime_build_version (the runtime.buildVersion string), or null when unknown."},
+        "address": dict(NULLABLE_HEX, description="Address the build info was found at; null when recovered without "
+                        "a located header."),
+        "format": {"enum": [None, "inline", "pointers", "without_header"],
+                   "description": "How the build info was stored: inline (data follows the header), pointers (the "
+                   "header points at the strings), without_header (recovered without the magic header), or null "
+                   "when none was found."},
+        "main_package": dict(NULLABLE_STR, description="Import path of the program's main package; null when "
+                             "unknown."),
         "main_module": MODULE,
         "settings": {
             "type": "array",
             "maxItems": MAX_SETTINGS,
-            "items": {"type": "object", "required": ["key", "value"]},
+            "items": {
+                "type": "object",
+                "required": ["key", "value"],
+                "properties": {
+                    "key": {"type": "string", "description": "Build setting name (e.g. -ldflags, GOARCH, "
+                            "CGO_ENABLED, vcs.revision)."},
+                    "value": {"type": "string", "description": "Build setting value."},
+                },
+            },
         },
-        "dependencies": PAGE,
+        "dependencies": dict(PAGE, properties={"items": {"type": "array", "items": MODULE}}),
+    },
+}
+FUNCTION_ROW = {
+    "type": "object",
+    "required": ["address", "end", "size", "name", "package", "file", "line", "noreturn"],
+    "properties": {
+        "address": dict(HEX, description="Entry (start) address of the function."),
+        "end": dict(HEX, description="Address just past the end of the function."),
+        "size": dict(NULLABLE_INT, description="Size of the function in bytes; null when not representable."),
+        "name": {"type": "string", "description": "Full Go function name (package-qualified)."},
+        "package": dict(NULLABLE_STR, description="Package path of the function; null when it has none."),
+        "file": dict(NULLABLE_STR, description="Source file of the entry; null when positions were not decoded."),
+        "line": dict(NULLABLE_INT, description="Source line of the entry; null when positions were not decoded."),
+        "noreturn": {"type": "boolean", "description": "True when this runtime function never returns."},
     },
 }
 FUNCTIONS_DATA = {
     "type": "object",
     "required": ["file", "go_version", "pclntab", "text_start", "functions"],
-    "properties": {"file": FILE, "pclntab": PCLNTAB, "text_start": NULLABLE_HEX, "functions": PAGE},
+    "properties": {
+        "file": FILE,
+        "go_version": dict(NULLABLE_STR, description="Go toolchain version string; null when unknown."),
+        "pclntab": PCLNTAB,
+        "text_start": dict(NULLABLE_HEX, description="Base address of the text segment the function addresses use; "
+                           "null when unknown."),
+        "functions": dict(PAGE, properties={"items": {"type": "array", "items": FUNCTION_ROW}}),
+    },
+}
+TYPE_FIELD = {
+    "type": "object",
+    "required": ["name", "offset", "type", "type_name", "embedded", "tag"],
+    "properties": {
+        "name": {"type": "string", "description": "Field name."},
+        "offset": dict(NULLABLE_INT, description="Byte offset of the field in the struct; null when not "
+                       "representable."),
+        "type": dict(NULLABLE_HEX, description="Address of the field's type descriptor; null when unknown."),
+        "type_name": dict(NULLABLE_STR, description="Qualified name of the field's type; null when unresolved."),
+        "embedded": {"type": "boolean", "description": "True for an embedded (anonymous) field."},
+        "tag": dict(NULLABLE_STR, description="Struct tag text; null when none."),
+    },
+}
+TYPE_METHOD = {
+    "type": "object",
+    "required": ["name", "type", "ifn", "tfn"],
+    "properties": {
+        "name": {"type": "string", "description": "Method name."},
+        "type": dict(NULLABLE_HEX, description="Address of the method's function type descriptor; null when "
+                     "unknown."),
+        "ifn": dict(NULLABLE_HEX, description="Address of the interface-call wrapper; null when none."),
+        "tfn": dict(NULLABLE_HEX, description="Address of the concrete method implementation; null when none."),
+    },
+}
+TYPE_ROW = {
+    "type": "object",
+    "required": ["address", "name", "qualified_name", "kind", "size", "named", "pkg_path", "hash", "elem",
+                 "elem_name", "key", "length", "fields_total", "fields", "methods_total", "methods",
+                 "imethods_total", "imethods"],
+    "properties": {
+        "address": dict(HEX, description="Address of the type descriptor."),
+        "name": {"type": "string", "description": "Short type name."},
+        "qualified_name": {"type": "string", "description": "Import-path-qualified type name."},
+        "kind": {"enum": list(KIND_NAMES),
+                 "description": "reflect.Kind of the type (struct, interface, pointer, slice, ...)."},
+        "size": dict(NULLABLE_INT, description="Size of a value of the type in bytes; null when not representable."),
+        "named": {"type": "boolean", "description": "True for a named (declared) type."},
+        "pkg_path": dict(NULLABLE_STR, description="Import path of the defining package; null when none."),
+        "hash": dict(HEX, description="The type's runtime hash (abi.Type.Hash) as a hex string."),
+        "elem": dict(NULLABLE_HEX, description="Address of the element type (array/slice/chan/map/pointer); null "
+                     "when not applicable."),
+        "elem_name": dict(NULLABLE_STR, description="Qualified name of the element type; null when unresolved."),
+        "key": dict(NULLABLE_HEX, description="Address of the key type (map only); null otherwise."),
+        "length": dict(NULLABLE_INT, description="Array length; null when not applicable."),
+        "fields_total": {"type": "integer", "minimum": 0, "description": "Total struct fields (complete count)."},
+        "fields": {"type": "array", "maxItems": MAX_MEMBERS, "items": TYPE_FIELD,
+                   "description": f"Struct fields (cut at {MAX_MEMBERS}; fields_total is the complete count)."},
+        "methods_total": {"type": "integer", "minimum": 0, "description": "Total methods (complete count)."},
+        "methods": {"type": "array", "maxItems": MAX_MEMBERS, "items": TYPE_METHOD,
+                    "description": f"Methods (cut at {MAX_MEMBERS}; methods_total is the complete count)."},
+        "imethods_total": {"type": "integer", "minimum": 0,
+                           "description": "Total interface methods (complete count)."},
+        "imethods": {"type": "array", "maxItems": MAX_MEMBERS, "items": {"type": "string"},
+                     "description": f"Interface method names (cut at {MAX_MEMBERS}; imethods_total is complete)."},
+    },
 }
 TYPES_DATA = {
     "type": "object",
     "required": ["file", "go_version", "moduledata", "recovered", "total_recovered", "types"],
-    "properties": {"file": FILE, "moduledata": MODULEDATA, "recovered": {"type": "boolean"}, "types": PAGE},
+    "properties": {
+        "file": FILE,
+        "go_version": dict(NULLABLE_STR, description="Go toolchain version string; null when unknown."),
+        "moduledata": MODULEDATA,
+        "recovered": {"type": "boolean", "description": "True when runtime.firstmoduledata was found and the type "
+                      "region located."},
+        "total_recovered": {"type": "integer", "minimum": 0,
+                            "description": "Total type descriptors recovered, before filtering and paging."},
+        "types": dict(PAGE, properties={"items": {"type": "array", "items": TYPE_ROW}}),
+    },
+}
+ITAB_ROW = {
+    "type": "object",
+    "required": ["address", "type", "type_name", "interface", "interface_name", "hash", "methods_total", "methods"],
+    "properties": {
+        "address": dict(HEX, description="Address of the itab."),
+        "type": dict(HEX, description="Address of the concrete type descriptor."),
+        "type_name": dict(NULLABLE_STR, description="Qualified name of the concrete type; null when unresolved."),
+        "interface": dict(HEX, description="Address of the interface type descriptor."),
+        "interface_name": dict(NULLABLE_STR, description="Qualified name of the interface type; null when "
+                               "unresolved."),
+        "hash": dict(HEX, description="The itab type hash as a hex string."),
+        "methods_total": {"type": "integer", "minimum": 0, "description": "Total method slots (complete count)."},
+        "methods": {"type": "array", "maxItems": MAX_MEMBERS, "items": NULLABLE_HEX,
+                    "description": f"Method code addresses of the table (null for an empty slot; cut at "
+                    f"{MAX_MEMBERS}; methods_total is the complete count)."},
+    },
 }
 ITABS_DATA = {
     "type": "object",
     "required": ["file", "go_version", "moduledata", "recovered", "total_recovered", "itabs"],
-    "properties": {"file": FILE, "moduledata": MODULEDATA, "recovered": {"type": "boolean"}, "itabs": PAGE},
+    "properties": {
+        "file": FILE,
+        "go_version": dict(NULLABLE_STR, description="Go toolchain version string; null when unknown."),
+        "moduledata": MODULEDATA,
+        "recovered": {"type": "boolean", "description": "True when runtime.firstmoduledata was found and the itab "
+                      "region located."},
+        "total_recovered": {"type": "integer", "minimum": 0,
+                            "description": "Total itabs recovered, before paging."},
+        "itabs": dict(PAGE, properties={"items": {"type": "array", "items": ITAB_ROW}}),
+    },
 }
 RANGE = {
     "type": "object",
     "required": ["start", "end", "file", "line", "inlined", "comment"],
     "properties": {
-        "start": HEX,
-        "end": HEX,
-        "line": NULLABLE_INT,
-        "inlined": {"type": "array", "maxItems": MAX_INLINE_DEPTH, "items": {"type": "string"}},
+        "start": dict(HEX, description="Start address of the source range (inclusive)."),
+        "end": dict(HEX, description="End address of the source range (exclusive)."),
+        "file": dict(NULLABLE_STR, description="Source file for this range; null when unknown."),
+        "line": dict(NULLABLE_INT, description="Source line for this range; null when unknown."),
+        "inlined": {"type": "array", "maxItems": MAX_INLINE_DEPTH, "items": {"type": "string"},
+                    "description": "Inlined function names, innermost first (empty when nothing is inlined here)."},
+        "comment": dict(NULLABLE_STR, description="Ready-made [go-recover] file:line comment text; null when "
+                        "nothing is known."),
     },
 }
 LINES_DATA = {
@@ -233,10 +470,38 @@ LINES_DATA = {
     "required": ["file", "address", "function", "at_address", "ranges"],
     "properties": {
         "file": FILE,
-        "address": HEX,
-        "function": {"type": "object", "required": ["address", "end", "name"]},
-        "at_address": {"anyOf": [{"type": "null"}, RANGE]},
-        "ranges": PAGE,
+        "address": dict(HEX, description="The address that was looked up (echoed back)."),
+        "function": {
+            "type": "object",
+            "required": ["address", "end", "name"],
+            "properties": {
+                "address": dict(HEX, description="Entry address of the function containing the looked-up address."),
+                "end": dict(HEX, description="Address just past the end of that function."),
+                "name": {"type": "string", "description": "Full Go name of that function."},
+            },
+        },
+        "at_address": {"anyOf": [{"type": "null"}, RANGE],
+                       "description": "The source range that contains the looked-up address, or null when none."},
+        "ranges": dict(PAGE, properties={"items": {"type": "array", "items": RANGE}}),
+    },
+}
+PLAN_ROW = {
+    "type": "object",
+    "required": ["address", "go_name", "symbol", "current_name", "action", "comment", "noreturn"],
+    "properties": {
+        "address": dict(HEX, description="Entry address of the Go function (matched against the supplied "
+                        "functions)."),
+        "go_name": {"type": "string", "description": "Full Go function name from the pclntab."},
+        "symbol": {"type": "string", "description": "Sanitized symbol the plugin would set as the name."},
+        "current_name": dict(NULLABLE_STR, description="The function's current name in Binary Ninja; null when "
+                             "there is no function there yet."),
+        "action": {"enum": list(ACTIONS),
+                   "description": "What the plugin would do: create (no function there yet), rename (replace an "
+                   "analysis-generated name such as sub_401000), unchanged (already the Go name) or keep (a user, "
+                   "import or debug-info name is never replaced)."},
+        "comment": dict(NULLABLE_STR, description="Ready-made [go-recover] file:line comment; null when nothing is "
+                        "known."),
+        "noreturn": {"type": "boolean", "description": "True when this runtime function never returns."},
     },
 }
 PLAN_DATA = {
@@ -244,13 +509,33 @@ PLAN_DATA = {
     "required": ["file", "go_version", "pclntab", "summary", "plan"],
     "properties": {
         "file": FILE,
+        "go_version": dict(NULLABLE_STR, description="Go toolchain version string; null when unknown."),
         "pclntab": PCLNTAB,
         "summary": {
             "type": "object",
             "required": ["go_functions", "supplied_functions", "create", "rename", "unchanged", "keep", "noreturn",
                          "supplied_not_in_pclntab"],
+            "properties": {
+                "go_functions": {"type": "integer", "minimum": 0,
+                                 "description": "Total Go functions in the pclntab."},
+                "supplied_functions": {"type": "integer", "minimum": 0,
+                                       "description": "Functions the caller supplied from Binary Ninja."},
+                "create": {"type": "integer", "minimum": 0,
+                           "description": "Go entries with no Binary Ninja function there yet."},
+                "rename": {"type": "integer", "minimum": 0,
+                           "description": "Entries whose analysis-generated name would be replaced."},
+                "unchanged": {"type": "integer", "minimum": 0,
+                              "description": "Entries already carrying the Go name."},
+                "keep": {"type": "integer", "minimum": 0,
+                         "description": "Entries whose user, import or debug-info name is kept."},
+                "noreturn": {"type": "integer", "minimum": 0,
+                             "description": "No-return functions among the Go functions."},
+                "supplied_not_in_pclntab": {"type": "integer", "minimum": 0,
+                                            "description": "Supplied functions whose address is not a Go function "
+                                            "entry."},
+            },
         },
-        "plan": PAGE,
+        "plan": dict(PAGE, properties={"items": {"type": "array", "items": PLAN_ROW}}),
     },
 }
 

@@ -105,6 +105,19 @@ STRING_ENCODINGS: Dict[str, str] = {
 
 HEX = {"type": "string", "pattern": "^0x[0-9a-f]+$"}
 PAGE_KEYS = ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"]
+#: The output form of a short byte string (base.bytes_preview): a lowercase-hex prefix, the full byte count,
+#: and whether more bytes exist than are shown.  decode_ipv4 previews only the first 4 bytes.
+PREVIEW = object_schema(
+    {
+        "hex": {"type": "string", "pattern": "^[0-9a-f]*$",
+                "description": "The previewed bytes as lowercase hex (here the first 4 bytes of the input)."},
+        "size": {"type": "integer", "minimum": 0, "description": "Number of bytes in the preview."},
+        "truncated": {"type": "boolean",
+                      "description": "True when more bytes exist than are shown in hex (never set here: only the "
+                      "first 4 bytes are previewed)."},
+    },
+    ["hex", "size", "truncated"],
+)
 
 
 # ---------------------------------------------------------------------------
@@ -806,10 +819,14 @@ IPV4_DATA_SCHEMA = {
             "type": "object",
             "required": ["kind", "value", "bytes", "address"],
             "properties": {
-                "kind": {"enum": ["value", "bytes"]},
-                "value": {"anyOf": [HEX, {"type": "null"}]},
-                "bytes": {"anyOf": [{"type": "object"}, {"type": "null"}]},
-                "address": {"anyOf": [HEX, {"type": "null"}]},
+                "kind": {"enum": ["value", "bytes"],
+                         "description": "'value' when the input was a 32-bit constant, 'bytes' when it was raw bytes."},
+                "value": {"anyOf": [HEX, {"type": "null"}],
+                          "description": "The 32-bit constant as a 0x hex string when kind is 'value', else null."},
+                "bytes": {"anyOf": [PREVIEW, {"type": "null"}],
+                          "description": "A preview of the first 4 input bytes when kind is 'bytes', else null."},
+                "address": {"anyOf": [HEX, {"type": "null"}],
+                            "description": "The address the bytes were read from as a 0x hex string, or null."},
             },
         },
         "interpretations": {"type": "array", "minItems": 2, "maxItems": 2, "items": INTERPRETATION},

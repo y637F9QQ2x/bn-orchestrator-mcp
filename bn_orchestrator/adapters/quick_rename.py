@@ -268,28 +268,84 @@ RENAME = {
     "type": "object",
     "required": ["old", "new", "rules", "evidence"],
     "properties": {
-        "old": {"type": "string"},
-        "new": {"type": "string"},
-        "rules": {"type": "array", "items": {"type": "string"}},
-        "evidence": {"type": "array", "items": TEXT_OR_NULL},
+        "old": {"type": "string", "description": "The variable's current (auto-generated) name."},
+        "new": {"type": "string", "description": "The name the rules propose for it."},
+        "rules": {"type": "array", "items": {"type": "string"},
+                  "description": "Names of the rules that agreed on the new name, highest priority first."},
+        "evidence": {"type": "array", "items": TEXT_OR_NULL,
+                     "description": "One short evidence string per rule (the call, constant or member it fired on); "
+                     "an entry is null when the rule gave none."},
     },
+}
+#: The reasons the engine records for a skipped proposal (quick_rename.core.engine SKIP_* constants). Used in
+#: the reason field's description; not an enum, since the adapter relays the core's string verbatim.
+SKIP_REASONS = [
+    "unknown variable",
+    "variable was named by a person",
+    "no usable name after sanitising",
+    "name looks generated",
+    "no unique name available",
+    "proposal is not a pair of strings",
+]
+SKIP_ITEM = {
+    "type": "object",
+    "required": ["rule", "variable", "proposed", "reason"],
+    "properties": {
+        "rule": {"type": "string", "description": "Name of the rule that proposed the name."},
+        "variable": {"type": "string", "description": "The variable the proposal was for."},
+        "proposed": {"type": "string", "description": "The name the rule proposed but that was not applied."},
+        "reason": {"type": "string",
+                   "description": "Why the proposal was not applied, as the engine phrases it; usually one of: "
+                   + ", ".join(SKIP_REASONS) + "."},
+    },
+}
+LEARNED_SIGNATURE = {
+    "anyOf": [
+        {"type": "null"},
+        {
+            "type": "object",
+            "required": ["name", "params"],
+            "properties": {
+                "name": {"type": "string", "description": "The function's name."},
+                "params": {"type": "array", "items": TEXT_OR_NULL,
+                           "description": "The function's parameter names after the run, in order, for its callers; "
+                           "an entry is null when the parameter has no usable name."},
+            },
+        },
+    ],
+    "description": "The function's own learned signature (name and parameter names) reused at its callers, or null "
+    "when none was learned or learn_signatures is off.",
 }
 FUNCTION_RESULT = {
     "type": "object",
     "required": ["function", "address", "arch", "variables", "renames", "kept", "skipped", "rule_errors",
                  "passes", "converged", "learned_signature"],
     "properties": {
-        "function": {"type": "string"},
-        "address": {"anyOf": [HEX, {"type": "null"}]},
-        "arch": TEXT_OR_NULL,
-        "variables": {"type": "object", "required": ["total", "renamable", "classified"]},
-        "renames": {"type": "array", "maxItems": MAX_VARIABLES, "items": RENAME},
-        "kept": {"type": "array", "maxItems": MAX_VARIABLES, "items": {"type": "string"}},
-        "skipped": {"type": "array", "maxItems": MAX_SKIPS},
-        "rule_errors": {"type": "array", "maxItems": MAX_RULE_ERRORS, "items": {"type": "string"}},
-        "passes": {"type": "integer", "minimum": 0, "maximum": MAX_PASSES},
-        "converged": {"type": "boolean"},
-        "learned_signature": {"anyOf": [{"type": "null"}, {"type": "object", "required": ["name", "params"]}]},
+        "function": {"type": "string", "description": "The function's name."},
+        "address": {"anyOf": [HEX, {"type": "null"}],
+                    "description": "The function's start address as a 0x hex string, echoed back; null when none was given."},
+        "arch": dict(TEXT_OR_NULL, description="The function's Binary Ninja architecture name, or null."),
+        "variables": {"type": "object", "required": ["total", "renamable", "classified"],
+                      "properties": {
+                          "total": {"type": "integer", "minimum": 0, "description": "Number of variables in the model."},
+                          "renamable": {"type": "integer", "minimum": 0,
+                                        "description": "How many of them the plugin may rename."},
+                          "classified": {"type": "integer", "minimum": 0,
+                                         "description": "How many had no supplied 'auto' flag, so the plugin "
+                                         "classified them from the name and storage facts."}}},
+        "renames": {"type": "array", "maxItems": MAX_VARIABLES, "items": RENAME,
+                    "description": "The proposed renames for this function."},
+        "kept": {"type": "array", "maxItems": MAX_VARIABLES, "items": {"type": "string"},
+                 "description": "Names a rule confirmed as already good and left unchanged."},
+        "skipped": {"type": "array", "maxItems": MAX_SKIPS, "items": SKIP_ITEM,
+                    "description": "Proposals the engine recorded but did not apply, with the reason."},
+        "rule_errors": {"type": "array", "maxItems": MAX_RULE_ERRORS, "items": {"type": "string"},
+                        "description": "Human-readable errors a rule raised (the other rules still ran)."},
+        "passes": {"type": "integer", "minimum": 0, "maximum": MAX_PASSES,
+                   "description": "Number of fixed-point passes the engine ran."},
+        "converged": {"type": "boolean",
+                      "description": "True when the engine reached a fixed point before the pass limit."},
+        "learned_signature": LEARNED_SIGNATURE,
     },
 }
 PROPOSE_DATA_SCHEMA = {
@@ -298,10 +354,46 @@ PROPOSE_DATA_SCHEMA = {
     "properties": {
         "functions": {**PAGE, "properties": {**PAGE["properties"],
                                              "items": {"type": "array", "items": FUNCTION_RESULT}}},
-        "summary": {"type": "object", "required": ["functions", "renames", "unconverged"]},
+        "summary": {"type": "object", "required": ["functions", "renames", "unconverged"],
+                    "properties": {
+                        "functions": {"type": "integer", "minimum": 0, "description": "Number of functions processed."},
+                        "renames": {"type": "integer", "minimum": 0,
+                                    "description": "Total renames proposed across all functions."},
+                        "unconverged": {"type": "integer", "minimum": 0,
+                                        "description": "Functions whose engine stopped at the pass limit before "
+                                        "converging."}}},
         "configuration": {"type": "object", "required": ["rules", "return_fallback", "max_passes",
-                                                          "resolved_prefix", "copy_backward", "learn_signatures"]},
-        "signatures": {"type": "object", "required": ["builtin", "callee_prototypes", "signature_file", "learned"]},
+                                                          "resolved_prefix", "copy_backward", "learn_signatures"],
+                          "properties": {
+                              "rules": {"type": "object", "additionalProperties": {"type": "boolean"},
+                                        "properties": {name: {"type": "boolean"} for name in RULE_NAMES},
+                                        "description": "Each built-in rule mapped to whether it ran (true) or was "
+                                        "off (false), keyed by rule name."},
+                              "return_fallback": {"type": "boolean",
+                                                  "description": "Whether an unnamed result was named <function>_result."},
+                              "max_passes": {"type": "integer", "minimum": 1, "maximum": MAX_PASSES,
+                                             "description": "The pass limit the engine ran with."},
+                              "resolved_prefix": {"type": "string",
+                                                  "description": "Prefix used for variables holding a function looked "
+                                                  "up by name."},
+                              "copy_backward": {"type": "boolean",
+                                                "description": "Whether the source of a copy was named after its "
+                                                "named destination."},
+                              "learn_signatures": {"type": "boolean",
+                                                   "description": "Whether parameter names learned for a function "
+                                                   "were used at the calls of later functions."}}},
+        "signatures": {"type": "object", "required": ["builtin", "callee_prototypes", "signature_file", "learned"],
+                       "properties": {
+                           "builtin": {"type": "integer", "minimum": 0,
+                                       "description": "Number of built-in signatures available."},
+                           "callee_prototypes": {"type": "integer", "minimum": 0,
+                                                 "description": "Usable supplied callee prototypes (those with a "
+                                                 "parameter name that does not look generated for the function's arch)."},
+                           "signature_file": {"type": ["integer", "null"], "minimum": 0,
+                                              "description": "Signatures read from the supplied signature file, or "
+                                              "null when no signature_path was given."},
+                           "learned": {"type": "integer", "minimum": 0,
+                                       "description": "Signatures learned from functions renamed earlier in this run."}}},
     },
 }
 
@@ -683,7 +775,11 @@ CLASSIFY_DATA_SCHEMA = {
             "type": "object", "required": ["name", "renamable", "generated_name", "decided_by"],
             "properties": {"renamable": {"type": "boolean"}, "generated_name": {"type": "boolean"},
                            "decided_by": {"enum": ["storage", "name"]}}}}}},
-        "summary": {"type": "object", "required": ["total", "renamable"]},
+        "summary": {"type": "object", "required": ["total", "renamable"],
+                    "properties": {
+                        "total": {"type": "integer", "minimum": 0, "description": "Number of variables classified."},
+                        "renamable": {"type": "integer", "minimum": 0,
+                                      "description": "How many of them may be renamed."}}},
     },
 }
 
@@ -734,14 +830,34 @@ PARSE_DATA_SCHEMA = {
     "type": "object",
     "required": ["file", "signatures", "problems", "summary"],
     "properties": {
-        "file": {"type": "object", "required": ["name", "size", "sha256"]},
+        "file": {"type": "object", "required": ["name", "size", "sha256"],
+                 "properties": {
+                     "name": {"type": "string", "description": "The file name."},
+                     "size": {"type": "integer", "minimum": 0, "description": "The file size in bytes."},
+                     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$",
+                                "description": "SHA-256 of the file as a 64-character lowercase hex string."}}},
         "signatures": {**PAGE, "properties": {**PAGE["properties"], "items": {"type": "array", "items": {
             "type": "object", "required": ["signature", "overrides_builtin"],
-            "properties": {"signature": SIGNATURE, "overrides_builtin": {"type": "boolean"}}}}}},
+            "properties": {"signature": SIGNATURE,
+                           "overrides_builtin": {"type": "boolean",
+                                                 "description": "True when this prototype replaces a built-in entry "
+                                                 "of the same name."}}}}}},
         "problems": {"type": "array", "maxItems": MAX_PROBLEMS, "items": {
-            "type": "object", "required": ["line", "column", "message"]}},
+            "type": "object", "required": ["line", "column", "message"],
+            "properties": {
+                "line": {"type": "integer", "minimum": 0, "description": "1-based line of the malformed prototype."},
+                "column": {"type": "integer", "minimum": 0, "description": "1-based column of the problem."},
+                "message": {"type": "string", "description": "What was wrong with the prototype."}}}},
         "summary": {"type": "object", "required": ["signatures", "problems", "ignored_declarations",
-                                                    "overrides_builtin"]},
+                                                    "overrides_builtin"],
+                    "properties": {
+                        "signatures": {"type": "integer", "minimum": 0, "description": "Number of prototypes read."},
+                        "problems": {"type": "integer", "minimum": 0,
+                                     "description": "Number of malformed prototypes found (may exceed the listed problems)."},
+                        "ignored_declarations": {"type": "integer", "minimum": 0,
+                                                 "description": "Non-prototype declarations (variables, typedefs) that were skipped."},
+                        "overrides_builtin": {"type": "integer", "minimum": 0,
+                                              "description": "How many prototypes override a built-in entry."}}},
     },
 }
 
@@ -808,11 +924,19 @@ RESOLVE_DATA_SCHEMA = {
         "results": {"type": "array", "maxItems": MAX_LOOKUPS, "items": {
             "type": "object", "required": ["query", "found", "lookup_keys", "signature"],
             "properties": {
-                "found": {"type": "boolean"},
-                "lookup_keys": {"type": "array", "maxItems": MAX_LOOKUP_KEYS, "items": {"type": "string"}},
-                "signature": {"anyOf": [{"type": "null"}, SIGNATURE]},
+                "query": {"type": "string", "description": "The function name that was looked up."},
+                "found": {"type": "boolean", "description": "True when a built-in signature matched."},
+                "lookup_keys": {"type": "array", "maxItems": MAX_LOOKUP_KEYS, "items": {"type": "string"},
+                                "description": "The decorated/variant keys that were tried, in order."},
+                "signature": {"anyOf": [{"type": "null"}, SIGNATURE],
+                              "description": "The matched signature, or null when not found."},
             }}},
-        "summary": {"type": "object", "required": ["queried", "found", "builtin_signatures"]},
+        "summary": {"type": "object", "required": ["queried", "found", "builtin_signatures"],
+                    "properties": {
+                        "queried": {"type": "integer", "minimum": 0, "description": "Number of names looked up."},
+                        "found": {"type": "integer", "minimum": 0, "description": "How many matched a built-in signature."},
+                        "builtin_signatures": {"type": "integer", "minimum": 0,
+                                               "description": "Total built-in signatures available."}}},
     },
 }
 

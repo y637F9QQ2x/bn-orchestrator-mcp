@@ -90,6 +90,48 @@ PAGE = {
 }
 STATE_KINDS = ("in_use", "free", "top", "fencepost", "mmapped", "unknown")
 
+# Closed value sets the core emits, mirrored here so the output schema is self-describing (the adapter never
+# imports the core at module load, so these are kept in step with the named core constants by hand).
+#: Free-list walk statuses (heap_lens.core.bins STATUS_*): ok = the whole list was walked; cycle = it loops
+#: back on itself; unmapped = a link points to unreadable memory; null_link = a NULL link inside a circular
+#: bin; limit = the walk stopped at the max_chain budget.
+FREE_LIST_STATUSES = ("ok", "cycle", "unmapped", "null_link", "limit")
+#: Free-list kinds (heap_lens.core.bins KIND_*).
+FREE_LIST_KINDS = ("fastbin", "tcache", "unsorted", "smallbin", "largebin", "bin")
+#: Heap-walk statuses (heap_lens.core.chunk WALK_*): where a sequential chunk walk ended. null when no heap
+#: was walked.
+HEAP_WALK_STATUSES = ("top", "end", "fencepost", "truncated", "invalid_size", "misaligned_size", "overflow",
+                      "limit", "unmapped")
+#: Arena next-ring walk statuses (heap_lens.core.arena RING_*).
+RING_STATUSES = ("ok", "null", "unreadable", "cycle", "limit")
+#: Arena kinds (heap_lens.core.checks ARENA_MAIN / ARENA_THREAD); null when the arena could not be read and no
+#: main_arena symbol told the two apart.
+ARENA_KINDS = ("main", "thread")
+#: tcache count-array kind (heap_lens.core.bins TcacheState.count_kind): counts[] before glibc 2.42, num_slots[]
+#: from 2.42.
+TCACHE_COUNT_KINDS = ("counts", "num_slots")
+#: Chunk size-field flag names (heap_lens.core.params FLAG_BITS), in fixed order.
+CHUNK_FLAG_NAMES = ("PREV_INUSE", "IS_MMAPPED", "NON_MAIN_ARENA")
+#: Every integrity-issue kind: heap_lens.core.checks.CHECK_KINDS followed by heap_lens.core.analysis.ANALYSIS_KINDS.
+ISSUE_KINDS = (
+    # checks.CHECK_KINDS
+    "invalid_size", "misaligned_size", "misaligned_chunk", "prev_inuse_mismatch", "prev_size_mismatch",
+    "adjacent_free_chunks", "double_free", "corrupted_fd", "corrupted_bk", "corrupted_fd_nextsize",
+    "corrupted_bk_nextsize", "bin_size_mismatch", "largebin_order", "tcache_order", "tcache_count_mismatch",
+    "tcache_count_exceeded", "non_main_arena_mismatch", "mmapped_in_arena", "chain_limit", "orphan_bin_entry",
+    # analysis.ANALYSIS_KINDS
+    "arena_unreadable", "tcache_unreadable", "heap_unmapped", "heap_truncated", "chunk_overflow", "chunk_limit",
+    "corrupted_region", "top_not_reached", "top_outside_heap", "corrupted_top_size", "top_end_misaligned",
+    "tcache_key_mismatch", "arena_inconsistent", "heap_info_unreadable", "heap_info_mismatch", "heap_info_cycle",
+)
+
+#: Small reusable field schemas for the data schemas below.
+BOOL = {"type": "boolean"}
+NULLABLE_BOOL = {"type": ["boolean", "null"]}
+NONNEG_INT = {"type": "integer", "minimum": 0}
+NULLABLE_NONNEG_INT = {"type": ["integer", "null"], "minimum": 0}
+NULLABLE_STR = {"type": ["string", "null"]}
+
 
 # ---------------------------------------------------------------------------
 # argument schemas
@@ -206,27 +248,196 @@ TARGET_SCHEMA = {
     "required": ["ptrsize", "endian", "glibc_version", "glibc_source", "requested_glibc_version",
                  "malloc_alignment", "minsize", "safe_linking", "safe_linking_source"],
     "properties": {
-        "ptrsize": {"enum": [4, 8]},
-        "endian": {"enum": ["little", "big"]},
-        "glibc_version": {"type": "string"},
-        "glibc_source": {"type": ["string", "null"]},
-        "malloc_alignment": {"type": "integer"},
-        "minsize": {"type": "integer"},
-        "safe_linking": {"type": ["boolean", "null"]},
+        "ptrsize": {"enum": [4, 8], "description": "Pointer size of the target in bytes."},
+        "endian": {"enum": ["little", "big"], "description": "Byte order of the target."},
+        "glibc_version": {"type": "string", "description": "glibc version the analysis used, e.g. '2.35' (may "
+                          "differ from the requested one when the layout or tcache checks corrected it)."},
+        "glibc_source": {"type": ["string", "null"], "description": "Where that glibc version came from (a "
+                         "setting, a version string in the data, or a layout correction); null when unknown."},
+        "requested_glibc_version": {"type": "string", "description": "The glibc version requested before any "
+                                    "correction, e.g. '2.35'."},
+        "malloc_alignment": {"type": "integer", "minimum": 0, "description": "MALLOC_ALIGNMENT in bytes."},
+        "minsize": {"type": "integer", "minimum": 0, "description": "MINSIZE: the smallest chunk size in bytes."},
+        "safe_linking": {"type": ["boolean", "null"], "description": "Whether tcache/fastbin links are "
+                         "safe-linked (glibc 2.32+); null when not determined."},
+        "safe_linking_source": {"type": ["string", "null"], "description": "How safe-linking was decided (a "
+                                "setting, inferred from the free lists, or the glibc version); null when not "
+                                "determined."},
     },
 }
 
 ISSUE_SCHEMA = {
     "type": "object",
     "required": ["severity", "kind", "address", "detail"],
-    "properties": {"severity": {"enum": ["error", "warning"]}, "kind": {"type": "string"}, "address": HEX_OR_NULL},
+    "properties": {
+        "severity": {"enum": ["error", "warning"], "description": "Whether the finding is an error or a warning."},
+        "kind": {"enum": list(ISSUE_KINDS),
+                 "description": "The integrity-check kind, in the spirit of glibc's own malloc_printerr checks "
+                 "(for example double_free, corrupted_fd, tcache_count_mismatch, arena_unreadable, "
+                 "heap_unmapped)."},
+        "address": dict(HEX_OR_NULL, description="Address the finding concerns, as a hex string; null when it is "
+                        "not tied to an address."),
+        "detail": {"type": "string", "description": "Human-readable explanation of the finding."},
+    },
+}
+
+#: The scan_arenas issues page carries the same fields plus the arena each issue belongs to.
+ARENA_ISSUE_SCHEMA = {
+    "type": "object",
+    "required": ["severity", "kind", "address", "detail", "arena"],
+    "properties": {
+        **ISSUE_SCHEMA["properties"],
+        "arena": dict(HEX_OR_NULL, description="Address of the arena this issue belongs to, as a hex string; "
+                      "null when unknown."),
+    },
 }
 
 FREE_LIST_SCHEMA = {
     "type": "object",
     "required": ["label", "kind", "index", "size_class", "status", "count", "expected_count", "count_field",
                  "head", "chunks", "chunks_truncated", "bad_value", "bk_errors", "nextsize_errors", "safe_linking"],
-    "properties": {"chunks": {"type": "array", "maxItems": MAX_CHAIN_SHOWN, "items": HEX}},
+    "properties": {
+        "label": {"type": "string", "description": "Human-readable bin name, e.g. 'tcache[3]', 'fastbin[0]' or "
+                  "'unsorted'."},
+        "kind": {"enum": list(FREE_LIST_KINDS), "description": "The kind of free list this row describes."},
+        "index": dict(NULLABLE_NONNEG_INT, description="The bin index within its kind; null when the list has no "
+                      "index (the unsorted bin)."),
+        "size_class": dict(NULLABLE_STR, description="The chunk sizes this list holds, e.g. '0x20', '0x400-0x430' "
+                           "or 'any'; null when it has no fixed size class."),
+        "status": {"enum": list(FREE_LIST_STATUSES), "description": "How the walk of this list ended."},
+        "count": dict(NONNEG_INT, description="Number of entries actually walked."),
+        "expected_count": dict(NULLABLE_NONNEG_INT, description="List length the tcache struct implies (counts[i] "
+                               "or tcache_count minus num_slots[i]); null when not a counted list."),
+        "count_field": dict(NULLABLE_NONNEG_INT, description="The raw counts[i] / num_slots[i] value; null when "
+                            "not a counted list."),
+        "head": dict(HEX_OR_NULL, description="Address of the list head, as a hex string; null when unknown."),
+        "chunks": {"type": "array", "maxItems": MAX_CHAIN_SHOWN, "items": HEX,
+                   "description": "The first chunk addresses (hex strings) of the list, in walk order."},
+        "chunks_truncated": dict(BOOL, description="True when the list has more entries than are listed in "
+                                 "'chunks'."),
+        "bad_value": dict(HEX_OR_NULL, description="The offending pointer when the walk did not end cleanly, as a "
+                          "hex string; null when status is ok."),
+        "bk_errors": dict(NONNEG_INT, description="Number of bad bk links found (doubly linked bins)."),
+        "nextsize_errors": dict(NONNEG_INT, description="Number of fd_nextsize/bk_nextsize skip-list problems "
+                                "(large bins)."),
+        "safe_linking": dict(BOOL, description="Whether this list's links were read as safe-linked."),
+    },
+}
+
+#: malloc_state summary returned by scan / scan_memory (null when no arena was found).
+ARENA_SCHEMA = {
+    "type": ["object", "null"],
+    "required": ["address", "kind", "source", "readable", "initialized", "top", "last_remainder", "next", "flags",
+                 "contiguous", "have_fastchunks", "attached_threads", "system_mem", "max_system_mem", "ring",
+                 "ring_status", "layout_score"],
+    "properties": {
+        "address": dict(HEX, description="Address of the malloc_state, as a hex string."),
+        "kind": {"enum": ["main", "thread", None], "description": "main or thread arena; null when the kind could "
+                 "not be determined."},
+        "source": dict(NULLABLE_STR, description="How the arena was chosen (given, main_arena, or a heap_info "
+                       "pointer); null when not applicable."),
+        "readable": dict(BOOL, description="Whether the malloc_state bytes could be read."),
+        "initialized": dict(BOOL, description="Whether malloc_init_state has run on the arena (it has allocated)."),
+        "top": dict(HEX_OR_NULL, description="The top chunk, as a hex string; null when the arena is unreadable."),
+        "last_remainder": dict(HEX_OR_NULL, description="The last split remainder, as a hex string; null when "
+                               "unreadable."),
+        "next": dict(HEX_OR_NULL, description="The next arena in the ring, as a hex string; null when unreadable."),
+        "flags": dict(HEX_OR_NULL, description="The arena flags word, as a hex string; null when unreadable."),
+        "contiguous": dict(NULLABLE_BOOL, description="Whether the arena is contiguous; null when unreadable."),
+        "have_fastchunks": dict(NULLABLE_NONNEG_INT, description="The have_fastchunks flag value (glibc 2.27 to "
+                                "2.42); null when the field or the arena is absent."),
+        "attached_threads": dict(HEX_OR_NULL, description="The attached_threads count, as a hex string; null when "
+                                 "absent."),
+        "system_mem": dict(HEX_OR_NULL, description="Bytes obtained from the system, as a hex string; null when "
+                           "unreadable."),
+        "max_system_mem": dict(HEX_OR_NULL, description="The largest system_mem so far, as a hex string; null "
+                               "when unreadable."),
+        "ring": {"type": "array", "maxItems": MAX_RING, "items": HEX,
+                 "description": "The arena next ring starting at this arena, as hex strings."},
+        "ring_status": {"enum": [*RING_STATUSES, None], "description": "How the next ring walk ended; null when "
+                        "no ring was walked."},
+        "layout_score": dict(NULLABLE_NONNEG_INT, description="Self-linked empty bins found by the layout check "
+                             "(higher is stronger evidence of a real malloc_state); null when not checked."),
+    },
+}
+
+#: tcache_perthread_struct summary returned by scan / scan_memory (null when no tcache was found).
+TCACHE_SCHEMA = {
+    "type": ["object", "null"],
+    "required": ["address", "readable", "bins", "count_kind", "tcache_count", "tcache_count_source", "key"],
+    "properties": {
+        "address": dict(HEX, description="Address of the tcache_perthread_struct (a user pointer), as a hex string."),
+        "readable": dict(BOOL, description="Whether the struct could be read."),
+        "bins": dict(NULLABLE_NONNEG_INT, description="Number of tcache bins; null when the struct is unreadable."),
+        "count_kind": {"enum": [*TCACHE_COUNT_KINDS, None], "description": "Which count array the struct holds; "
+                       "null when unreadable."},
+        "tcache_count": dict(NULLABLE_NONNEG_INT, description="mp_.tcache_count (the per-bin fill limit); null "
+                             "when unknown."),
+        "tcache_count_source": dict(NULLABLE_STR, description="Where tcache_count came from; null when unknown."),
+        "key": dict(HEX_OR_NULL, description="The tcache key value entries should carry, as a hex string; null "
+                    "when unknown."),
+    },
+}
+
+#: mp_ (struct malloc_par) summary returned by scan / scan_memory (null when mp_ was not read).
+MP_SCHEMA = {
+    "type": ["object", "null"],
+    "required": ["address", "values"],
+    "properties": {
+        "address": dict(HEX, description="Address of mp_, as a hex string."),
+        "values": {"type": "object", "additionalProperties": dict(HEX_OR_NULL),
+                   "description": "The mp_ fields read (such as sbrk_base and tcache_count), each as a hex string "
+                   "or null when that field was not read."},
+    },
+}
+
+MEMORY_SCHEMA = {
+    "type": "object",
+    "required": ["regions", "mapped_bytes"],
+    "properties": {
+        "regions": {
+            "type": "array",
+            "maxItems": MAX_MEMORY_REGIONS,
+            "items": {
+                "type": "object",
+                "required": ["start", "end"],
+                "properties": {
+                    "start": dict(HEX_OR_NULL, description="First address of the mapped range, as a hex string."),
+                    "end": dict(HEX_OR_NULL, description="One past the last address, as a hex string; null at 2**64."),
+                },
+            },
+            "description": "The mapped address ranges of the snapshot.",
+        },
+        "mapped_bytes": dict(NONNEG_INT, description="Total number of mapped bytes."),
+    },
+}
+
+HEAP_SCHEMA = {
+    "type": "object",
+    "required": ["start", "regions", "walk_status", "walk_detail", "chunk_count"],
+    "properties": {
+        "start": dict(HEX_OR_NULL, description="First chunk of the walked heap, as a hex string; null when none."),
+        "regions": {
+            "type": "array",
+            "maxItems": MAX_HEAP_REGIONS,
+            "items": {
+                "type": "object",
+                "required": ["start", "end", "source", "heap_info"],
+                "properties": {
+                    "start": dict(HEX_OR_NULL, description="First address of the region, as a hex string."),
+                    "end": dict(HEX_OR_NULL, description="End of the region, as a hex string; null when open-ended."),
+                    "source": dict(NULLABLE_STR, description="How the region was found; null when unspecified."),
+                    "heap_info": dict(HEX_OR_NULL, description="Address of the region's heap_info (thread heaps), "
+                                      "as a hex string; null for the main heap."),
+                },
+            },
+            "description": "The heap regions that were walked.",
+        },
+        "walk_status": {"enum": [*HEAP_WALK_STATUSES, None], "description": "How the chunk walk ended; null when "
+                        "no heap was walked."},
+        "walk_detail": dict(NULLABLE_STR, description="Human-readable reason the walk ended; null when no walk."),
+        "chunk_count": dict(NONNEG_INT, description="Number of chunks walked."),
+    },
 }
 
 SCAN_DATA_SCHEMA = {
@@ -235,17 +446,34 @@ SCAN_DATA_SCHEMA = {
                  "free_lists", "counts", "notes", "issues"],
     "properties": {
         "target": TARGET_SCHEMA,
-        "memory": {"type": "object", "required": ["regions", "mapped_bytes"]},
-        "heap": {"type": "object", "required": ["start", "regions", "walk_status", "walk_detail", "chunk_count"]},
-        "arena": {"type": ["object", "null"]},
-        "tcache": {"type": ["object", "null"]},
-        "mp": {"type": ["object", "null"]},
+        "memory": MEMORY_SCHEMA,
+        "heap": HEAP_SCHEMA,
+        "arena": ARENA_SCHEMA,
+        "tcache": TCACHE_SCHEMA,
+        "mp": MP_SCHEMA,
         "global_max_fast": HEX_OR_NULL,
-        "chunk_states": {"type": "object", "required": list(STATE_KINDS)},
+        "chunk_states": {
+            "type": "object",
+            "required": list(STATE_KINDS),
+            "properties": {kind: dict(NONNEG_INT, description=f"Number of chunks in state '{kind}'.")
+                           for kind in STATE_KINDS},
+            "description": "Count of chunks per state.",
+        },
         "free_lists": {"type": "array", "maxItems": MAX_FREE_LISTS, "items": FREE_LIST_SCHEMA},
-        "counts": {"type": "object", "required": ["errors", "warnings", "issues", "free_lists"]},
-        "notes": {"type": "array", "maxItems": MAX_NOTES, "items": {"type": "string"}},
-        "issues": dict(PAGE, properties={"items": {"type": "array", "items": ISSUE_SCHEMA}}),
+        "counts": {
+            "type": "object",
+            "required": ["errors", "warnings", "issues", "free_lists"],
+            "properties": {
+                "errors": dict(NONNEG_INT, description="Number of error-severity issues."),
+                "warnings": dict(NONNEG_INT, description="Number of warning-severity issues."),
+                "issues": dict(NONNEG_INT, description="Total number of issues."),
+                "free_lists": dict(NONNEG_INT, description="Number of walked free lists."),
+            },
+        },
+        "notes": {"type": "array", "maxItems": MAX_NOTES, "items": {"type": "string"},
+                  "description": "Human-readable notes about how the analysis proceeded."},
+        "issues": dict(PAGE, properties={"items": {"type": "array", "items": ISSUE_SCHEMA},
+                                         "total": {"type": "integer", "minimum": 0}}),
     },
 }
 
@@ -253,7 +481,22 @@ CHUNK_SCHEMA = {
     "type": "object",
     "required": ["address", "size", "prev_size", "flags", "user_pointer", "state", "state_kind", "free_lists",
                  "issues"],
-    "properties": {"address": HEX, "size": HEX, "state_kind": {"enum": list(STATE_KINDS)}},
+    "properties": {
+        "address": dict(HEX, description="Chunk header address, as a hex string."),
+        "size": dict(HEX, description="Chunk size in bytes (flags stripped), as a hex string."),
+        "prev_size": dict(HEX_OR_NULL, description="The prev_size field, as a hex string; null when unreadable."),
+        "flags": {"type": "array", "maxItems": 3, "items": {"enum": list(CHUNK_FLAG_NAMES)},
+                  "description": "The size-field flags set on this chunk."},
+        "user_pointer": dict(HEX_OR_NULL, description="The user pointer (chunk2mem), as a hex string; null when "
+                             "out of range."),
+        "state": dict(NULLABLE_STR, description="Human-readable state, e.g. 'free (tcache[0])', 'in use', 'top'; "
+                      "null when unknown."),
+        "state_kind": {"enum": list(STATE_KINDS), "description": "The machine-readable state class."},
+        "free_lists": {"type": "array", "items": {"type": "string"},
+                       "description": "Labels of the free lists that hold this chunk (empty when none)."},
+        "issues": {"type": "array", "items": {"enum": list(ISSUE_KINDS)},
+                   "description": "Kinds of the issues reported at this chunk (empty when none)."},
+    },
 }
 
 CHUNKS_DATA_SCHEMA = {
@@ -261,9 +504,38 @@ CHUNKS_DATA_SCHEMA = {
     "required": ["target", "heap_start", "arena", "walk_status", "walk_detail", "chunks"],
     "properties": {
         "target": TARGET_SCHEMA,
-        "heap_start": HEX_OR_NULL,
-        "arena": HEX_OR_NULL,
-        "chunks": dict(PAGE, properties={"items": {"type": "array", "items": CHUNK_SCHEMA}}),
+        "heap_start": dict(HEX_OR_NULL, description="First chunk of the walked heap, as a hex string; null when none."),
+        "arena": dict(HEX_OR_NULL, description="The arena that owns the heap, as a hex string; null when none."),
+        "walk_status": {"enum": [*HEAP_WALK_STATUSES, None], "description": "How the chunk walk ended; null when "
+                        "no heap was walked."},
+        "walk_detail": dict(NULLABLE_STR, description="Human-readable reason the walk ended; null when no walk."),
+        "chunks": dict(PAGE, properties={"items": {"type": "array", "items": CHUNK_SCHEMA},
+                                         "total": {"type": "integer", "minimum": 0}}),
+    },
+}
+
+#: One per-arena summary row of scan_arenas.
+ARENA_SUMMARY_SCHEMA = {
+    "type": "object",
+    "required": ["address", "kind", "source", "readable", "initialized", "top", "heap_start", "heap_regions",
+                 "chunk_count", "walk_status", "free_lists", "tcache", "safe_linking", "errors", "warnings"],
+    "properties": {
+        "address": dict(HEX_OR_NULL, description="Address of the malloc_state, as a hex string."),
+        "kind": {"enum": ["main", "thread", None], "description": "main or thread arena; null when undetermined."},
+        "source": dict(NULLABLE_STR, description="Where this arena came from in the ring; null when unspecified."),
+        "readable": dict(BOOL, description="Whether the malloc_state could be read."),
+        "initialized": dict(BOOL, description="Whether the arena has allocated (malloc_init_state ran)."),
+        "top": dict(HEX_OR_NULL, description="The top chunk, as a hex string; null when unreadable."),
+        "heap_start": dict(HEX_OR_NULL, description="First chunk of this arena's heap, as a hex string; null when none."),
+        "heap_regions": dict(NONNEG_INT, description="Number of heap regions located for this arena."),
+        "chunk_count": dict(NONNEG_INT, description="Number of chunks walked in this arena."),
+        "walk_status": {"enum": [*HEAP_WALK_STATUSES, None], "description": "How this arena's chunk walk ended; "
+                        "null when none."},
+        "free_lists": dict(NONNEG_INT, description="Number of walked free lists in this arena."),
+        "tcache": dict(HEX_OR_NULL, description="The tcache of this arena, as a hex string; null when none."),
+        "safe_linking": dict(BOOL, description="Whether this arena's links were read as safe-linked."),
+        "errors": dict(NONNEG_INT, description="Error-severity issues in this arena."),
+        "warnings": dict(NONNEG_INT, description="Warning-severity issues in this arena."),
     },
 }
 
@@ -272,11 +544,48 @@ ARENAS_DATA_SCHEMA = {
     "required": ["target", "main_arena", "ring", "ring_status", "ring_detail", "arenas", "counts", "issues"],
     "properties": {
         "target": TARGET_SCHEMA,
-        "main_arena": HEX,
-        "ring": {"type": "array", "maxItems": MAX_ARENAS, "items": HEX},
-        "arenas": {"type": "array", "maxItems": MAX_ARENAS, "items": {"type": "object"}},
-        "counts": {"type": "object", "required": ["errors", "warnings", "issues", "arenas"]},
-        "issues": PAGE,
+        "main_arena": dict(HEX, description="The main_arena address, as a hex string."),
+        "ring": {"type": "array", "maxItems": MAX_ARENAS, "items": HEX,
+                 "description": "The arenas of the main_arena.next ring, as hex strings, in ring order."},
+        "ring_status": {"enum": list(RING_STATUSES), "description": "How the next-ring walk ended."},
+        "ring_detail": dict(NULLABLE_STR, description="Human-readable detail about the ring; null when none."),
+        "arenas": {"type": "array", "maxItems": MAX_ARENAS, "items": ARENA_SUMMARY_SCHEMA,
+                   "description": "One summary per analysed arena."},
+        "counts": {
+            "type": "object",
+            "required": ["errors", "warnings", "issues", "arenas"],
+            "properties": {
+                "errors": dict(NONNEG_INT, description="Total error-severity issues across all arenas."),
+                "warnings": dict(NONNEG_INT, description="Total warning-severity issues across all arenas."),
+                "issues": dict(NONNEG_INT, description="Total issues across all arenas."),
+                "arenas": dict(NONNEG_INT, description="Number of arenas analysed."),
+            },
+        },
+        "issues": dict(PAGE, properties={"items": {"type": "array", "items": ARENA_ISSUE_SCHEMA},
+                                         "total": {"type": "integer", "minimum": 0}}),
+    },
+}
+
+#: One (bin label, size class) pair the decoded chunk's size maps to.
+BIN_SCHEMA = {
+    "type": "object",
+    "required": ["label", "size_class"],
+    "properties": {
+        "label": {"type": "string", "description": "The bin name, e.g. 'tcache[3]', 'fastbin[0]' or 'smallbin[5]'."},
+        "size_class": {"type": "string", "description": "The chunk sizes that bin holds, e.g. '0x20' or '0x400-0x430'."},
+    },
+}
+
+#: The mapping an mmapped chunk's munmap_chunk() would release (null when the chunk is not mmapped).
+MMAP_SCHEMA = {
+    "type": ["object", "null"],
+    "required": ["base", "size", "huge_page", "munmap_ok"],
+    "properties": {
+        "base": dict(HEX_OR_NULL, description="Mapping start, as a hex string; null when out of range."),
+        "size": dict(HEX_OR_NULL, description="Mapping length in bytes, as a hex string; null when out of range."),
+        "huge_page": dict(BOOL, description="Whether the mapping is a huge-page mapping (MMAP_HP)."),
+        "munmap_ok": dict(NULLABLE_BOOL, description="Whether both are page aligned so free() would accept them; "
+                          "null when not determined."),
     },
 }
 
@@ -286,10 +595,40 @@ DECODE_CHUNK_DATA_SCHEMA = {
                  "user_pointer", "user_data_size", "usable_size", "next_chunk", "free", "fd", "bk", "fd_revealed",
                  "fd_nextsize", "bk_nextsize", "bins", "mmap", "tcache_key_matches", "header_problems", "suggestion"],
     "properties": {
-        "address": HEX,
-        "size": HEX,
-        "bins": {"type": "array", "maxItems": 3},
-        "header_problems": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
+        "target": TARGET_SCHEMA,
+        "requested": dict(HEX, description="The address the caller selected, as a hex string."),
+        "as_user_pointer": dict(BOOL, description="Whether the address was treated as a user pointer."),
+        "address": dict(HEX, description="The decoded chunk header address, as a hex string."),
+        "prev_size": dict(HEX_OR_NULL, description="The prev_size field, as a hex string; null when unreadable."),
+        "size": dict(HEX, description="Chunk size in bytes (flags stripped), as a hex string."),
+        "size_field": dict(HEX_OR_NULL, description="The raw size field including flag bits, as a hex string."),
+        "flags": {"type": "array", "maxItems": 3, "items": {"enum": list(CHUNK_FLAG_NAMES)},
+                  "description": "The size-field flags set on this chunk."},
+        "user_pointer": dict(HEX_OR_NULL, description="The user pointer (chunk2mem), as a hex string."),
+        "user_data_size": dict(HEX_OR_NULL, description="Bytes between the user pointer and the next header, as a "
+                               "hex string."),
+        "usable_size": dict(HEX_OR_NULL, description="malloc_usable_size of the chunk, as a hex string."),
+        "next_chunk": dict(HEX_OR_NULL, description="Address of the physically next chunk, as a hex string; null "
+                           "for an mmapped chunk."),
+        "free": dict(NULLABLE_BOOL, description="Whether the next chunk's PREV_INUSE says this chunk is free; null "
+                     "when that header is unreadable."),
+        "fd": dict(HEX_OR_NULL, description="The fd / tcache next link, as a hex string; null when unreadable."),
+        "bk": dict(HEX_OR_NULL, description="The bk link (or tcache key slot), as a hex string; null when unreadable."),
+        "fd_revealed": dict(HEX_OR_NULL, description="The safe-linking-revealed fd, as a hex string; null when "
+                            "safe-linking is off or fd is unreadable."),
+        "fd_nextsize": dict(HEX_OR_NULL, description="The fd_nextsize link (large chunks), as a hex string; null "
+                            "otherwise."),
+        "bk_nextsize": dict(HEX_OR_NULL, description="The bk_nextsize link (large chunks), as a hex string; null "
+                            "otherwise."),
+        "bins": {"type": "array", "maxItems": 3, "items": BIN_SCHEMA,
+                 "description": "The bins this chunk's size maps to (empty for an mmapped chunk)."},
+        "mmap": MMAP_SCHEMA,
+        "tcache_key_matches": dict(NULLABLE_BOOL, description="Whether the key field matches the supplied tcache "
+                                   "key; null when not compared."),
+        "header_problems": {"type": "array", "maxItems": 8, "items": {"type": "string"},
+                            "description": "Reasons the header looks implausible (empty when it looks valid)."},
+        "suggestion": dict(NULLABLE_STR, description="A hint, e.g. that the address looks like a user pointer; "
+                           "null when none."),
     },
 }
 
@@ -297,18 +636,34 @@ GLIBC_DATA_SCHEMA = {
     "type": "object",
     "required": ["found", "glibc_version", "evidence", "file_offset", "text", "candidates"],
     "properties": {
-        "found": {"type": "boolean"},
-        "glibc_version": {"type": ["string", "null"]},
-        "evidence": {"enum": ["libc_banner", "libc_file_name", None]},
-        "file_offset": {"type": ["integer", "null"]},
-        "candidates": {"type": "integer", "minimum": 0},
+        "found": {"type": "boolean", "description": "Whether a glibc version string was found."},
+        "glibc_version": {"type": ["string", "null"], "description": "The glibc version found, e.g. '2.35'; null "
+                          "when none."},
+        "evidence": {"enum": ["libc_banner", "libc_file_name", None], "description": "Which kind of string gave "
+                     "the version (the libc banner or a libc-2.NN.so file name); null when none was found."},
+        "file_offset": {"type": ["integer", "null"], "minimum": 0, "description": "File offset of the string that "
+                        "gave the version; null when none."},
+        "text": {"type": ["string", "null"], "description": "The banner or libc file-name text found; null when "
+                 "none."},
+        "candidates": {"type": "integer", "minimum": 0, "description": "Number of candidate version strings "
+                       "examined."},
     },
 }
 
 POINTER_DATA_SCHEMA = {
     "type": "object",
     "required": ["operation", "value", "position", "result", "method", "ptrsize"],
-    "properties": {"result": HEX, "method": {"enum": ["exact", "same_page"]}},
+    "properties": {
+        "operation": {"enum": ["reveal", "protect"], "description": "Whether a stored link was revealed or a "
+                      "pointer was protected."},
+        "value": dict(HEX, description="The input pointer value, as a hex string."),
+        "position": dict(HEX_OR_NULL, description="The address the link is stored at, as a hex string; null when "
+                         "not given."),
+        "result": dict(HEX, description="The resulting pointer value, as a hex string."),
+        "method": {"enum": ["exact", "same_page"], "description": "exact when the storage position was given, "
+                   "else same_page (the result assumes the pointer points into its own 4 KiB page)."},
+        "ptrsize": {"enum": [4, 8], "description": "Pointer size used, in bytes."},
+    },
 }
 
 

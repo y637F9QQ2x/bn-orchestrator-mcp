@@ -68,6 +68,27 @@ FLAG_VALUES = [
 EXPOSURE_VALUES = ["local-only", "local-enforced", "network-exposed", "unknown"]
 #: The core's Reachability enum values (core.model.Reachability).
 REACHABILITY_VALUES = ["local", "network", "unknown"]
+#: The core's ProtseqFamily enum values (core.model.ProtseqFamily): the real protocol sequences then the two
+#: synthetic families ('all' for RpcServerUseAllProtseqs, 'other' for an unrecognized sequence).
+FAMILY_VALUES = ["ncalrpc", "ncacn_np", "ncacn_ip_tcp", "ncacn_http", "ncadg_ip_udp", "ncacn_nb", "ncadg_ipx",
+                 "ncacn_spx", "ncacn_at_dsp", "ncacn_vns_spp", "all", "other"]
+
+#: Shared field descriptions (the closed vocabularies live only in the core's enum docstrings).
+_FAMILY_DESC = ("The protocol-sequence family (core.model.ProtseqFamily): ncalrpc, ncacn_np, ncacn_ip_tcp, "
+                "ncacn_http, ncadg_ip_udp, ncacn_nb, ncadg_ipx, ncacn_spx, ncacn_at_dsp or ncacn_vns_spp; "
+                "'all' = a RpcServerUseAllProtseqs[Ex] bind-all (treated as network-reachable); 'other' = an "
+                "unrecognized protocol sequence.")
+_EXPOSURE_DESC = ("How the interface is exposed over this transport (core.model.Exposure): local-only = a "
+                  "local-only transport (ncalrpc), reachable only from the same host; local-enforced = a "
+                  "network-capable transport but the interface carries RPC_IF_ALLOW_LOCAL_ONLY, so the runtime "
+                  "rejects non-local calls; network-exposed = a network-capable transport and the interface "
+                  "does not restrict to local, so it answers remote callers; unknown = the transport's "
+                  "reachability is unknown.")
+_FLAG_DESC = ("Logic-contradiction flags (core.model.Flag). Cell-level: raw-tcp-no-endpoint-acl (raw TCP with "
+              "no endpoint ACL), null-session-pipe (anonymously reachable pipe), unauthenticated-network (an "
+              "unauthenticated network reach), local-only-contradiction (a network transport reaches an "
+              "ALLOW_LOCAL_ONLY interface). Matrix-level: multiplexed-transport (one interface bound over "
+              "several transports), binds-all-protseqs (RpcServerUseAllProtseqs bound every transport).")
 
 # ---------------------------------------------------------------------------
 # input schema
@@ -194,15 +215,19 @@ _FLAGGED_CELL_OUT = {
     "required": ["protseq_index", "interface_index", "transport", "api", "endpoint", "interface", "exposure",
                  "flags", "reasons"],
     "properties": {
-        "protseq_index": {"type": "integer", "minimum": 0},
-        "interface_index": {"type": "integer", "minimum": 0},
-        "transport": {"type": "string"},
-        "api": dict(_STR_OR_NULL),
-        "endpoint": dict(_STR_OR_NULL),
-        "interface": {"type": "string"},
-        "exposure": {"enum": EXPOSURE_VALUES},
-        "flags": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
-        "reasons": {"type": "array", "maxItems": 32, "items": {"type": "string"}},
+        "protseq_index": {"type": "integer", "minimum": 0,
+                          "description": "Index of the transport (in protseqs) this cell is for."},
+        "interface_index": {"type": "integer", "minimum": 0,
+                            "description": "Index of the interface (in the inventory) this cell is for."},
+        "transport": {"enum": FAMILY_VALUES, "description": _FAMILY_DESC},
+        "api": {**_STR_OR_NULL, "description": "The RpcServerUseProtseq* API that bound the transport, or null."},
+        "endpoint": {**_STR_OR_NULL, "description": "The endpoint string the binding named, or null."},
+        "interface": {"type": "string", "description": "Human label of the interface (name, else UUID, else "
+                      "its index)."},
+        "exposure": {"enum": EXPOSURE_VALUES, "description": _EXPOSURE_DESC},
+        "flags": {"type": "array", "maxItems": 16, "items": {"enum": FLAG_VALUES}, "description": _FLAG_DESC},
+        "reasons": {"type": "array", "maxItems": 32, "items": {"type": "string"},
+                    "description": "Short English reasons the cell was flagged."},
     },
 }
 
@@ -211,16 +236,20 @@ _PROTSEQ_OUT = {
     "required": ["index", "api", "family", "protseq", "endpoint", "reachability", "network_capable",
                  "null_session", "binds_all", "interface_scoped"],
     "properties": {
-        "index": {"type": "integer", "minimum": 0},
-        "api": dict(_STR_OR_NULL),
-        "family": {"type": "string"},
-        "protseq": dict(_STR_OR_NULL),
-        "endpoint": dict(_STR_OR_NULL),
-        "reachability": {"enum": REACHABILITY_VALUES},
-        "network_capable": {"type": "boolean"},
-        "null_session": {"type": "boolean"},
-        "binds_all": {"type": "boolean"},
-        "interface_scoped": {"type": "boolean"},
+        "index": {"type": "integer", "minimum": 0, "description": "Position of this binding in the input list."},
+        "api": {**_STR_OR_NULL, "description": "The RpcServerUseProtseq* API name at the call site, or null."},
+        "family": {"enum": FAMILY_VALUES, "description": _FAMILY_DESC},
+        "protseq": {**_STR_OR_NULL, "description": "The raw protocol-sequence string argument, or null (for a "
+                    "bind-all call)."},
+        "endpoint": {**_STR_OR_NULL, "description": "The endpoint string argument, or null when none was named."},
+        "reachability": {"enum": REACHABILITY_VALUES, "description": "Whether a remote caller can reach this "
+                         "transport: local, network or unknown (derived from the family unless overridden)."},
+        "network_capable": {"type": "boolean", "description": "True when reachability is network."},
+        "null_session": {"type": "boolean", "description": "True when a named-pipe endpoint is anonymously "
+                         "reachable over a null SMB session."},
+        "binds_all": {"type": "boolean", "description": "True for a RpcServerUseAllProtseqs[Ex] bind-all call."},
+        "interface_scoped": {"type": "boolean", "description": "True when the binding is for a single interface "
+                             "(RpcServerUseProtseqIf*) rather than process-wide."},
     },
 }
 
@@ -228,12 +257,14 @@ _INTERFACE_OUT = {
     "type": "object",
     "required": ["index", "uuid", "name", "label", "allow_local_only", "secure_only"],
     "properties": {
-        "index": {"type": "integer", "minimum": 0},
-        "uuid": dict(_STR_OR_NULL),
-        "name": dict(_STR_OR_NULL),
-        "label": {"type": "string"},
-        "allow_local_only": {"type": "boolean"},
-        "secure_only": {"type": "boolean"},
+        "index": {"type": "integer", "minimum": 0, "description": "Position of this interface in the inventory."},
+        "uuid": {**_STR_OR_NULL, "description": "The interface UUID string, or null when none was supplied."},
+        "name": {**_STR_OR_NULL, "description": "The interface name, or null when none was supplied."},
+        "label": {"type": "string", "description": "Human label of the interface (name, else UUID, else index)."},
+        "allow_local_only": {"type": "boolean", "description": "True when the interface carries "
+                             "RPC_IF_ALLOW_LOCAL_ONLY (0x20)."},
+        "secure_only": {"type": "boolean", "description": "True when the interface carries "
+                        "RPC_IF_ALLOW_SECURE_ONLY (0x08)."},
     },
 }
 
@@ -265,9 +296,13 @@ DATA_SCHEMA = {
         "interfaces_analyzed": {"type": "integer", "minimum": 0},
         "cells_analyzed": {"type": "integer", "minimum": 0},
         "truncated": {"type": "boolean"},
-        "summary_flags": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
-        "flag_counts": _counts_schema(FLAG_VALUES),
-        "exposure_counts": _counts_schema(EXPOSURE_VALUES),
+        "summary_flags": {"type": "array", "maxItems": 16, "items": {"enum": FLAG_VALUES},
+                          "description": "Matrix-level flags raised on the whole transport binding (a subset of "
+                          + _FLAG_DESC + ")"},
+        "flag_counts": dict(_counts_schema(FLAG_VALUES),
+                            description="Count of cells (and the matrix) carrying each Flag value. " + _FLAG_DESC),
+        "exposure_counts": dict(_counts_schema(EXPOSURE_VALUES),
+                                description="Count of matrix cells at each exposure level. " + _EXPOSURE_DESC),
         "protseqs": {"type": "array", "maxItems": MAX_PROTSEQ_CALLS, "items": _PROTSEQ_OUT},
         "network_exposed_interfaces": {"type": "array", "maxItems": MAX_INTERFACES, "items": _INTERFACE_OUT},
         "flagged_cells": _PAGE,

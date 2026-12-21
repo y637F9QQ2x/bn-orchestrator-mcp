@@ -515,7 +515,22 @@ STRING_ITEM = {
     "properties": {
         "address": HEX, "kind": {"type": "string", "pattern": "^[a-z0-9_]+$"}, "label": {"type": "string"},
         **VALUE_PROPERTIES, "start": HEX, "end": HEX, "size": COUNT, "data_start": HEX, "data_length": COUNT,
-        "encoding": {"type": "string"}, "file_offset": COUNT_OR_NULL, "details": {"type": "object"},
+        "encoding": {"type": "string"}, "file_offset": COUNT_OR_NULL,
+        "details": {
+            "type": "object",
+            "description": (
+                "Structure facts specific to the string's kind; which keys are present depends on 'kind'. "
+                "buffer, proxy and origin are 0x hex-string addresses, and any other integer beyond 2**53-1 is "
+                "also a 0x hex string (smaller integers are JSON numbers). Known keys: windows_structs: length, "
+                "maximum_length (character-data byte counts) and buffer (the Buffer pointer, hex); "
+                "delphi / delphi_rtti / delphi_heap: refcount (int), codepage (int or null) and header (one of "
+                "legacy, 2009, fpc64, fpc64-legacy), with an RTTI hit adding source='rtti', role and origin (the "
+                "VMT address, hex); bstr: byte_length (int) and terminated (bool); short_strings / "
+                "prefixed_chains: prefix, prefix_bytes, length_units (ints) and terminated (bool); string_tables: "
+                "string_id, langid (ints), terminated (bool) and source='rt_string'; std_strings: layout (str), "
+                "size, capacity, char_size (ints) and optionally proxy (hex) and refcount (int)."
+            ),
+        },
     },
 }
 MAPPING = {"type": "object", "required": ["mode", "base", "end"],
@@ -540,6 +555,17 @@ SETTINGS = {
         "free_pascal": {"type": "boolean"},
         "free_pascal_source": {"enum": ["argument", "detected", "not_detected"]},
         "std_compiler": {"type": ["string", "null"]},
+        "std_char_sizes": {"type": "array", "maxItems": 3, "items": {"enum": [1, 2, 4]},
+                           "description": "std::basic_string character widths searched, in bytes (1, 2 and/or 4)."},
+        "min_length": {"type": "integer", "minimum": 0, "description": "Fewest characters a string needed."},
+        "min_printable_ratio": {"type": "number", "minimum": 0, "maximum": 1,
+                                "description": "Share of printable characters a string needed."},
+        "max_string_bytes": {"type": "integer", "minimum": 0,
+                             "description": "Longest string searched, in bytes of character data."},
+        "relaxed_counted": {"type": "boolean",
+                            "description": "Memory-dump mode for UNICODE_STRING/ANSI_STRING (nonzero padding, no "
+                            "terminator) was on."},
+        "include_code": {"type": "boolean", "description": "Whether executable sections were scanned."},
     },
 }
 SCAN_DATA = {
@@ -625,7 +651,15 @@ DECODED_STRING = {
 _DECODE_PROPERTIES = {
     "length": COUNT, "operations": {"type": ["string", "null"]}, "auto_detected": {"type": "boolean"},
     "guesses": {"type": "array", "maxItems": 3, "items": GUESS},
-    "decoded": {"type": ["object", "null"], "required": ["hex", "size", "truncated"]},
+    "decoded": {
+        "type": ["object", "null"],
+        "required": ["hex", "size", "truncated"],
+        "properties": {
+            "hex": {"type": "string", "description": "The first bytes of the decoded output as hex."},
+            "size": COUNT,
+            "truncated": {"type": "boolean", "description": "True when the decoded output is longer than the preview."},
+        },
+    },
 }
 _DECODE_KEYS = ["length", "operations", "auto_detected", "guesses", "decoded", "strings"]
 DECODE_BYTES_DATA = {"type": "object", "required": _DECODE_KEYS,
@@ -658,6 +692,17 @@ STACK_FUNCTION = {
             "type": "object",
             "required": ["stack_offset", "stack_offset_text", "length", "operations", "text_bytes_before",
                          "text_bytes_after"],
+            "properties": {
+                "stack_offset": {"type": ["integer", "string"],
+                                 "description": "Stack offset of the block (an integer, or a signed 0x hex string "
+                                 "beyond 2**53-1)."},
+                "stack_offset_text": {"type": "string",
+                                      "description": "The stack offset as the plugin prints it (for example var_28)."},
+                "length": COUNT,
+                "operations": {"type": "string", "description": "The decode operations detected for the block."},
+                "text_bytes_before": COUNT,
+                "text_bytes_after": COUNT,
+            },
         }},
     },
 }

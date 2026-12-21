@@ -164,12 +164,21 @@ _ROW_OUT = {
     "type": "object",
     "required": ["category", "severity", "message", "family", "predicate", "sink"],
     "properties": {
-        "category": {"enum": VERDICTS},
-        "severity": {"enum": SEVERITIES},
-        "message": {"type": "string"},
-        "family": {"type": ["string", "null"]},
-        "predicate": _HEXADDR_OR_NULL,
-        "sink": _HEXADDR_OR_NULL,
+        "category": {"enum": VERDICTS,
+                     "description": "The verdict taxonomy: sink-reached-on-deny-path (a guarded sink runs on "
+                     "the predicate's deny path), return-discarded (the predicate's result is never used), "
+                     "return-stored-but-never-branched (the result is used but never reaches a branch)."},
+        "severity": {"enum": SEVERITIES, "description": "Severity of the finding (high, medium or low)."},
+        "message": {"type": "string", "description": "One-line explanation of the finding."},
+        "family": {"anyOf": [{"enum": FAMILIES}, {"type": "null"}],
+                   "description": "The predicate family of the finding, from the fixed FAMILIES taxonomy "
+                   "(see security-verdict-discipline.list_families); null when no family applies."},
+        "predicate": {**_HEXADDR_OR_NULL,
+                      "description": "Address of the predicate the finding is about, as a 0x hex string, or "
+                      "null when the finding names no predicate."},
+        "sink": {**_HEXADDR_OR_NULL,
+                 "description": "Address of the sink the finding is about, as a 0x hex string, or null when the "
+                 "finding names no sink."},
     },
 }
 
@@ -285,10 +294,15 @@ _CLASSIFIED_OUT = {
     "type": "object",
     "required": ["input", "bare", "classification", "family"],
     "properties": {
-        "input": {"type": "string"},
-        "bare": {"type": "string"},
-        "classification": {"enum": PREDICATE_CLASSES},
-        "family": {"type": ["string", "null"]},
+        "input": {"type": "string", "description": "The callee name exactly as supplied by the caller."},
+        "bare": {"type": "string", "description": "The name reduced to its bare lowercased identifier "
+                 "(module!, namespace:: and __imp_ decoration stripped)."},
+        "classification": {"enum": PREDICATE_CLASSES,
+                           "description": "How the name was classified: predicate (a tracked security "
+                           "predicate), impersonation (an impersonation/revert API, carved out) or other."},
+        "family": {"anyOf": [{"enum": NAMED_FAMILIES}, {"type": "null"}],
+                   "description": "The security-predicate family (one of the six named families); non-null only "
+                   "when classification is 'predicate'."},
     },
 }
 

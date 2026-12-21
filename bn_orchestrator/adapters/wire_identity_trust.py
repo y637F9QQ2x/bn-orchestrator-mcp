@@ -66,10 +66,37 @@ MAX_SOURCE_KINDS = 64
 _ADDR_OUT = {"type": ["string", "null"]}
 _STR = {"type": "string"}
 
-PAGE = {
-    "type": "object",
-    "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"],
+#: The verdict/screen confidence taxonomy (core.verdict._confidence): the complete closed value set.
+_CONFIDENCE = {
+    "enum": ["high", "medium", "low", "n/a", "indeterminate"],
+    "description": "Strength of the verdict: high/medium/low when a wire-identity-trusted verdict fires, "
+    "medium for an impersonation-guarded verdict, n/a for no-wire-identity, and indeterminate when a hard cap "
+    "truncated data the verdict depends on and the call was withheld.",
 }
+
+
+def _page(items_schema: dict) -> dict:
+    """The uniform envelope page shape (see bn_orchestrator.envelope.page) with a typed ``items`` array."""
+    return {
+        "type": "object",
+        "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"],
+        "properties": {
+            "items": {"type": "array", "items": items_schema,
+                      "description": "The items on this page (see the item schema for each item's fields)."},
+            "total": {"type": "integer", "minimum": 0,
+                      "description": "Total number of items across all pages."},
+            "offset": {"type": "integer", "minimum": 0,
+                       "description": "Index of the first item on this page."},
+            "limit": {"type": "integer", "minimum": 1,
+                      "description": "Maximum number of items this page can hold."},
+            "returned": {"type": "integer", "minimum": 0,
+                         "description": "Number of items actually on this page."},
+            "truncated": {"type": "boolean",
+                          "description": "True when items outside this page exist (before offset or after it)."},
+            "next_offset": {"type": ["integer", "null"], "minimum": 0,
+                            "description": "Offset to request the next page, or null when this is the last page."},
+        },
+    }
 
 _SOURCE_OUT = {
     "type": ["object", "null"],
@@ -209,7 +236,7 @@ _VERDICT_FIELDS = {
     "verdict": {"enum": ["wire-identity-trusted", "impersonation-guarded", "no-wire-identity",
                          "indeterminate-truncated"]},
     "summary": _STR,
-    "confidence": _STR,
+    "confidence": dict(_CONFIDENCE),
     "flagged": {"type": "boolean"},
     "indeterminate": {"type": "boolean"},
     "cwe": {"type": "array", "maxItems": 16, "items": _STR},
@@ -234,11 +261,23 @@ _VERDICT_FIELDS = {
             "truncated": {"type": "boolean"},
         },
     },
-    "wire_sources": dict(PAGE),
+    "wire_sources": _page(_SOURCE_OUT),
     "impersonation_sites": {"type": "array", "maxItems": MAX_IMPERSONATION_SITES, "items": _IMPERSONATION_OUT},
 }
 
 FLAG_DATA_SCHEMA = {"type": "object", "required": sorted(_VERDICT_FIELDS), "properties": _VERDICT_FIELDS}
+
+_WIRE_CALL_OUT = {
+    "type": "object",
+    "required": ["name", "source_kind", "addr"],
+    "properties": {
+        "name": dict(_STR, description="Name of the called function classified as a wire source."),
+        "source_kind": dict(_STR, description="The wire-source kind the call was classified as (for example "
+                            "client_pid, named_pipe_client_pid)."),
+        "addr": dict(_ADDR_OUT, description="Address of the call site as a 0x hex string, or null when the "
+                     "caller supplied none."),
+    },
+}
 
 CLASSIFY_CALLS_DATA_SCHEMA = {
     "type": "object",
@@ -247,7 +286,7 @@ CLASSIFY_CALLS_DATA_SCHEMA = {
     "properties": {
         "handler": _STR,
         "handler_addr": dict(_ADDR_OUT),
-        "wire_source_calls": dict(PAGE),
+        "wire_source_calls": _page(_WIRE_CALL_OUT),
         "impersonation_calls": {
             "type": "array",
             "maxItems": MAX_CALLS,
@@ -260,7 +299,7 @@ CLASSIFY_CALLS_DATA_SCHEMA = {
         "screen_verdict": {"enum": ["wire-identity-trusted", "impersonation-guarded", "no-wire-identity",
                                     "indeterminate-truncated"]},
         "summary": _STR,
-        "confidence": _STR,
+        "confidence": dict(_CONFIDENCE),
         "flagged": {"type": "boolean"},
         "impersonation_present": {"type": "boolean"},
     },
@@ -284,7 +323,7 @@ CLASSIFY_SOURCES_DATA_SCHEMA = {
     "type": "object",
     "required": ["classified", "wire_count", "local_count", "unknown_count"],
     "properties": {
-        "classified": dict(PAGE),
+        "classified": _page(_KIND_OUT),
         "wire_count": {"type": "integer", "minimum": 0},
         "local_count": {"type": "integer", "minimum": 0},
         "unknown_count": {"type": "integer", "minimum": 0},

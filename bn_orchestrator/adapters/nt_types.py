@@ -572,40 +572,151 @@ _IMPORT_SUMMARY = {
     },
 }
 
+#: One PE section as parse_pe lists it (name and sizes from nt_types.core.pe.Section).
+_SECTION_ITEM = _closed({
+    "name": {"type": "string", "description": "Section name, for example .text (up to 8 characters)."},
+    "virtual_address": dict(HEX, description="RVA where the section is mapped."),
+    "virtual_size": dict(INT, description="Size in bytes of the section once mapped."),
+    "raw_offset": dict(INT, description="File offset of the section's raw data (PointerToRawData)."),
+    "raw_size": dict(INT, description="Size in bytes of the raw data in the file (SizeOfRawData)."),
+    "characteristics": dict(HEX, description="IMAGE_SCN_* section characteristics bitmask."),
+    "flags": {"type": "string", "description": "Readable/writable/executable summary of the characteristics, "
+              "for example R-X; a dash where the bit is clear."},
+})
+#: One used data directory as parse_pe lists it (only directories with a non-zero RVA are listed).
+_DIRECTORY_ITEM = _closed({
+    "index": dict(INT, description="Data-directory index, 0 (export) to 15 (reserved)."),
+    "name": {"enum": list(_DIRECTORY_NAMES), "description": "Data-directory name for the index."},
+    "rva": dict(HEX, description="RVA of the directory."),
+    "size": dict(INT, description="Size in bytes of the directory."),
+})
+#: A CodeView (PDB) record, as the debug entries and the top-level pdb field carry it.
+_CODEVIEW = {
+    "type": ["object", "null"],
+    "required": ["guid", "age", "pdb_name"],
+    "properties": {
+        "guid": {"type": "string", "description": "PDB GUID as hex text (the signature's GUID part)."},
+        "age": dict(INT, description="PDB age (incremented on each rebuild)."),
+        "pdb_name": dict(STR_OR_NULL, description="PDB path recorded in the record; null when empty."),
+    },
+}
+#: One debug-directory entry as parse_pe lists it (nt_types.core.pe.DebugEntry).
+_DEBUG_ENTRY = _closed({
+    "type": dict(INT, description="IMAGE_DEBUG_TYPE_* value."),
+    "type_name": {"enum": list(_DEBUG_TYPES.values()) + [None],
+                  "description": "Name of the debug type, or null for an unrecognised type."},
+    "size": dict(INT, description="Size in bytes of the debug data."),
+    "rva": dict(HEX_OR_NULL, description="RVA of the debug data, or null when the entry gives none."),
+    "file_pointer": dict(INT_OR_NULL, description="File offset of the debug data, or null when the entry gives none."),
+    "codeview": _CODEVIEW,
+})
+
 PARSE_PE_DATA = {
     "type": "object",
     "required": ["layout", "headers", "image_kind", "segment_structure", "sections", "data_directories", "exports",
                  "imports", "delay_imports", "tls", "load_config", "debug", "pdb", "exception_entries",
                  "relocations", "resources", "bound_imports", "clr", "certificates", "malformed"],
     "properties": {
-        "layout": {"enum": ["file", "memory_image"]},
+        "layout": {"enum": ["file", "memory_image"],
+                   "description": "file: a PE on disk (RVAs resolved through the section table); memory_image: a "
+                   "dump in which an RVA is the file offset."},
         "headers": {"type": "object", "required": [
             "bitness", "machine", "machine_name", "number_of_sections", "time_date_stamp", "characteristics", "dll",
             "entry_point_rva", "image_base", "section_alignment", "file_alignment", "size_of_image",
             "size_of_headers", "subsystem", "subsystem_name", "dll_characteristics"],
-            "properties": {"bitness": {"enum": [32, 64]}, "image_base": HEX, "entry_point_rva": HEX}},
-        "image_kind": {"enum": ["user", "kernel", "no_teb", None]},
-        "segment_structure": {"enum": ["TEB32", "TEB64", "KPCR32", "KPCR64", None]},
-        "sections": {"type": "array", "maxItems": MAX_LISTED_SECTIONS},
-        "data_directories": {"type": "array", "maxItems": MAX_DIRECTORIES},
-        "exports": {"type": ["object", "null"]},
+            "properties": {
+                "bitness": {"enum": [32, 64], "description": "Pointer size in bits (32 for PE32, 64 for PE32+)."},
+                "machine": dict(HEX, description="IMAGE_FILE_HEADER Machine value as a hex string."),
+                "machine_name": {"enum": list(_MACHINES.values()) + [None],
+                                 "description": "Name of the machine, or null when unrecognised."},
+                "number_of_sections": dict(INT, description="Number of sections in the section table."),
+                "time_date_stamp": dict(INT, description="PE TimeDateStamp (seconds since 1970, or a hash for a "
+                                        "reproducible build)."),
+                "characteristics": dict(HEX, description="IMAGE_FILE_* characteristics bitmask."),
+                "dll": {"type": "boolean", "description": "True when the IMAGE_FILE_DLL characteristic is set."},
+                "entry_point_rva": dict(HEX, description="AddressOfEntryPoint, an RVA."),
+                "image_base": dict(HEX, description="Preferred load address (ImageBase)."),
+                "section_alignment": dict(INT, description="In-memory section alignment in bytes."),
+                "file_alignment": dict(INT, description="On-disk section alignment in bytes."),
+                "size_of_image": dict(INT, description="Size in bytes of the image once mapped."),
+                "size_of_headers": dict(INT, description="Size in bytes of all headers."),
+                "subsystem": dict(INT, description="IMAGE_SUBSYSTEM_* value."),
+                "subsystem_name": {"enum": list(_SUBSYSTEMS.values()) + [None],
+                                   "description": "Name of the subsystem, or null when unrecognised."},
+                "dll_characteristics": dict(HEX, description="IMAGE_DLLCHARACTERISTICS_* bitmask."),
+            }},
+        "image_kind": {"enum": ["user", "kernel", "no_teb", None],
+                       "description": "Whether the image runs in user mode (FS/GS point at the TEB), kernel mode "
+                       "(at the KPCR), has no TEB (a native/boot subsystem) or is unknown (null)."},
+        "segment_structure": {"enum": ["TEB32", "TEB64", "KPCR32", "KPCR64", None],
+                              "description": "Bundled structure FS/GS point at for this image's mode and bitness, "
+                              "or null when the image kind is unknown."},
+        "sections": {"type": "array", "maxItems": MAX_LISTED_SECTIONS, "items": _SECTION_ITEM},
+        "data_directories": {"type": "array", "maxItems": MAX_DIRECTORIES, "items": _DIRECTORY_ITEM},
+        "exports": {"type": ["object", "null"],
+                    "required": ["dll_name", "ordinal_base", "number_of_functions", "number_of_names", "listed",
+                                 "forwarded", "with_nt_prototype"],
+                    "properties": {
+                        "dll_name": dict(STR_OR_NULL, description="Name in the export directory, or null."),
+                        "ordinal_base": dict(INT, description="Ordinal of the first export-address-table slot."),
+                        "number_of_functions": dict(INT, description="Entries in the export address table."),
+                        "number_of_names": dict(INT, description="Entries in the name pointer table."),
+                        "listed": dict(INT, description="Exports the parser produced."),
+                        "forwarded": dict(INT, description="Exports that forward to another DLL."),
+                        "with_nt_prototype": dict(INT, description="Exports whose name resolves to a bundled ntdll "
+                                                  "prototype."),
+                    }},
         "imports": _IMPORT_SUMMARY,
         "delay_imports": _IMPORT_SUMMARY,
-        "tls": {"type": ["object", "null"], "properties": {
-            "callbacks": {"type": "array", "maxItems": MAX_TLS_CALLBACKS, "items": HEX}}},
-        "load_config": {"type": ["object", "null"], "properties": {
-            "fields": {"type": "array", "maxItems": MAX_LOAD_CONFIG_FIELDS, "items": _closed({
-                "field": {"type": "string"},
-                "value": {"anyOf": [INT, HEX, {"type": "null"}]}})}}},
-        "debug": {"type": ["array", "null"], "maxItems": MAX_DEBUG_ENTRIES},
-        "pdb": {"type": ["object", "null"]},
-        "exception_entries": {"type": ["integer", "null"], "minimum": 0, "maximum": MAX_EXCEPTION_ENTRIES},
-        "relocations": {"type": ["object", "null"]},
-        "resources": {"type": ["object", "null"]},
-        "bound_imports": {"type": ["array", "null"], "maxItems": MAX_LISTED_BOUND_IMPORTS},
-        "clr": {"type": ["object", "null"]},
-        "certificates": {"type": ["array", "null"], "maxItems": MAX_CERTIFICATES},
-        "malformed": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
+        "tls": {"type": ["object", "null"],
+                "required": ["start_address", "end_address", "index_address", "callbacks_address", "callbacks"],
+                "properties": {
+                    "start_address": dict(HEX, description="Virtual address of the TLS raw-data start."),
+                    "end_address": dict(HEX, description="Virtual address of the TLS raw-data end."),
+                    "index_address": dict(HEX, description="Virtual address of the TLS index."),
+                    "callbacks_address": dict(HEX_OR_NULL, description="Virtual address of the callback array, or "
+                                              "null when there is none."),
+                    "callbacks": {"type": "array", "maxItems": MAX_TLS_CALLBACKS, "items": HEX,
+                                  "description": "Virtual addresses of the TLS callbacks."}}},
+        "load_config": {"type": ["object", "null"], "required": ["size", "fields"], "properties": {
+            "size": dict(INT, description="Size in bytes the load-configuration structure declares."),
+            "fields": {"type": "array", "maxItems": MAX_LOAD_CONFIG_FIELDS,
+                       "description": "Named load-configuration fields present in the structure.",
+                       "items": _closed({
+                           "field": {"type": "string", "description": "Field name in snake_case."},
+                           "value": {"anyOf": [INT, HEX, {"type": "null"}],
+                                     "description": "A pointer-sized count as an integer, a virtual address as a "
+                                     "hex string, or null when the field is zero (not set)."}})}}},
+        "debug": {"type": ["array", "null"], "maxItems": MAX_DEBUG_ENTRIES, "items": _DEBUG_ENTRY},
+        "pdb": _CODEVIEW,
+        "exception_entries": {"type": ["integer", "null"], "minimum": 0, "maximum": MAX_EXCEPTION_ENTRIES,
+                              "description": "Count of RUNTIME_FUNCTION entries, or null when there is no exception "
+                              "directory."},
+        "relocations": {"type": ["object", "null"], "required": ["blocks", "entries"], "properties": {
+            "blocks": dict(INT, description="Base-relocation blocks."),
+            "entries": dict(INT, description="Relocation entries across all blocks.")}},
+        "resources": {"type": ["object", "null"], "required": ["directories", "named_entries", "data_entries"],
+                      "properties": {
+                          "directories": dict(INT, description="Resource directory nodes."),
+                          "named_entries": dict(INT, description="Named (string) resource entries."),
+                          "data_entries": dict(INT, description="Resource data entries (leaves).")}},
+        "bound_imports": {"type": ["array", "null"], "maxItems": MAX_LISTED_BOUND_IMPORTS, "items": _closed({
+            "module": dict(STR_OR_NULL, description="Bound module name, or null when unreadable."),
+            "forwarder_refs": dict(INT, description="Forwarder-reference entries that follow this module.")})},
+        "clr": {"type": ["object", "null"], "required": ["size", "flags", "metadata_rva", "metadata_size"],
+                "properties": {
+                    "size": dict(INT, description="Size in bytes of the CLR header."),
+                    "flags": dict(HEX, description="COMIMAGE_FLAGS_* bitmask."),
+                    "metadata_rva": dict(HEX, description="RVA of the .NET metadata."),
+                    "metadata_size": dict(INT, description="Size in bytes of the .NET metadata.")}},
+        "certificates": {"type": ["array", "null"], "maxItems": MAX_CERTIFICATES, "items": _closed({
+            "file_offset": dict(INT, description="File offset of the WIN_CERTIFICATE entry."),
+            "length": dict(INT, description="Size in bytes of the entry."),
+            "revision": dict(HEX, description="WIN_CERTIFICATE wRevision as a hex string."),
+            "type": dict(INT, description="WIN_CERTIFICATE wCertificateType value.")})},
+        "malformed": {"type": "array", "maxItems": 16, "items": {"type": "string"},
+                      "description": "Names of directories that were malformed (or crafted to cost excessive work) "
+                      "and were skipped."},
     },
 }
 
@@ -798,7 +909,12 @@ FIND_STUBS_DATA = {
         "unreadable": INT,
         "stubs": _page_schema(_closed({
             "address": HEX, "rva": HEX, "name": STR_OR_NULL, "number": INT, "raw_value": HEX,
-            "gate": {"type": "string"}, "service_name": STR_OR_NULL})),
+            "gate": {"enum": ["syscall", "sysenter", "int 2e", "wow64 (fs:[0C0h])", "wow64 (call edx)",
+                              "KiFastSystemCall"],
+                     "description": "How the stub enters the kernel: syscall (x64 syscall instruction), sysenter or "
+                     "int 2e (x86), a WoW64 thunk (wow64 (fs:[0C0h]) or wow64 (call edx)) or KiFastSystemCall "
+                     "(the shared-user-data stub)."},
+            "service_name": STR_OR_NULL})),
     },
 }
 
@@ -899,7 +1015,10 @@ LIST_TYPES_DATA = {
     "required": ["kind", "builds", "default_build", "types"],
     "properties": {
         "kind": {"enum": ["structure", "enum", "prototype"]},
-        "builds": {"type": "array", "maxItems": len(BUILD_KEYS)},
+        "builds": {"type": "array", "maxItems": len(BUILD_KEYS), "items": _closed({
+            "key": {"enum": list(BUILD_KEYS), "description": "Build key accepted by the build argument."},
+            "label": {"type": "string", "description": "Human-readable build name, for example Windows 11 24H2."},
+            "version": {"type": "string", "description": "Build number string, for example 26100."}})},
         "default_build": {"enum": list(BUILD_KEYS)},
         "types": _page_schema(_closed({"name": {"type": "string"}, "kind": {"enum": ["struct", "union", "enum",
                                                                                      "prototype"]},
@@ -1199,7 +1318,13 @@ CLASSIFY_DATA = {
         "accesses": _page_schema(_closed({
             "address": HEX, "function": HEX_OR_NULL, "function_name": STR_OR_NULL,
             "instruction": {"type": "string"}, "operation": {"type": "string"}, "width": INT,
-            "structure": {"enum": ["TEB32", "TEB64", "KPCR32", "KPCR64"]}, "kind": {"type": "string"},
+            "structure": {"enum": ["TEB32", "TEB64", "KPCR32", "KPCR64"]},
+            "kind": {"enum": ["peb_pointer", "teb_pointer", "kpcr_pointer", "prcb_pointer", "thread_pointer",
+                              "indexed", "teb_field", "field"],
+                     "description": "What the access is: peb_pointer/teb_pointer (a full PEB/TEB pointer load), "
+                     "kpcr_pointer/prcb_pointer/thread_pointer (a kernel pointer load), indexed (an element of an "
+                     "array such as TlsSlots[ecx]), teb_field (any other TEB member, user mode) or field (any "
+                     "other KPCR member, kernel mode)."},
             "offset": HEX, "member": STR_OR_NULL, "delta": INT, "type_name": STR_OR_NULL,
             "bits": {"type": "array", "items": {"type": "string"}}, "layout_note": STR_OR_NULL,
             "comment": {"type": "string"}})),

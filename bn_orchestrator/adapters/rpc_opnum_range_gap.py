@@ -122,19 +122,46 @@ INPUT_SCHEMA = object_schema(
 
 # ----------------------------------------------------------------- data schema
 
-_INTERVAL = {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 0}}
+_INTERVAL = {
+    "type": "array",
+    "minItems": 2,
+    "maxItems": 2,
+    "items": {"type": "integer", "minimum": 0},
+    "description": "An inclusive [lo, hi] opnum range (both ends covered); lo == hi is a single opnum.",
+}
 _INTERVALS = {"type": "array", "maxItems": MAX_INTERVALS, "items": _INTERVAL}
+#: The paged list of uncovered opnums: the envelope page shape, whose items are opnum integers.
 _PAGE = {
     "type": "object",
     "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"],
+    "properties": {
+        "items": {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 0, "maximum": MAX_OPNUMS},
+            "description": "The uncovered opnums on this page, each an integer in [0, opnum_count - 1].",
+        },
+        "total": {"type": "integer", "minimum": 0},
+    },
 }
 _SKIPPED_GUARD = {
     "type": "object",
     "required": ["index", "operand", "reason"],
     "properties": {
-        "index": {"type": "integer", "minimum": 0},
-        "operand": {"type": ["string", "null"]},
-        "reason": {"type": "string"},
+        "index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Position of this guard in the supplied callback_guards array.",
+        },
+        "operand": {
+            "type": ["string", "null"],
+            "description": "The operand the skipped guard constrains, as the callback analysis labelled it; "
+            "null when the guard named no operand.",
+        },
+        "reason": {
+            "type": "string",
+            "description": "Short English explanation of why the guard did not restrict which opnums reach "
+            "the dispatch table (for example it constrains an operand other than the opnum).",
+        },
     },
 }
 
@@ -142,25 +169,67 @@ DATA_SCHEMA = {
     "type": "object",
     "required": ["opnum_count", "combine", "guard_count", "fully_covered", "enforced", "uncovered", "skipped_guards"],
     "properties": {
-        "opnum_count": {"type": "integer", "minimum": 1},
-        "combine": {"enum": list(COMBINERS)},
-        "guard_count": {"type": "integer", "minimum": 0},
-        "fully_covered": {"type": "boolean"},
+        "opnum_count": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Number of procedures in the dispatch table; opnums run 0 to opnum_count - 1.",
+        },
+        "combine": {
+            "enum": list(COMBINERS),
+            "description": "How the guards were folded into the enforced set, echoing the request: 'union' "
+            "(each guard is a set of gated opnums, unioned) or 'intersection' (the guards are a conjunction).",
+        },
+        "guard_count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of supplied guards that constrained the opnum and were folded into the "
+            "enforced set (a guard on another operand is listed in skipped_guards instead of counted here).",
+        },
+        "fully_covered": {
+            "type": "boolean",
+            "description": "True when every opnum in [0, opnum_count - 1] is gated by a range check, so the "
+            "uncovered set is empty.",
+        },
         "enforced": {
             "type": "object",
             "required": ["count", "intervals"],
-            "properties": {"count": {"type": "integer", "minimum": 0}, "intervals": _INTERVALS},
+            "description": "The opnums the folded guards gate (reach the dispatch table only through a range "
+            "check).",
+            "properties": {
+                "count": {"type": "integer", "minimum": 0, "description": "How many opnums the folded guards gate."},
+                "intervals": dict(
+                    _INTERVALS,
+                    description="The enforced (gated) opnums as a compact run-length summary: sorted, disjoint "
+                    "inclusive [lo, hi] ranges.",
+                ),
+            },
         },
         "uncovered": {
             "type": "object",
             "required": ["count", "intervals", "opnums"],
+            "description": "The opnums that escape every range check (the gap; the CVE-2022-30216 shape when "
+            "non-empty).",
             "properties": {
-                "count": {"type": "integer", "minimum": 0},
-                "intervals": _INTERVALS,
+                "count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "How many opnums escape every range check.",
+                },
+                "intervals": dict(
+                    _INTERVALS,
+                    description="The uncovered (escaping) opnums as a compact run-length summary: sorted, "
+                    "disjoint inclusive [lo, hi] ranges.",
+                ),
                 "opnums": _PAGE,
             },
         },
-        "skipped_guards": {"type": "array", "maxItems": MAX_GUARDS, "items": _SKIPPED_GUARD},
+        "skipped_guards": {
+            "type": "array",
+            "maxItems": MAX_GUARDS,
+            "items": _SKIPPED_GUARD,
+            "description": "Supplied guards that did not constrain the opnum and so did not narrow the enforced "
+            "set, each with the reason it was skipped.",
+        },
     },
 }
 

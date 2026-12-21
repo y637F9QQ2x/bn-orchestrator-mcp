@@ -143,16 +143,45 @@ CANDIDATE = {
     "required": ["rank", "family", "recipe", "steps", "score", "rank_score", "penalty", "text", "text_truncated",
                  "encoding", "outputs", "outputs_total"],
     "properties": {
-        "rank": {"type": "integer", "minimum": 1},
-        "recipe": {"type": "string"},
-        "steps": {"type": "array", "maxItems": 2 + 2 * MAX_STEPS, "items": {"type": "object"}},
-        "score": {"type": "number"},
-        "rank_score": {"type": "number"},
-        "penalty": {"type": "number", "minimum": 0},
-        "text": {"type": "string", "maxLength": MAX_TEXT_CHARS},
-        "encoding": {"enum": list(ENCODINGS)},
-        "outputs": {"type": "array", "maxItems": MAX_SHOWN_OUTPUTS},
-        "outputs_total": {"type": "integer", "minimum": 1},
+        "rank": {"type": "integer", "minimum": 1, "description": "Position of the candidate, best first (1 is best)."},
+        "family": {"type": "string", "description": "Cipher family of the candidate (a families value, or the "
+                   "single step's name)."},
+        "recipe": {"type": "string", "description": "Complete recipe that decodes with this key (string-decoder "
+                   "steps joined by '|')."},
+        "steps": {"type": "array", "maxItems": 2 + 2 * MAX_STEPS,
+                  "description": "Config of each searched step, in order.",
+                  "items": {"type": "object",
+                            "properties": {"name": {"type": "string",
+                                                    "description": "Step name (a recipe step such as xor_single)."}},
+                            "description": "A step's `name` and its parameter values (byte parameters as hex "
+                            "strings, large integers as hex)."}},
+        "score": {"type": "number", "description": "Plausibility score of the decoded strings, 0 to 1."},
+        "rank_score": {"type": "number", "description": "Internal ranking score (score before the penalty and "
+                       "rescoring); use `score` to judge plausibility."},
+        "penalty": {"type": "number", "minimum": 0, "description": "Penalty subtracted from the score when ranking."},
+        "text": {"type": "string", "maxLength": MAX_TEXT_CHARS,
+                 "description": "Decoded text of the first string with this key."},
+        "text_truncated": {"type": "boolean", "description": "True when `text` was cut to MAX_TEXT_CHARS "
+                           "characters."},
+        "encoding": {"enum": list(ENCODINGS), "description": "Encoding the decoded text was read as."},
+        "outputs": {"type": "array", "maxItems": MAX_SHOWN_OUTPUTS,
+                    "description": "Decoded preview of up to MAX_SHOWN_OUTPUTS of the strings (all are scored).",
+                    "items": {"type": "object",
+                              "required": ["text", "text_truncated", "encoding", "score", "size"],
+                              "properties": {
+                                  "text": {"type": "string", "maxLength": MAX_TEXT_CHARS,
+                                           "description": "Decoded text of this string."},
+                                  "text_truncated": {"type": "boolean",
+                                                     "description": "True when this text was cut to MAX_TEXT_CHARS."},
+                                  "encoding": {"enum": list(ENCODINGS),
+                                               "description": "Encoding this string was read as."},
+                                  "score": {"type": "number",
+                                            "description": "Plausibility score of this string, 0 to 1."},
+                                  "size": {"type": "integer", "minimum": 0,
+                                           "description": "Length in bytes of this decoded output."},
+                              }}},
+        "outputs_total": {"type": "integer", "minimum": 1, "description": "Total strings decoded with this key "
+                          "(outputs lists at most MAX_SHOWN_OUTPUTS of them)."},
     },
 }
 KEY_LENGTHS = {
@@ -945,10 +974,42 @@ def _list_steps(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
 STEP_ITEM = {
     "type": "object",
     "required": ["name", "summary", "invertible", "alignment", "params"],
-    "properties": {"name": {"type": "string"}, "summary": {"type": "string"}, "invertible": {"type": "boolean"},
-                   "alignment": {"type": ["integer", "null"], "minimum": 0},
-                   "params": {"type": "array", "items": {"type": "object", "required": [
-                       "name", "kind", "required", "default", "minimum", "maximum", "choices", "sizes", "doc"]}}},
+    "properties": {
+        "name": {"type": "string", "description": "Step name used in a recipe, for example rc4."},
+        "summary": {"type": "string", "description": "One-line description of the step."},
+        "invertible": {"type": "boolean", "description": "True when the step can be inverted (used in an encoder)."},
+        "alignment": {"type": ["integer", "null"], "minimum": 0,
+                      "description": "How the output lines up with the input: 1 (byte by byte), a block size, 0 "
+                      "(the length changes), or null when it depends on the parameters or the program."},
+        "params": {"type": "array",
+                   "description": "The step's parameters.",
+                   "items": {"type": "object",
+                             "required": ["name", "kind", "required", "default", "minimum", "maximum", "choices",
+                                          "sizes", "doc"],
+                             "properties": {
+                                 "name": {"type": "string", "description": "Parameter name."},
+                                 "kind": {"type": "string", "description": "Parameter kind, for example int, "
+                                          "optint, bytes, str or choice."},
+                                 "required": {"type": "boolean", "description": "True when the parameter must be "
+                                              "given."},
+                                 "default": {"description": "Default value when the parameter is optional (in its "
+                                             "JSON form); null when the parameter is required."},
+                                 "minimum": {"type": ["number", "string", "null"],
+                                             "description": "Least value for a numeric parameter (a hex string when "
+                                             "large); null otherwise."},
+                                 "maximum": {"type": ["number", "string", "null"],
+                                             "description": "Greatest value for a numeric parameter (a hex string "
+                                             "when large); null otherwise."},
+                                 "choices": {"type": ["array", "null"],
+                                             "description": "Allowed values for an enumerated parameter; null "
+                                             "otherwise."},
+                                 "sizes": {"type": ["array", "null"], "items": {"type": "integer"},
+                                           "description": "Allowed byte sizes for a sized parameter; null "
+                                           "otherwise."},
+                                 "doc": {"type": ["string", "null"],
+                                         "description": "One-line help for the parameter; null when none."},
+                             }}},
+    },
 }
 DECODED_HEADER = {"recipe": {"type": "string"}, "terminator": {"enum": list(TERMINATORS)},
                   "threshold": {"type": "number", "minimum": 0, "maximum": 1}}
@@ -1104,8 +1165,17 @@ TOOLS = [
         impl=_decode_table,
         data_schema={"type": "object",
                      "required": ["recipe", "kind", "terminator", "threshold", "region", "counts", "entries"],
-                     "properties": dict(DECODED_HEADER, counts=COUNTS, entries=_page_schema(TABLE_ITEM),
-                                        region={"type": "object", "required": ["file_offset", "length"]})},
+                     "properties": dict(
+                         DECODED_HEADER,
+                         kind={"enum": ["nul", "wnul", "nul_decoded", "wnul_decoded", "stride"],
+                               "description": "How the region was split into strings (echoes the kind argument)."},
+                         counts=COUNTS, entries=_page_schema(TABLE_ITEM),
+                         region={"type": "object", "required": ["file_offset", "length"], "properties": {
+                             "file_offset": {"type": "integer", "minimum": 0,
+                                             "description": "File offset of the region start."},
+                             "length": {"type": "integer", "minimum": 0,
+                                        "description": "Bytes of the region actually read (less than requested when "
+                                        "it runs past the end of the file)."}}})},
     ),
     define_tool(
         name="string-decoder.find_keys",
@@ -1212,7 +1282,11 @@ TOOLS = [
             "properties": {
                 "recipe": {"type": "string"},
                 "steps": {"type": "array", "maxItems": MAX_STEPS, "items": {
-                    "type": "object", "required": ["name", "params"]}},
+                    "type": "object", "required": ["name", "params"], "properties": {
+                        "name": {"type": "string", "description": "Step name."},
+                        "params": {"type": "object",
+                                   "description": "The step's parameter values with defaults filled in (byte "
+                                   "parameters as hex strings, references as their text, large integers as hex)."}}}},
                 "placeholders": {"type": "array", "maxItems": MAX_PLACEHOLDERS, "items": {"type": "string"}},
                 "alignment": {"type": "integer", "minimum": 0},
                 "invertible": {"type": "boolean"},

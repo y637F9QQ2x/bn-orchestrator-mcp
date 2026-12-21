@@ -202,16 +202,28 @@ _STR = {"type": "string"}
 _STR_OR_NULL = {"type": ["string", "null"]}
 _STR_LIST = {"type": "array", "items": _STR}
 
+#: Shared field descriptions (the closed vocabularies live only in the core's enum docstrings).
+_TIER_DESC = ("Trust tier, least to most trusted (core.model.TrustTier): wire-untrusted (reached from the "
+              "wire), authenticated-caller (from an authenticated caller), locally-derived (computed locally), "
+              "constant (a literal), unknown (provenance not established, so not assumed trusted).")
+_EXPOSURE_DESC = ("Per-handler exposure verdict, most to least severe (core.model.Exposure): unvalidated-wire = "
+                  "a wire-untrusted source reaches a consumer with no intervening revalidation; "
+                  "unvalidated-caller = an authenticated-caller source likewise; unresolved = an unknown-tier "
+                  "boundary read; revalidated = a boundary-tier source but revalidated before use; trusted-only "
+                  "= only locally-derived or constant sources; no-source = the handler has no input sources.")
+
 SOURCE_OUT = {
     "type": "object",
     "required": ["name", "kind", "origin", "tier", "is_boundary", "reasons"],
     "properties": {
-        "name": _STR,
-        "kind": dict(_STR_OR_NULL),
-        "origin": dict(_STR_OR_NULL),
-        "tier": {"enum": TRUST_TIERS},
-        "is_boundary": {"type": "boolean"},
-        "reasons": dict(_STR_LIST),
+        "name": {**_STR, "description": "Identifier of the input source (a parameter, request-buffer field "
+                 "or local variable)."},
+        "kind": {**_STR_OR_NULL, "description": "Type or NDR descriptor of the source, or null."},
+        "origin": {**_STR_OR_NULL, "description": "Free-text descriptor of where the value came from, or null."},
+        "tier": {"enum": TRUST_TIERS, "description": _TIER_DESC},
+        "is_boundary": {"type": "boolean", "description": "True when the source's tier is at or below a trust "
+                        "boundary (wire-untrusted, authenticated-caller or unknown)."},
+        "reasons": {**_STR_LIST, "description": "Short English reasons for the assigned tier."},
     },
 }
 
@@ -219,13 +231,16 @@ EDGE_OUT = {
     "type": "object",
     "required": ["source", "tier", "operation", "op_kind", "revalidated", "revalidation", "is_boundary_read"],
     "properties": {
-        "source": _STR,
-        "tier": {"enum": TRUST_TIERS},
-        "operation": _STR,
-        "op_kind": {"enum": OPERATION_KINDS},
-        "revalidated": {"type": "boolean"},
-        "revalidation": dict(_STR_OR_NULL),
-        "is_boundary_read": {"type": "boolean"},
+        "source": {**_STR, "description": "Name of the input source this forward-reach edge starts from."},
+        "tier": {"enum": TRUST_TIERS, "description": _TIER_DESC},
+        "operation": {**_STR, "description": "Name of the consuming operation the source reaches."},
+        "op_kind": {"enum": OPERATION_KINDS, "description": "Coarse family of the operation (comparison, "
+                    "arithmetic, index, allocation, copy, format, external-call, store, return, other)."},
+        "revalidated": {"type": "boolean", "description": "True when a revalidation dominates the path from the "
+                        "source to this operation."},
+        "revalidation": {**_STR_OR_NULL, "description": "Name of the revalidation that intervened, or null."},
+        "is_boundary_read": {"type": "boolean", "description": "True when a boundary-tier source reaches this "
+                             "operation with no intervening revalidation."},
     },
 }
 
@@ -236,18 +251,28 @@ ROW_OUT = {
     "required": ["name", "address", "exposure", "score", "is_exposed", "worst_tier", "sources",
                  "boundary_reads", "revalidated_reads", "trusted_reads", "unresolved_sources", "reasons"],
     "properties": {
-        "name": dict(_STR_OR_NULL),
-        "address": {"type": ["string", "null"], "pattern": "^0x[0-9a-f]+$"},
-        "exposure": {"enum": EXPOSURES},
-        "score": {"type": "integer", "minimum": 0, "maximum": 100},
-        "is_exposed": {"type": "boolean"},
-        "worst_tier": {"enum": TRUST_TIERS},
-        "sources": {"type": "array", "maxItems": MAX_SOURCES, "items": SOURCE_OUT},
-        "boundary_reads": dict(_EDGE_LIST),
-        "revalidated_reads": dict(_EDGE_LIST),
-        "trusted_reads": dict(_EDGE_LIST),
-        "unresolved_sources": {"type": "array", "maxItems": MAX_SOURCES, "items": _STR},
-        "reasons": dict(_STR_LIST),
+        "name": {**_STR_OR_NULL, "description": "Handler name, or null when none was supplied."},
+        "address": {"type": ["string", "null"], "pattern": "^0x[0-9a-f]+$",
+                    "description": "Handler start address as a 0x hex string, or null."},
+        "exposure": {"enum": EXPOSURES, "description": _EXPOSURE_DESC},
+        "score": {"type": "integer", "minimum": 0, "maximum": 100,
+                  "description": "Exposure score from 0 (safe) to 100 (strongest unrevalidated boundary read); "
+                  "rows are returned ordered by descending score."},
+        "is_exposed": {"type": "boolean", "description": "True when the handler has at least one unrevalidated "
+                       "boundary read (exposure is unvalidated-wire, unvalidated-caller or unresolved)."},
+        "worst_tier": {"enum": TRUST_TIERS,
+                       "description": "The least-trusted tier among the handler's sources. " + _TIER_DESC},
+        "sources": {"type": "array", "maxItems": MAX_SOURCES, "items": SOURCE_OUT,
+                    "description": "Every input source of the handler with its classified trust tier."},
+        "boundary_reads": {**_EDGE_LIST, "description": "Edges where a boundary-tier source reaches a consumer "
+                           "with no intervening revalidation (the exposure evidence)."},
+        "revalidated_reads": {**_EDGE_LIST, "description": "Edges where a boundary-tier source reaches a "
+                              "consumer but a revalidation intervened."},
+        "trusted_reads": {**_EDGE_LIST, "description": "Edges from a locally-derived or constant (non-boundary) "
+                          "source."},
+        "unresolved_sources": {"type": "array", "maxItems": MAX_SOURCES, "items": _STR,
+                               "description": "Names of sources whose provenance could not be established."},
+        "reasons": {**_STR_LIST, "description": "Short English reasons for the handler's exposure verdict."},
     },
 }
 
@@ -267,17 +292,30 @@ DATA_SCHEMA = {
     "required": ["component", "binary", "handlers_seen", "handlers_analyzed", "exposure_counts",
                  "tier_counts", "exposed_handlers", "rows"],
     "properties": {
-        "component": dict(_STR_OR_NULL),
-        "binary": dict(_STR_OR_NULL),
-        "handlers_seen": dict(_COUNT),
-        "handlers_analyzed": dict(_COUNT),
+        "component": {**_STR_OR_NULL, "description": "Name of the component the handlers belong to, or null."},
+        "binary": {**_STR_OR_NULL, "description": "Name of the binary or module, or null."},
+        "handlers_seen": {**_COUNT, "description": "Number of handlers supplied in the input (before any cap)."},
+        "handlers_analyzed": {**_COUNT, "description": "Number of handlers actually analyzed."},
         "exposure_counts": {
             "type": "object",
             "required": EXPOSURES,
             "properties": {exposure: dict(_COUNT) for exposure in EXPOSURES},
+            "description": "Number of handlers at each exposure verdict (every verdict present, even at zero). "
+            + _EXPOSURE_DESC,
         },
-        "tier_counts": {"type": "object", "additionalProperties": dict(_COUNT)},
-        "exposed_handlers": {"type": "array", "maxItems": MAX_HANDLERS, "items": _STR},
+        # Keyed by source.tier.value (always a TRUST_TIERS value); the core builds it incrementally, so only
+        # tiers that occur are present (an empty map is valid). Properties document the known keys; the map is
+        # left open and un-required so a subset or empty object still validates.
+        "tier_counts": {
+            "type": "object",
+            "properties": {tier: dict(_COUNT) for tier in TRUST_TIERS},
+            "additionalProperties": dict(_COUNT),
+            "description": "Number of input sources at each trust tier across all handlers; only tiers that "
+            "occur are present. Keys are TRUST_TIERS values. " + _TIER_DESC,
+        },
+        "exposed_handlers": {"type": "array", "maxItems": MAX_HANDLERS, "items": _STR,
+                             "description": "Names (or addresses, or indices) of the handlers with at least one "
+                             "unrevalidated boundary read."},
         "rows": ROWS_PAGE,
     },
 }

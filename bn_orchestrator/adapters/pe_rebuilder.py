@@ -72,8 +72,24 @@ LAYOUT_MEMORY = "memory"
 HEX = {"type": "string", "pattern": "^0x[0-9a-f]+$"}
 HEX_OR_NULL = {"type": ["string", "null"], "pattern": "^0x[0-9a-f]+$"}
 COUNT = {"type": "integer", "minimum": 0}
+SHA256 = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
 STRINGS = {"type": "array", "items": {"type": "string"}}
 PAGE = {"type": "object", "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"]}
+
+
+def _page(item_schema: Dict[str, Any]) -> Dict[str, Any]:
+    """The envelope page shape ``{items, total, offset, limit, returned, truncated, next_offset}`` with its
+    ``items`` element documented by ``item_schema``."""
+    return {
+        "type": "object",
+        "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"],
+        "properties": {"items": {"type": "array", "items": item_schema}, "total": COUNT},
+    }
+
+
+def _described(schema: Dict[str, Any], description: str) -> Dict[str, Any]:
+    """``schema`` with a ``description`` added (the shared fragments carry none of their own)."""
+    return dict(schema, description=description)
 
 LAYOUT_SCHEMA = {
     "type": "string",
@@ -203,16 +219,73 @@ ANALYSIS_OPTIONS = {
     },
 }
 
+FILE_SCHEMA = {
+    "type": "object",
+    "required": ["name", "size", "sha256"],
+    "properties": {
+        "name": {"type": "string", "description": "File name of the analysed binary."},
+        "size": _described(COUNT, "File size in bytes."),
+        "sha256": _described(SHA256, "SHA-256 of the file's bytes, lower-case hex."),
+    },
+}
+
+#: One import row, as :func:`_import_item` builds it (used by list_imports slots, resolve_imports and rebuild).
 IMPORT_ITEM = {
     "type": "object",
     "required": ["slot_rva", "module", "name", "ordinal", "hint", "source"],
     "properties": {
-        "slot_rva": HEX,
-        "module": {"type": "string"},
-        "name": {"type": "string"},
-        "ordinal": {"type": ["integer", "null"]},
-        "hint": COUNT,
-        "source": {"enum": ["scan", "traced", "directory", "delay", "override"]},
+        "slot_rva": _described(HEX, "RVA of the IAT slot in the image."),
+        "module": {"type": "string", "description": "DLL that provides the function."},
+        "name": {"type": "string", "description": "Function name, or '#<ordinal>' for an import by ordinal."},
+        "ordinal": {"type": ["integer", "null"], "description": "Import ordinal when the name is '#<ordinal>', else null."},
+        "hint": _described(COUNT, "Hint index into the exporting module's name table (0 when unknown)."),
+        "source": {
+            "enum": ["scan", "traced", "directory", "delay", "override"],
+            "description": "How the slot was identified: 'scan' (its value is an export address), 'traced' (through a "
+            "redirection stub to its export), 'directory' (named by the import directory), 'delay' (the delay-load "
+            "directory), or 'override' (supplied by the caller).",
+        },
+    },
+}
+
+#: An IAT slot of list_imports: an import row plus which directory it comes from and the value the slot holds.
+IMPORT_SLOT_ITEM = {
+    "type": "object",
+    "required": IMPORT_ITEM["required"] + ["kind", "slot_value"],
+    "properties": {
+        **IMPORT_ITEM["properties"],
+        "kind": {"enum": ["import", "delay"], "description": "Which directory the slot comes from: the import "
+                 "directory ('import') or the delay-load directory ('delay')."},
+        "slot_value": _described(HEX_OR_NULL, "Value the slot holds: a lookup value (ordinal, or hint/name RVA) in a "
+                     "file layout, a resolved import address in a memory dump; null when a delay slot's value is "
+                     "unavailable."),
+    },
+}
+
+#: A resolved import row (resolve_imports): an import row plus the IAT slot value it was found at.
+IMPORT_RESOLVE_ITEM = {
+    "type": "object",
+    "required": IMPORT_ITEM["required"] + ["slot_value"],
+    "properties": {
+        **IMPORT_ITEM["properties"],
+        "slot_value": _described(HEX_OR_NULL, "The export address the IAT slot holds; null when the slot is 0 or "
+                     "its value is unavailable."),
+    },
+}
+
+#: One export row of list_exports.
+EXPORT_ITEM = {
+    "type": "object",
+    "required": ["address", "name", "ordinal", "other_names", "hint", "forwarder"],
+    "properties": {
+        "address": _described(HEX_OR_NULL, "Absolute address of the export at the load base; null for a forwarded "
+                   "export (which has no address in this module)."),
+        "name": {"type": "string", "description": "Preferred export name, or '#<ordinal>' for an export by ordinal only."},
+        "ordinal": {"type": ["integer", "null"], "description": "Export ordinal, when known."},
+        "other_names": _described(STRINGS, "Other names that resolve to the same address (aliases)."),
+        "hint": {"type": ["integer", "null"], "description": "Export name-table hint index, when known."},
+        "forwarder": {"type": ["string", "null"], "description": "Forwarder string (for example "
+                      "'NTDLL.RtlAllocateHeap') for a forwarded export; null for a normal export."},
     },
 }
 
@@ -444,7 +517,9 @@ HEADERS_SCHEMA = {
     "type": "object",
     "required": ["file", "layout", "pe", "checksum", "sections", "data_directories", "overlay", "repairs"],
     "properties": {
-        "layout": {"enum": [LAYOUT_FILE, LAYOUT_MEMORY]},
+        "file": FILE_SCHEMA,
+        "layout": {"enum": [LAYOUT_FILE, LAYOUT_MEMORY],
+                   "description": "The layout the file was read in: 'file' or 'memory'."},
         "pe": {
             "type": "object",
             "required": [
@@ -452,12 +527,37 @@ HEADERS_SCHEMA = {
                 "entry_section", "size_of_image", "size_of_headers", "section_alignment", "file_alignment",
                 "characteristics", "dll_characteristics", "timestamp",
             ],
-            "properties": {"image_base": HEX, "entry_point_rva": HEX, "entry_section": {"type": ["string", "null"]}},
+            "properties": {
+                "machine": {"type": "string", "description": "Machine architecture name (for example 'x86_64'); a "
+                            "'0xNNNN' hex string for an unrecognised machine id."},
+                "machine_id": _described(HEX, "IMAGE_FILE_HEADER Machine field as a hex string."),
+                "pe32_plus": {"type": "boolean", "description": "True for a PE32+ (64-bit) image, false for PE32 (32-bit)."},
+                "dll": {"type": "boolean", "description": "True when the IMAGE_FILE_DLL characteristic is set."},
+                "subsystem": _described(COUNT, "IMAGE_OPTIONAL_HEADER Subsystem as an integer (for example 2 = GUI, "
+                             "3 = console, 1 = native)."),
+                "image_base": _described(HEX, "Preferred load address (ImageBase) as a hex string."),
+                "entry_point_rva": _described(HEX, "AddressOfEntryPoint as an RVA hex string."),
+                "entry_section": {"type": ["string", "null"], "description": "Name of the section the entry point "
+                                  "falls in; null for a zero entry point or one in no section."},
+                "size_of_image": _described(COUNT, "SizeOfImage: the image's size in memory, in bytes."),
+                "size_of_headers": _described(COUNT, "SizeOfHeaders in bytes."),
+                "section_alignment": _described(COUNT, "Section alignment in memory, in bytes."),
+                "file_alignment": _described(COUNT, "Raw-data alignment in the file, in bytes."),
+                "characteristics": _described(HEX, "IMAGE_FILE_HEADER Characteristics flags as a hex string."),
+                "dll_characteristics": _described(HEX, "DllCharacteristics flags (for example DYNAMIC_BASE, "
+                                      "NX_COMPAT) as a hex string."),
+                "timestamp": _described(COUNT, "TimeDateStamp as a Unix time (seconds since 1970)."),
+            },
         },
         "checksum": {
             "type": "object",
             "required": ["stored", "computed", "matches"],
-            "properties": {"stored": HEX, "computed": HEX_OR_NULL, "matches": {"type": ["boolean", "null"]}},
+            "properties": {
+                "stored": _described(HEX, "CheckSum recorded in the optional header."),
+                "computed": _described(HEX_OR_NULL, "CheckSum recomputed over the file; null for a memory layout."),
+                "matches": {"type": ["boolean", "null"], "description": "Whether stored equals computed; null when "
+                            "not computed (memory layout)."},
+            },
         },
         "sections": {"type": "array", "maxItems": MAX_SECTIONS, "items": SECTION_SCHEMA},
         "data_directories": {
@@ -466,11 +566,26 @@ HEADERS_SCHEMA = {
             "items": {
                 "type": "object",
                 "required": ["index", "name", "rva", "size"],
-                "properties": {"index": COUNT, "name": {"type": "string"}, "rva": HEX, "size": COUNT},
+                "properties": {
+                    "index": _described(COUNT, "Data-directory index (0..15)."),
+                    "name": {"type": "string", "description": "Directory name (for example 'Import', 'Export')."},
+                    "rva": _described(HEX, "RVA of the directory as a hex string."),
+                    "size": _described(COUNT, "Size of the directory in bytes."),
+                },
             },
         },
-        "overlay": {"type": ["object", "null"], "required": ["offset", "size", "certificate_size"]},
-        "repairs": {"type": "array", "maxItems": MAX_NOTES, "items": {"type": "string"}},
+        "overlay": {
+            "type": ["object", "null"],
+            "required": ["offset", "size", "certificate_size"],
+            "properties": {
+                "offset": _described(COUNT, "File offset where the overlay (data after the last section) begins."),
+                "size": _described(COUNT, "Overlay size in bytes."),
+                "certificate_size": _described(COUNT, "Bytes of the overlay that are the Authenticode certificate table."),
+            },
+        },
+        "repairs": {"type": "array", "maxItems": MAX_NOTES, "items": {"type": "string"},
+                    "description": "Header repairs a rebuild would make (damaged alignments, overlapping or unsized "
+                    "sections), each a short English note."},
     },
 }
 
@@ -541,9 +656,27 @@ IMPORTS_SCHEMA = {
     "type": "object",
     "required": ["layout", "load_base", "import_directory", "delay_directory", "modules", "slots", "problems"],
     "properties": {
-        "load_base": HEX,
-        "import_directory": {"type": "object", "required": ["present", "descriptors", "functions", "without_lookup"]},
-        "delay_directory": {"type": "object", "required": ["present", "descriptors", "functions"]},
+        "load_base": _described(HEX, "Address the image is treated as loaded at (the load base)."),
+        "import_directory": {
+            "type": "object",
+            "required": ["present", "descriptors", "functions", "without_lookup"],
+            "properties": {
+                "present": {"type": "boolean", "description": "Whether the image has an import directory."},
+                "descriptors": _described(COUNT, "Number of import descriptors (imported DLLs) read."),
+                "functions": _described(COUNT, "Total imported functions across the descriptors."),
+                "without_lookup": _described(COUNT, "Descriptors with no OriginalFirstThunk (their functions can "
+                                  "only be named from IAT values)."),
+            },
+        },
+        "delay_directory": {
+            "type": "object",
+            "required": ["present", "descriptors", "functions"],
+            "properties": {
+                "present": {"type": "boolean", "description": "Whether the image has a delay-load directory."},
+                "descriptors": _described(COUNT, "Number of delay-load descriptors read."),
+                "functions": _described(COUNT, "Total delay-loaded functions across the descriptors."),
+            },
+        },
         "modules": {
             "type": "array",
             "maxItems": MAX_MODULE_ROWS,
@@ -551,15 +684,19 @@ IMPORTS_SCHEMA = {
                 "type": "object",
                 "required": ["module", "kind", "descriptor_rva", "iat_rva", "functions"],
                 "properties": {
-                    "kind": {"enum": ["import", "import_without_lookup", "delay"]},
-                    "descriptor_rva": HEX,
-                    "iat_rva": HEX,
-                    "functions": {"type": ["integer", "null"]},
+                    "module": {"type": "string", "description": "DLL name of the descriptor."},
+                    "kind": {"enum": ["import", "import_without_lookup", "delay"],
+                             "description": "'import', 'import_without_lookup' (no OriginalFirstThunk) or 'delay'."},
+                    "descriptor_rva": _described(HEX, "RVA of the descriptor structure."),
+                    "iat_rva": _described(HEX, "RVA of the descriptor's IAT (FirstThunk)."),
+                    "functions": {"type": ["integer", "null"], "description": "Functions in this descriptor; null "
+                                  "for an import_without_lookup descriptor."},
                 },
             },
         },
-        "slots": PAGE,
-        "problems": {"type": "array", "maxItems": MAX_NOTES, "items": {"type": "string"}},
+        "slots": _page(IMPORT_SLOT_ITEM),
+        "problems": {"type": "array", "maxItems": MAX_NOTES, "items": {"type": "string"},
+                     "description": "Damaged descriptors that were skipped, each a short English note."},
     },
 }
 
@@ -632,18 +769,87 @@ FIXUPS_SCHEMA = {
             "type": "object",
             "required": ["present", "blocks", "entries", "pointer_entries", "pointers_in_image", "fatal", "mismatched",
                          "stub_only", "sections", "uncovered_code", "problems"],
-            "properties": {"problems": {"type": "array", "maxItems": MAX_RELOCATION_PROBLEMS}},
+            "properties": {
+                "present": {"type": "boolean", "description": "Whether the image has a base relocation directory."},
+                "blocks": _described(COUNT, "Number of relocation blocks (pages)."),
+                "entries": _described(COUNT, "Total relocation entries."),
+                "pointer_entries": _described(COUNT, "Entries that relocate a pointer (HIGHLOW or DIR64)."),
+                "pointers_in_image": _described(COUNT, "Relocated pointers that point into the image."),
+                "fatal": {"type": "boolean", "description": "True when the directory cannot be walked as the loader would."},
+                "mismatched": {"type": "boolean", "description": "True when most relocated pointers do not point into "
+                               "the image (the directory does not describe it)."},
+                "stub_only": {"type": "boolean", "description": "True when the relocations cover only redirection stubs."},
+                "sections": _described(STRINGS, "Names of the sections the relocations fall in."),
+                "uncovered_code": _described(STRINGS, "Names of code sections that no relocation covers."),
+                "problems": {"type": "array", "maxItems": MAX_RELOCATION_PROBLEMS, "items": {"type": "string"},
+                             "description": "Relocation problems met (at most a core-defined number), each a short "
+                             "English note."},
+            },
         },
         "tls": {
             "type": "object",
             "required": ["present", "array_rva", "callbacks", "problems"],
-            "properties": {"callbacks": {"type": "array", "maxItems": MAX_TLS_CALLBACKS}},
+            "properties": {
+                "present": {"type": "boolean", "description": "Whether the image has a TLS directory."},
+                "array_rva": _described(HEX_OR_NULL, "RVA of the TLS callback array; null when there is none."),
+                "callbacks": {
+                    "type": "array",
+                    "maxItems": MAX_TLS_CALLBACKS,
+                    "items": {
+                        "type": "object",
+                        "required": ["slot_rva", "address", "rva", "section"],
+                        "properties": {
+                            "slot_rva": _described(HEX, "RVA of the callback pointer slot in the TLS array."),
+                            "address": _described(HEX, "Pointer value stored in the slot (a virtual address)."),
+                            "rva": _described(HEX_OR_NULL, "The address as an RVA in the image; null when it points "
+                                   "outside the image."),
+                            "section": {"type": ["string", "null"], "description": "Name of the section the callback "
+                                        "falls in; null when it is outside any section."},
+                        },
+                    },
+                },
+                "problems": {"type": "array", "items": {"type": "string"},
+                             "description": "Problems met reading the TLS directory, each a short English note."},
+            },
         },
         "load_config": {
             "type": "object",
             "required": ["present", "size", "cookie_rva", "cookie_value", "cookie_default", "cookie_changed",
                          "guard_flags", "cfg_instrumented", "cfg_slots", "runtime_cfg_slots", "problems"],
-            "properties": {"cfg_slots": {"type": "array", "maxItems": MAX_CFG_SLOTS}},
+            "properties": {
+                "present": {"type": "boolean", "description": "Whether the image has a load config directory."},
+                "size": _described(COUNT, "Size field of the load config structure, in bytes."),
+                "cookie_rva": _described(HEX_OR_NULL, "RVA of the /GS security cookie; null when there is none."),
+                "cookie_value": _described(HEX_OR_NULL, "Value stored at the cookie RVA; null when unavailable."),
+                "cookie_default": _described(HEX_OR_NULL, "The default cookie value for this image; null when there "
+                                  "is no load config."),
+                "cookie_changed": {"type": "boolean", "description": "True when the cookie differs from its default "
+                                   "(as in a running dump)."},
+                "guard_flags": _described(HEX_OR_NULL, "GuardFlags bitmask as a hex string; null when none."),
+                "cfg_instrumented": {"type": "boolean", "description": "True when Control Flow Guard is instrumented."},
+                "cfg_slots": {
+                    "type": "array",
+                    "maxItems": MAX_CFG_SLOTS,
+                    "items": {
+                        "type": "object",
+                        "required": ["label", "kind", "slot_rva", "value", "in_image"],
+                        "properties": {
+                            "label": {"type": "string", "description": "Name of the CFG pointer field (for example "
+                                      "GuardCFCheckFunctionPointer)."},
+                            "kind": {"type": "string", "description": "Kind of CFG pointer field (the core's label "
+                                     "for the field's role)."},
+                            "slot_rva": _described(HEX, "RVA of the pointer field."),
+                            "value": _described(HEX, "Pointer value stored in the field."),
+                            "in_image": {"type": "boolean", "description": "True when the value points into the "
+                                         "image (not a run-time address)."},
+                        },
+                    },
+                },
+                "runtime_cfg_slots": _described(STRINGS, "Labels of CFG pointer fields that hold run-time "
+                                     "(non-image) addresses."),
+                "problems": {"type": "array", "items": {"type": "string"},
+                             "description": "Problems met reading the load config, each a short English note."},
+            },
         },
     },
 }
@@ -728,9 +934,29 @@ EXPORTS_SCHEMA = {
     "type": "object",
     "required": ["module", "counts", "exports"],
     "properties": {
-        "module": {"type": "object", "required": ["name", "dll_name", "base", "size"]},
-        "counts": {"type": "object", "required": ["functions", "named", "forwarders", "skipped"]},
-        "exports": PAGE,
+        "module": {
+            "type": "object",
+            "required": ["name", "dll_name", "base", "size"],
+            "properties": {
+                "name": {"type": ["string", "null"], "description": "Module name reported (the module_name argument, "
+                         "else the export directory's name); null when unknown."},
+                "dll_name": {"type": ["string", "null"], "description": "DLL name recorded in the export directory; "
+                             "null when none."},
+                "base": _described(HEX, "Load base the export addresses are computed for."),
+                "size": _described(COUNT, "SizeOfImage of the module, in bytes."),
+            },
+        },
+        "counts": {
+            "type": "object",
+            "required": ["functions", "named", "forwarders", "skipped"],
+            "properties": {
+                "functions": _described(COUNT, "Number of exported functions (not counting forwarders)."),
+                "named": _described(COUNT, "Number of exports that carry a name hint."),
+                "forwarders": _described(COUNT, "Number of forwarded exports."),
+                "skipped": _described(COUNT, "Malformed export entries that were skipped."),
+            },
+        },
+        "exports": _page(EXPORT_ITEM),
     },
 }
 
@@ -814,20 +1040,125 @@ RESOLVE_SCHEMA = {
     "required": ["layout", "load_base", "exports", "summary", "imports", "modules", "sources", "runs", "rejected",
                  "unresolved", "disagreements", "import_directory", "delay", "iat_directory"],
     "properties": {
-        "load_base": HEX,
-        "exports": {"type": "object", "required": ["modules", "functions"]},
-        "summary": {"type": "object", "required": ["imports", "modules", "runs", "traced", "rejected", "unresolved",
-                                                   "disagreements"]},
-        "imports": PAGE,
-        "modules": {"type": "array", "maxItems": MAX_MODULE_ROWS},
-        "sources": {"type": "array", "maxItems": 8},
-        "runs": _rows({"type": "object", "required": ["start_rva", "end_rva", "slots", "modules"]}),
-        "rejected": _rows({"type": "object", "required": ["slot_rva", "slot_value", "module", "name", "reason"]}),
-        "unresolved": _rows({"type": "object", "required": ["slot_rva", "slot_value"]}),
-        "disagreements": _rows({"type": "object", "required": ["slot_rva", "directory", "scan", "slot_value"]}),
-        "import_directory": {"type": "object", "required": ["used", "ignored"]},
-        "delay": _rows({"type": "object", "required": ["module", "iat_rva", "slots", "bound", "action", "detail"]}),
-        "iat_directory": {"type": ["object", "null"]},
+        "load_base": _described(HEX, "Address the image is treated as loaded at (the load base)."),
+        "exports": {
+            "type": "object",
+            "required": ["modules", "functions"],
+            "properties": {
+                "modules": _described(COUNT, "Number of supplied modules whose exports were indexed."),
+                "functions": _described(COUNT, "Total exported functions in the index."),
+            },
+        },
+        "summary": {
+            "type": "object",
+            "required": ["imports", "modules", "runs", "traced", "rejected", "unresolved", "disagreements"],
+            "properties": {
+                "imports": _described(COUNT, "Number of IAT slots resolved to an import."),
+                "modules": _described(COUNT, "Number of distinct imported modules."),
+                "runs": _described(COUNT, "Number of contiguous IAT runs found by the scan."),
+                "traced": _described(COUNT, "Imports found by tracing a redirection stub."),
+                "rejected": _described(COUNT, "Candidate slots rejected (see 'rejected')."),
+                "unresolved": _described(COUNT, "Non-zero IAT slots left unresolved (see 'unresolved')."),
+                "disagreements": _described(COUNT, "Slots where the directory and the scan disagree (see 'disagreements')."),
+            },
+        },
+        "imports": _page(IMPORT_RESOLVE_ITEM),
+        "modules": {
+            "type": "array",
+            "maxItems": MAX_MODULE_ROWS,
+            "items": {
+                "type": "object",
+                "required": ["module", "functions"],
+                "properties": {
+                    "module": {"type": "string", "description": "Imported DLL name."},
+                    "functions": _described(COUNT, "Functions imported from this module."),
+                },
+            },
+        },
+        "sources": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+                "type": "object",
+                "required": ["source", "count"],
+                "properties": {
+                    "source": {"type": "string",
+                               "description": "How the slots were identified, as a human-readable label: 'exact' (the "
+                               "slot value is an export address), 'traced stub' (through a redirection stub to its "
+                               "export), 'import directory', 'delay-load', or 'override' (supplied by the caller)."},
+                    "count": _described(COUNT, "Number of imports found that way."),
+                },
+            },
+        },
+        "runs": _rows({
+            "type": "object",
+            "required": ["start_rva", "end_rva", "slots", "modules"],
+            "properties": {
+                "start_rva": _described(HEX, "RVA of the first slot of the run."),
+                "end_rva": _described(HEX, "RVA just past the last slot of the run."),
+                "slots": _described(COUNT, "Number of slots in the run."),
+                "modules": _described(STRINGS, "Names of the modules providing the run's slots (at most the first 16)."),
+            },
+        }),
+        "rejected": _rows({
+            "type": "object",
+            "required": ["slot_rva", "slot_value", "module", "name", "reason"],
+            "properties": {
+                "slot_rva": _described(HEX, "RVA of the rejected IAT slot."),
+                "slot_value": _described(HEX, "Value the slot holds."),
+                "module": {"type": ["string", "null"], "description": "Candidate module, when one was considered."},
+                "name": {"type": ["string", "null"], "description": "Candidate function name, when one was considered."},
+                "reason": {"type": "string", "description": "Why the slot was rejected (a short English explanation)."},
+            },
+        }),
+        "unresolved": _rows({
+            "type": "object",
+            "required": ["slot_rva", "slot_value"],
+            "properties": {
+                "slot_rva": _described(HEX, "RVA of the unresolved IAT slot."),
+                "slot_value": _described(HEX, "Non-zero value the slot holds, which matched no export."),
+            },
+        }),
+        "disagreements": _rows({
+            "type": "object",
+            "required": ["slot_rva", "directory", "scan", "slot_value"],
+            "properties": {
+                "slot_rva": _described(HEX, "RVA of the slot the directory and the scan disagree on."),
+                "directory": {"type": "string", "description": "Function the import directory names for the slot."},
+                "scan": {"type": "string", "description": "Function the value scan resolves the slot to (a hook, "
+                         "shim or API redirection)."},
+                "slot_value": _described(HEX, "Value the slot holds."),
+            },
+        }),
+        "import_directory": {
+            "type": "object",
+            "required": ["used", "ignored"],
+            "properties": {
+                "used": _described(STRINGS, "Modules whose import descriptor was used as evidence."),
+                "ignored": _described(STRINGS, "Modules whose import descriptor was ignored (contradicted by the scan)."),
+            },
+        },
+        "delay": _rows({
+            "type": "object",
+            "required": ["module", "iat_rva", "slots", "bound", "action", "detail"],
+            "properties": {
+                "module": {"type": "string", "description": "Delay-loaded DLL name."},
+                "iat_rva": _described(HEX, "RVA of the descriptor's delay IAT."),
+                "slots": _described(COUNT, "Number of slots in the descriptor."),
+                "bound": _described(COUNT, "Number of slots already bound to an address."),
+                "action": {"enum": ["delayed", "imported"], "description": "What was done: 'delayed' (left "
+                           "delay-loaded) or 'imported' (turned into a normal import)."},
+                "detail": {"type": "string", "description": "A short English explanation of the action."},
+            },
+        }),
+        "iat_directory": {
+            "type": ["object", "null"],
+            "required": ["rva", "size"],
+            "properties": {
+                "rva": _described(HEX, "RVA of the IAT data directory."),
+                "size": _described(COUNT, "Size of the IAT data directory in bytes."),
+            },
+        },
     },
 }
 
@@ -924,27 +1255,79 @@ REBUILD_SCHEMA = {
                  "relocations", "inferred_load_base", "tls", "load_config", "overlay_size", "directories_filled",
                  "lookup_values_restored"],
     "properties": {
-        "load_base": HEX,
+        "load_base": _described(HEX, "Address the image is treated as loaded at (the load base)."),
         "output": {
             "type": "object",
             "required": ["size", "sha256", "format", "image_base", "entry_point_rva", "entry_point_source",
                          "size_of_image", "checksum", "sections"],
             "properties": {
-                "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-                "sections": {"type": "array", "maxItems": MAX_SECTIONS + 1, "items": SECTION_SCHEMA},
+                "size": _described(COUNT, "Size of the rebuilt file in bytes (the file itself is not returned)."),
+                "sha256": _described(SHA256, "SHA-256 of the rebuilt file's bytes, lower-case hex."),
+                "format": {"type": "string", "description": "Format the rebuilt bytes sniff as (normally 'pe')."},
+                "image_base": _described(HEX, "ImageBase of the rebuilt file."),
+                "entry_point_rva": _described(HEX, "AddressOfEntryPoint of the rebuilt file, as an RVA."),
+                "entry_point_source": {"type": "string", "description": "Where the entry point came from, as an "
+                                       "English phrase: 'given by the caller' or \"the header's AddressOfEntryPoint\"."},
+                "size_of_image": _described(COUNT, "SizeOfImage of the rebuilt file, in bytes."),
+                "checksum": _described(HEX, "CheckSum written into the rebuilt file."),
+                "sections": {"type": "array", "maxItems": MAX_SECTIONS + 1, "items": SECTION_SCHEMA,
+                             "description": "Sections of the rebuilt file."},
             },
         },
-        "imports": PAGE,
-        "import_table": {"type": ["object", "null"]},
-        "import_problem": {"type": ["string", "null"]},
-        "rebuild_imports": {"type": "boolean"},
-        "relocations": {"type": "object", "required": ["present", "fatal", "mismatched", "stripped", "problems"]},
-        "inferred_load_base": HEX_OR_NULL,
-        "tls": {"type": "object", "required": ["callbacks", "removed"]},
-        "load_config": {"type": "object", "required": ["present", "cookie_reset", "cfg_restored"]},
-        "overlay_size": COUNT,
-        "directories_filled": {"type": "array", "maxItems": MAX_DIRECTORIES, "items": {"type": "string"}},
-        "lookup_values_restored": COUNT,
+        "imports": _page(IMPORT_ITEM),
+        "import_table": {
+            "type": ["object", "null"],
+            "required": ["section_rva", "size", "directory_rva", "directory_size", "iat_rva", "iat_size", "descriptors"],
+            "properties": {
+                "section_rva": _described(HEX, "RVA of the new import section."),
+                "size": _described(COUNT, "Size of the new import section in bytes."),
+                "directory_rva": _described(HEX, "RVA of the new import data directory."),
+                "directory_size": _described(COUNT, "Size of the import data directory in bytes."),
+                "iat_rva": _described(HEX, "RVA of the new IAT."),
+                "iat_size": _described(COUNT, "Size of the new IAT in bytes."),
+                "descriptors": _described(COUNT, "Number of import descriptors built."),
+            },
+        },
+        "import_problem": {"type": ["string", "null"], "description": "Why a new import table could not be built; "
+                           "null when it was built or not requested."},
+        "rebuild_imports": {"type": "boolean", "description": "Whether a new import directory was built."},
+        "relocations": {
+            "type": "object",
+            "required": ["present", "fatal", "mismatched", "stripped", "problems"],
+            "properties": {
+                "present": {"type": "boolean", "description": "Whether the rebuilt file keeps a relocation directory."},
+                "fatal": {"type": "boolean", "description": "True when the relocations could not be walked."},
+                "mismatched": {"type": "boolean", "description": "True when the relocations did not describe the image."},
+                "stripped": {"type": "boolean", "description": "True when the relocations were removed from the rebuilt file."},
+                "problems": {"type": "array", "maxItems": MAX_RELOCATION_PROBLEMS, "items": {"type": "string"},
+                             "description": "Relocation problems met, each a short English note."},
+            },
+        },
+        "inferred_load_base": _described(HEX_OR_NULL, "Load base inferred from the relocated pointers; null when "
+                              "not inferred."),
+        "tls": {
+            "type": "object",
+            "required": ["callbacks", "removed"],
+            "properties": {
+                "callbacks": _described(COUNT, "Number of TLS callbacks kept in the rebuilt file."),
+                "removed": _described(COUNT, "Number of TLS callbacks removed."),
+            },
+        },
+        "load_config": {
+            "type": "object",
+            "required": ["present", "cookie_reset", "cfg_restored"],
+            "properties": {
+                "present": {"type": "boolean", "description": "Whether the rebuilt file has a load config directory."},
+                "cookie_reset": {"type": "boolean", "description": "True when the /GS security cookie was reset to "
+                                 "its default."},
+                "cfg_restored": _described(STRINGS, "Labels of CFG pointer fields pointed at equivalent stubs."),
+            },
+        },
+        "overlay_size": _described(COUNT, "Bytes of overlay appended to the rebuilt file."),
+        "directories_filled": {"type": "array", "maxItems": MAX_DIRECTORIES, "items": {"type": "string"},
+                               "description": "Names of data directories filled from the original file on disk."},
+        "lookup_values_restored": _described(COUNT, "IAT lookup values put back when the image's own import "
+                                  "directory was kept."),
     },
 }
 

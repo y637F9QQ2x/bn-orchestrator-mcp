@@ -61,6 +61,16 @@ MAX_GRANTED_SIDS = 64
 
 SEVERITIES = ["high", "medium", "low", "info"]
 
+#: RequiredAccess tier names a control code can declare (ioctl_access_effect_divergence.core.ctlcode._ACCESS_NAMES).
+#: Access is two bits (0..3) and every value is named, so the hex fallback never fires: the set is closed.
+ACCESS_NAMES = ["FILE_ANY_ACCESS", "FILE_READ_ACCESS", "FILE_WRITE_ACCESS", "FILE_READ_ACCESS|FILE_WRITE_ACCESS"]
+#: CTL_CODE transfer-method names (ctlcode._METHOD_NAMES). Method is two bits (0..3) and every value is named,
+#: so the hex fallback never fires: the set is closed.
+METHOD_NAMES = ["METHOD_BUFFERED", "METHOD_IN_DIRECT", "METHOD_OUT_DIRECT", "METHOD_NEITHER"]
+#: Effect-class keys the strongest reached sink can map to (ioctl_access_effect_divergence.core.effect._CLASSES).
+EFFECT_KEYS = ["security_write", "process_create", "handle_elevation", "physmem_write", "registry_write",
+               "file_delete", "file_write", "registry_read", "file_read"]
+
 # ---------------------------------------------------------------------------
 # schemas
 # ---------------------------------------------------------------------------
@@ -146,13 +156,24 @@ ANALYSIS_SCHEMA = object_schema(
 _EFFECT_OUT = {
     "type": ["object", "null"],
     "required": ["key", "label", "demands_write", "demands_read"],
-    "properties": {"key": _STR, "label": _STR, "demands_write": _BOOL, "demands_read": _BOOL},
+    "properties": {
+        "key": {"enum": EFFECT_KEYS,
+                "description": "Effect-class key of the strongest privileged sink the handler reaches."},
+        "label": {**_STR, "description": "Human-readable description of the effect class, for example 'rewrites "
+                  "a security descriptor'."},
+        "demands_write": {**_BOOL, "description": "True when the effect changes privileged or persistent state "
+                          "(a write-class effect)."},
+        "demands_read": {**_BOOL, "description": "True when the effect only exposes state (a read-class effect)."},
+    },
 }
 
 _EVIDENCE_ITEM = {
     "type": "object",
     "required": ["func", "sink"],
-    "properties": {"func": _STR, "sink": _STR},
+    "properties": {
+        "func": {**_STR, "description": "Name of the function the privileged sink is observed in."},
+        "sink": {**_STR, "description": "Name of the privileged NT/WDK sink routine the function calls."},
+    },
 }
 
 _FINDING_OUT = {
@@ -161,20 +182,35 @@ _FINDING_OUT = {
                  "is_method_neither", "handler", "name", "effect", "gap_rights", "reachability", "severity",
                  "evidence"],
     "properties": {
-        "code": _HEX,
-        "declared_access": _STR,
-        "device_type": _STR,
-        "function": {"type": "integer", "minimum": 0},
-        "method": _STR,
-        "is_any_access": _BOOL,
-        "is_method_neither": _BOOL,
-        "handler": _STR,
-        "name": dict(_STR_OR_NULL),
+        "code": {**_HEX, "description": "The 32-bit IOCTL control code (CTL_CODE value) as a 0x hex string."},
+        "declared_access": {"enum": ACCESS_NAMES,
+                            "description": "The RequiredAccess tier the control code declares (bits 14-15)."},
+        "device_type": {**_STR, "description": "Decoded FILE_DEVICE_* device-type name from CTL_CODE bits 16-31, "
+                        "or a 0xN hex string when the type is unrecognized."},
+        "function": {"type": "integer", "minimum": 0, "maximum": 4095,
+                     "description": "The CTL_CODE Function number (bits 2-12, 0..4095); NOT a routine - the "
+                     "routine is the `handler` field."},
+        "method": {"enum": METHOD_NAMES,
+                   "description": "CTL_CODE transfer method (bits 0-1): METHOD_BUFFERED, METHOD_IN_DIRECT, "
+                   "METHOD_OUT_DIRECT or METHOD_NEITHER."},
+        "is_any_access": {**_BOOL, "description": "True when the code declares FILE_ANY_ACCESS (no access "
+                          "requirement)."},
+        "is_method_neither": {**_BOOL, "description": "True when the code uses METHOD_NEITHER (raw user-mode "
+                              "pointers)."},
+        "handler": {**_STR, "description": "Name of the handler function the opcode routes to."},
+        "name": {**_STR_OR_NULL, "description": "Symbolic opcode name supplied by the caller, or null."},
         "effect": _EFFECT_OUT,
-        "gap_rights": {"type": "array", "maxItems": 2, "items": {"enum": ["read", "write"]}},
-        "reachability": {"enum": ["standard-user", "admin-only", "unknown"]},
-        "severity": {"enum": SEVERITIES},
-        "evidence": {"type": "array", "maxItems": MAX_EVIDENCE, "items": _EVIDENCE_ITEM},
+        "gap_rights": {"type": "array", "maxItems": 2, "items": {"enum": ["read", "write"]},
+                       "description": "The access rights the handler wields that the declared tier does not "
+                       "require (read, write, or both)."},
+        "reachability": {"enum": ["standard-user", "admin-only", "unknown"],
+                         "description": "Whether a standard user can open the device object: standard-user, "
+                         "admin-only, or unknown when no device SDDL was supplied or it could not be parsed."},
+        "severity": {"enum": SEVERITIES,
+                     "description": "Severity of the divergence (high, medium, low, info), weighted by "
+                     "reachability and the strength of the effect."},
+        "evidence": {"type": "array", "maxItems": MAX_EVIDENCE, "items": _EVIDENCE_ITEM,
+                     "description": "The {func, sink} sinks that attribute the effect to this handler."},
     },
 }
 

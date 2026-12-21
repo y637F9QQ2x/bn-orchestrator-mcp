@@ -623,7 +623,14 @@ MATCH_SUMMARY = {
 REDUNDANT = {
     "type": "object",
     "required": ["count", "items"],
-    "properties": {"count": {"type": "integer"}, "items": {"type": "array", "maxItems": MAX_REDUNDANT_SHOWN}},
+    "properties": {
+        "count": {"type": "integer", "minimum": 0,
+                  "description": "Total functions reached only through a same-name wrapper or thunk of a matching "
+                  "function (the complete count, even when items lists fewer)."},
+        "items": {"type": "array", "maxItems": MAX_REDUNDANT_SHOWN, "items": NODE,
+                  "description": f"Those functions as {{address, name}} nodes (cut at {MAX_REDUNDANT_SHOWN}; count "
+                  "is the complete total)."},
+    },
 }
 
 FIND_SINKS_DATA = {
@@ -632,7 +639,7 @@ FIND_SINKS_DATA = {
     "properties": {
         "source": NODE,
         "sinks": MATCH_SUMMARY,
-        "reachable": PAGE,
+        "reachable": dict(PAGE, properties={"items": {"type": "array", "items": REACHED}}),
         "redundant": REDUNDANT,
         "max_depth": {"type": "integer"},
         "stop_at_first": {"type": "boolean"},
@@ -730,7 +737,7 @@ FIND_CONNECTIONS_DATA = {
         "sources": MATCH_SUMMARY,
         "sinks": MATCH_SUMMARY,
         "group_by": {"enum": ["sink", "source"]},
-        "connections": PAGE,
+        "connections": dict(PAGE, properties={"items": {"type": "array", "items": CONNECTION}}),
         "redundant": REDUNDANT,
         "max_depth": {"type": "integer"},
         "graph": GRAPH,
@@ -803,11 +810,29 @@ def _find_connections(args: Dict[str, Any], ctx: CallContext) -> Dict[str, Any]:
 # call-paths.find_recursive_groups
 # ---------------------------------------------------------------------------
 
+GROUP = {
+    "type": "object",
+    "required": ["size", "kind", "internal_calls", "functions", "functions_truncated"],
+    "properties": {
+        "size": {"type": "integer", "minimum": 1, "description": "Number of functions in the group."},
+        "kind": {"enum": ["direct", "mutual"],
+                 "description": "direct for a single self-recursive function, mutual for a group of mutually "
+                 "recursive functions (a strongly connected component of size 2 or more)."},
+        "internal_calls": {"type": "integer", "minimum": 0,
+                           "description": "Calls whose caller and callee are both in the group."},
+        "functions": {"type": "array", "maxItems": MAX_GROUP_MEMBERS, "items": NODE,
+                      "description": f"The group's member functions as {{address, name}} nodes (cut at "
+                      f"{MAX_GROUP_MEMBERS} by address; see functions_truncated)."},
+        "functions_truncated": {"type": "boolean",
+                                "description": f"True when the group has more than {MAX_GROUP_MEMBERS} members and "
+                                "functions lists only the first of them."},
+    },
+}
 FIND_GROUPS_DATA = {
     "type": "object",
     "required": ["groups", "functions_in_groups", "graph"],
     "properties": {
-        "groups": PAGE,
+        "groups": dict(PAGE, properties={"items": {"type": "array", "items": GROUP}}),
         "functions_in_groups": {"type": "integer", "minimum": 0},
         "graph": GRAPH,
     },
@@ -856,7 +881,17 @@ CLASSIFY_DATA = {
         "file": {
             "type": "object",
             "required": ["name", "size", "sha256", "format", "format_details"],
-            "properties": {"size": {"type": "integer", "minimum": 0}, "format_details": {"type": "object"}},
+            "properties": {
+                "name": {"type": "string", "description": "Base name of the analysed file."},
+                "size": {"type": "integer", "minimum": 0, "description": "Size of the file in bytes."},
+                "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$",
+                           "description": "SHA-256 of the file contents, lower-case hex."},
+                "format": {"enum": ["pe", "elf", "macho", "macho_fat"],
+                           "description": "Container format the loader detected."},
+                "format_details": {"type": "object",
+                                   "description": "Loader-reported header facts; the set of keys depends on "
+                                   "file.format (for example machine, bitness and image kind)."},
+            },
         },
         "image": {
             "type": "object",

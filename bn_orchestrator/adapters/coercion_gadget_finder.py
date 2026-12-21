@@ -47,6 +47,30 @@ PARAM_CATEGORIES = ["unc", "share", "location", "store", "path", "file", "handle
 SINK_KINDS = ["filesystem", "unc", "certificate", "loadlibrary", "registry", "other"]
 IMPERSONATIONS = ["self", "client", "unknown"]
 
+#: Per-value meanings of the output vocabularies (core.model.Verdict / ParamCategory / SinkKind / Impersonation),
+#: so the contract carries each value's meaning, not only the allowed set.
+_VERDICT_DESC = (
+    "The per-opnum coercion-gadget verdict, most to least severe: coercion-gadget = a path-bearing parameter "
+    "reaches a UNC-capable sink that runs reverted to self (machine/service identity), a confused-deputy "
+    "forced-authentication primitive; likely-gadget = reaches a UNC-capable sink but the impersonation state "
+    "there is unconfirmed; caller-context = reaches a UNC-capable sink while impersonating the caller (coerces "
+    "as the calling identity); path-stripped = reaches a UNC-capable sink but the remote prefix is stripped "
+    "before it; unresolved = path-bearing parameter(s) present but no forward-reach confirmed a sink; no-gadget "
+    "= no path-bearing parameter reaches a UNC-capable sink."
+)
+_CATEGORY_DESC = (
+    "What the parameter looks like by name and NDR descriptor: unc, share, location, store, path and file name "
+    "a coercible path argument (the path-bearing categories); handle names an opaque handle; other matches none."
+)
+_SINK_KIND_DESC = (
+    "Resource family the reached sink touches: filesystem, unc, certificate and loadlibrary are UNC-capable (an "
+    "attacker-chosen remote/UNC path can drive an outbound connection); registry and other are not."
+)
+_IMPERSONATION_DESC = (
+    "Thread identity in effect at the sink: self (reverted to self, i.e. machine/service identity: the "
+    "confused-deputy case), client (impersonating the caller), or unknown (not confirmed)."
+)
+
 _STR_OR_NULL = {"type": ["string", "null"]}
 
 PARAM_ITEM = object_schema(
@@ -132,11 +156,16 @@ _PARAM_OUT = {
     "type": "object",
     "required": ["name", "ndr_kind", "category", "path_bearing", "system_handle"],
     "properties": {
-        "name": _STR_OR_NULL,
-        "ndr_kind": _STR_OR_NULL,
-        "category": {"enum": PARAM_CATEGORIES},
-        "path_bearing": {"type": "boolean"},
-        "system_handle": {"type": "boolean"},
+        "name": dict(_STR_OR_NULL, description="Parameter name, or null when none was supplied."),
+        "ndr_kind": dict(_STR_OR_NULL, description="Normalized NDR descriptor token (lowercased, FC_ prefix "
+                         "dropped), or null when none was supplied."),
+        "category": {"enum": PARAM_CATEGORIES, "description": _CATEGORY_DESC},
+        "path_bearing": {"type": "boolean",
+                         "description": "True when the parameter can carry an attacker-controlled path (a "
+                         "path-category name not vetoed by a handle/scalar NDR descriptor)."},
+        "system_handle": {"type": "boolean",
+                          "description": "True when the parameter is an opaque system/context handle, never "
+                          "attacker text."},
     },
 }
 
@@ -144,12 +173,16 @@ _EDGE_OUT = {
     "type": "object",
     "required": ["param", "sink", "sink_kind", "unc_capable", "strips_remote_path", "impersonation"],
     "properties": {
-        "param": _STR_OR_NULL,
-        "sink": _STR_OR_NULL,
-        "sink_kind": {"enum": SINK_KINDS},
-        "unc_capable": {"type": "boolean"},
-        "strips_remote_path": {"type": "boolean"},
-        "impersonation": {"enum": IMPERSONATIONS},
+        "param": dict(_STR_OR_NULL, description="Name of the parameter this edge starts at, or null when none."),
+        "sink": dict(_STR_OR_NULL, description="Name of the reached sink, or null when none."),
+        "sink_kind": {"enum": SINK_KINDS, "description": _SINK_KIND_DESC},
+        "unc_capable": {"type": "boolean",
+                        "description": "True when the sink family is UNC-capable and no remote-path stripping "
+                        "applies on this edge."},
+        "strips_remote_path": {"type": "boolean",
+                               "description": "True when a PathIsUNC/canonicalization guard strips the remote "
+                               "prefix before the sink on this edge."},
+        "impersonation": {"enum": IMPERSONATIONS, "description": _IMPERSONATION_DESC},
     },
 }
 
@@ -159,20 +192,37 @@ _ROW_OUT = {
                  "path_params", "handle_params", "params", "coercion_edges", "stripped_edges", "other_reaches",
                  "reasons"],
     "properties": {
-        "opnum": {"type": "integer", "minimum": 0},
-        "name": _STR_OR_NULL,
-        "verdict": {"enum": VERDICTS},
-        "score": {"type": "integer", "minimum": 0, "maximum": 100},
-        "is_gadget": {"type": "boolean"},
-        "impersonation": {"enum": IMPERSONATIONS},
-        "strips_remote_path": {"type": "boolean"},
-        "path_params": {"type": "array", "maxItems": MAX_PARAMS, "items": {"type": "string"}},
-        "handle_params": {"type": "array", "maxItems": MAX_PARAMS, "items": {"type": "string"}},
-        "params": {"type": "array", "maxItems": MAX_PARAMS, "items": _PARAM_OUT},
-        "coercion_edges": {"type": "array", "maxItems": MAX_REACHES, "items": _EDGE_OUT},
-        "stripped_edges": {"type": "array", "maxItems": MAX_REACHES, "items": _EDGE_OUT},
-        "other_reaches": {"type": "array", "maxItems": MAX_REACHES, "items": _EDGE_OUT},
-        "reasons": {"type": "array", "maxItems": MAX_REASONS, "items": {"type": "string"}},
+        "opnum": {"type": "integer", "minimum": 0, "description": "The opnum number this row is for."},
+        "name": dict(_STR_OR_NULL, description="The method name for this opnum, or null when none was supplied."),
+        "verdict": {"enum": VERDICTS, "description": _VERDICT_DESC},
+        "score": {"type": "integer", "minimum": 0, "maximum": 100,
+                  "description": "Severity ranking 0-100 (rows are ordered by descending score); higher means "
+                  "stronger coercion-gadget evidence."},
+        "is_gadget": {"type": "boolean",
+                      "description": "True when the verdict is coercion-gadget, likely-gadget or caller-context "
+                      "(worth a human look)."},
+        "impersonation": {"enum": IMPERSONATIONS,
+                          "description": "Thread identity attributed to the opnum's gadget edges: " + _IMPERSONATION_DESC},
+        "strips_remote_path": {"type": "boolean",
+                               "description": "True when the opnum only reaches UNC-capable sinks behind a "
+                               "remote-path-stripping guard (no un-stripped gadget edge)."},
+        "path_params": {"type": "array", "maxItems": MAX_PARAMS, "items": {"type": "string"},
+                        "description": "Names of the opnum's path-bearing parameters."},
+        "handle_params": {"type": "array", "maxItems": MAX_PARAMS, "items": {"type": "string"},
+                          "description": "Names of the opnum's system/context-handle parameters."},
+        "params": {"type": "array", "maxItems": MAX_PARAMS, "items": _PARAM_OUT,
+                   "description": "Every classified parameter of the opnum."},
+        "coercion_edges": {"type": "array", "maxItems": MAX_REACHES, "items": _EDGE_OUT,
+                           "description": "Path-bearing parameter edges that reach a UNC-capable sink with no "
+                           "remote-path stripping: the gadget evidence."},
+        "stripped_edges": {"type": "array", "maxItems": MAX_REACHES, "items": _EDGE_OUT,
+                           "description": "Path-bearing edges to a UNC-capable sink where a "
+                           "PathIsUNC/canonicalization guard strips the remote path before the sink."},
+        "other_reaches": {"type": "array", "maxItems": MAX_REACHES, "items": _EDGE_OUT,
+                          "description": "Reaches that are not path-bearing coercion edges (non-path parameter, "
+                          "non-UNC-capable sink, or a parameter not matched to this opnum)."},
+        "reasons": {"type": "array", "maxItems": MAX_REASONS, "items": {"type": "string"},
+                    "description": "Short human-readable sentences explaining the verdict."},
     },
 }
 

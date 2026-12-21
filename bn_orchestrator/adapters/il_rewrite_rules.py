@@ -64,6 +64,7 @@ VERIFY_SHARE = 0.75
 
 HEX = {"type": "string", "pattern": "^0x[0-9a-f]+$"}
 NULLABLE_TEXT = {"type": ["string", "null"]}
+NULLABLE_INT = {"type": ["integer", "null"], "minimum": 0}
 PAGE = {"type": "object", "required": ["items", "total", "offset", "limit", "returned", "truncated", "next_offset"]}
 PACK_NAME = {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z][a-z0-9_]*$",
              "description": "Name of a bundled rule pack (see il-rewrite-rules.list_rules)."}
@@ -245,21 +246,33 @@ LIST_DATA_SCHEMA = {
                 "type": "object",
                 "required": ["name", "description", "default", "rules"],
                 "properties": {
-                    "name": {"type": "string"},
-                    "description": {"type": "string"},
-                    "default": {"type": "boolean"},
+                    "name": {"type": "string", "description": "Pack name (see the packs argument)."},
+                    "description": {"type": "string", "description": "What the pack contains."},
+                    "default": {"type": "boolean", "description": "True when the plugin enables the pack by "
+                                "default."},
                     "rules": {
                         "type": "array",
+                        "description": "The pack's rules.",
                         "items": {
                             "type": "object",
                             "required": ["name", "text", "shrinking", "widths"],
-                            "properties": {"widths": {"type": ["array", "null"], "items": {"type": "integer"}}},
+                            "properties": {
+                                "name": {"type": "string", "description": "Rule name."},
+                                "text": {"type": "string", "description": "Canonical text of the rule."},
+                                "shrinking": {"type": "boolean",
+                                              "description": "True when the replacement is no larger than the "
+                                              "pattern (the rewrite engine applies only shrinking rules)."},
+                                "widths": {"type": ["array", "null"], "items": {"type": "integer"},
+                                           "description": "The rule's own '@ widths' restriction in bits, or null "
+                                           "when it has none."},
+                            },
                         },
                     },
                 },
             },
         },
-        "default_packs": {"type": "array", "items": {"type": "string"}},
+        "default_packs": {"type": "array", "items": {"type": "string"},
+                          "description": "Names of the packs the plugin enables by default."},
     },
 }
 
@@ -288,14 +301,72 @@ RESULT_SCHEMA = {
                  "literal_values", "undefined", "description", "reason", "counterexample", "lhs", "rhs",
                  "operand_widths", "shift_mode", "spelling"],
     "properties": {
-        "width": {"type": "integer", "minimum": 1, "maximum": MAX_WIDTH},
-        "equivalent": {"type": "boolean"},
+        "width": {"type": "integer", "minimum": 1, "maximum": MAX_WIDTH,
+                  "description": "Root width in bits this result checked."},
+        "equivalent": {"type": "boolean", "description": "True when both sides agreed at this width."},
+        "vacuous": {"type": "boolean", "description": "True when nothing was checked because the rule cannot apply "
+                    "at this width or operand-width signature."},
+        "exhaustive": {"type": "boolean", "description": "True when the whole input space was checked, not sampled."},
+        "proved": {"type": "boolean", "description": "True when every signature was proved (by the decision "
+                   "procedure or exhaustively)."},
+        "samples": {"type": "integer", "minimum": 0, "description": "Random samples checked."},
+        "small_values": {"type": "integer", "minimum": 0,
+                         "description": "Small-value (0..15) combinations checked on top of the samples."},
+        "literal_values": {"type": "integer", "minimum": 0,
+                           "description": "Assignments built from the rule's constants checked on top of the "
+                           "samples."},
+        "undefined": {"type": "integer", "minimum": 0,
+                      "description": "Sampled assignments where both sides were undefined together (skipped)."},
+        "description": {"type": "string", "description": "One-line human-readable summary of this check."},
+        "reason": dict(NULLABLE_TEXT, description="Why the sides disagree, or why the rule does not apply; null "
+                       "when they agree with no note."),
         "counterexample": {
             "type": ["array", "null"],
-            "items": {"type": "object", "required": ["symbol", "value", "width"]},
+            "items": {
+                "type": "object",
+                "required": ["symbol", "value", "width"],
+                "properties": {
+                    "symbol": {"type": "string", "description": "Wildcard or literal variable name."},
+                    "value": dict(NULLABLE_TEXT, description="Its value as a hex string (or a store(...) "
+                                  "rendering); null when undefined."),
+                    "width": dict(NULLABLE_INT, description="Width of this symbol in bits when it differs from the "
+                                  "root width; null otherwise."),
+                },
+            },
+            "description": "A counterexample assignment when the sides disagree; null when they agree.",
         },
-        "lhs": NULLABLE_TEXT,
-        "rhs": NULLABLE_TEXT,
+        "lhs": dict(NULLABLE_TEXT, description="Value of the pattern side at the counterexample; null when none."),
+        "rhs": dict(NULLABLE_TEXT, description="Value of the replacement side at the counterexample; null when "
+                    "none."),
+        "operand_widths": {"type": "array", "items": {"type": "integer", "minimum": 0},
+                           "description": "Operand-width signature of a failure (bits per operand); empty when "
+                           "equivalent."},
+        "shift_mode": {"enum": ["saturate", "modulo", None],
+                       "description": "Shift convention under which a failure showed (saturate or modulo); null "
+                       "when not shift-related."},
+        "spelling": dict(NULLABLE_TEXT, description="The pattern spelling that failed when it is not the rule's own "
+                         "pattern; null otherwise."),
+    },
+}
+
+RULE_RECORD_SCHEMA = {
+    "type": "object",
+    "required": ["index", "name", "text", "shrinking", "widths", "equivalent", "summary", "results"],
+    "properties": {
+        "index": {"type": "integer", "minimum": 0,
+                  "description": "Zero-based position of the rule in the supplied list."},
+        "name": {"type": "string", "description": "Rule name (rule_<n> when unnamed)."},
+        "text": {"type": "string", "description": "Canonical text of the rule."},
+        "shrinking": {"type": "boolean",
+                      "description": "True when the replacement is no larger than the pattern (the rewrite engine "
+                      "applies only shrinking rules)."},
+        "widths": {"type": ["array", "null"], "items": {"type": "integer"},
+                   "description": "The rule's own '@ widths' restriction in bits, or null when it has none (then "
+                   "the default widths are checked)."},
+        "equivalent": {"type": "boolean", "description": "True when both sides agreed at every checked width."},
+        "summary": {"type": "string", "description": "One-line verdict across the checked widths."},
+        "results": {"type": "array", "items": RESULT_SCHEMA,
+                    "description": "Per-width verification result, one entry per checked width (ascending)."},
     },
 }
 
@@ -303,13 +374,34 @@ VERIFY_DATA_SCHEMA = {
     "type": "object",
     "required": ["rules", "issues", "settings"],
     "properties": {
-        "rules": PAGE,
+        "rules": dict(PAGE, properties={"items": {"type": "array", "items": RULE_RECORD_SCHEMA}}),
         "issues": {
             "type": "array",
             "maxItems": MAX_VERIFY_RULES,
-            "items": {"type": "object", "required": ["index", "message", "text"]},
+            "items": {
+                "type": "object",
+                "required": ["index", "message", "text"],
+                "properties": {
+                    "index": {"type": "integer", "minimum": 0,
+                              "description": "Zero-based position of the unparseable rule in the supplied list."},
+                    "message": {"type": "string", "description": "Why the rule could not be parsed."},
+                    "text": dict(NULLABLE_TEXT, description="The offending rule text; null when not available."),
+                },
+            },
         },
-        "settings": {"type": "object", "required": ["samples", "seed", "default_widths"]},
+        "settings": {
+            "type": "object",
+            "required": ["samples", "seed", "default_widths"],
+            "properties": {
+                "samples": {"type": "integer", "minimum": MIN_SAMPLES, "maximum": MAX_SAMPLES,
+                            "description": "Samples per signature used by the equivalence checker."},
+                "seed": {"type": "integer", "minimum": 0, "maximum": MAX_SAFE_INT,
+                         "description": "Seed of the deterministic sampler."},
+                "default_widths": {"type": "array",
+                                   "items": {"type": "integer", "minimum": 1, "maximum": MAX_WIDTH},
+                                   "description": "Widths in bits checked for rules without their own '@ widths'."},
+            },
+        },
     },
 }
 
@@ -592,40 +684,172 @@ class _Sizer:
         return count
 
 
-FUNCTION_REF = {"type": ["object", "null"], "required": ["address", "name"]}
-
-FIND_DATA_SCHEMA = {
-    "type": "object",
-    "required": ["findings", "issues", "expressions", "rules", "settings"],
+FUNCTION_REF = {
+    "type": ["object", "null"],
+    "required": ["address", "name"],
     "properties": {
-        "findings": PAGE,
-        "issues": {
-            "type": "array",
-            "maxItems": MAX_ISSUES,
-            "items": {"type": "object", "required": ["index", "address", "text", "parsed_text", "message"]},
-        },
-        "expressions": {
-            "type": "object",
-            "required": ["supplied", "parsed", "simplified", "unchanged", "rejected", "failed", "unsized_nodes"],
-        },
-        "rules": {
-            "type": "object",
-            "required": ["active", "packs", "user_rules", "rejected", "blocked"],
-            "properties": {
-                "user_rules": {"type": "array", "maxItems": MAX_USER_RULES},
-                "rejected": {"type": "array", "maxItems": MAX_USER_RULES},
-                "blocked": {"type": "array", "maxItems": MAX_BLOCKED},
-            },
-        },
-        "settings": {
-            "type": "object",
-            "required": ["fold_constants", "verify_rules", "samples", "max_iterations", "address_width"],
-        },
+        "address": dict(HEX, description="Start address of the containing function."),
+        "name": dict(NULLABLE_TEXT, description="Name of the containing function; null when it was not supplied."),
+    },
+}
+
+STEP_SCHEMA = {
+    "type": "object",
+    "required": ["rule", "before", "after"],
+    "properties": {
+        "rule": {"type": "string", "description": "Name of the rule applied at this step."},
+        "before": {"type": "string", "description": "The expression before this step."},
+        "after": {"type": "string", "description": "The expression after this step."},
     },
 }
 
 FINDING_FIELDS = ("index", "address", "function", "destination", "before", "after", "after_with_widths", "rules",
                   "steps", "steps_total", "nodes_before", "nodes_after", "complete", "stop_reason")
+
+FINDING_SCHEMA = {
+    "type": "object",
+    "required": list(FINDING_FIELDS),
+    "properties": {
+        "index": {"type": "integer", "minimum": 0,
+                  "description": "Zero-based position of the expression in the supplied list."},
+        "address": dict(HEX, description="Address of the IL instruction the expression came from."),
+        "function": FUNCTION_REF,
+        "destination": dict(NULLABLE_TEXT, description="Assignment destination recovered from the statement (e.g. "
+                            "the register in 'rax = ...'); null when it had none."),
+        "before": {"type": "string", "description": "The expression as parsed, before simplification."},
+        "after": {"type": "string", "description": "The simplified expression."},
+        "after_with_widths": {"type": "string",
+                              "description": "The simplified expression with explicit node widths."},
+        "rules": {"type": "array", "maxItems": MAX_RULES_PER_FINDING, "items": {"type": "string"},
+                  "description": f"Names of the rules applied (cut at {MAX_RULES_PER_FINDING})."},
+        "steps": {"type": "array", "maxItems": MAX_STEPS_SHOWN, "items": STEP_SCHEMA,
+                  "description": f"The rewrite steps in order (cut at {MAX_STEPS_SHOWN}; steps_total is the complete "
+                  "count)."},
+        "steps_total": {"type": "integer", "minimum": 0,
+                        "description": "Total rewrite steps taken (complete count)."},
+        "nodes_before": {"type": "integer", "minimum": 0,
+                         "description": "Node count of the expression before simplification."},
+        "nodes_after": {"type": "integer", "minimum": 0,
+                        "description": "Node count of the simplified expression."},
+        "complete": {"type": "boolean",
+                     "description": "True when simplification reached a fixpoint; false when a rewrite limit stopped "
+                     "it early (stop_reason says which)."},
+        "stop_reason": {"type": "string",
+                        "description": "Why the rewrite engine stopped: 'fixpoint' when nothing more applies, else a "
+                        "limit such as the iteration cap."},
+    },
+}
+
+USER_RULE_OUT = {
+    "type": "object",
+    "required": ["index", "name", "text", "verified"],
+    "properties": {
+        "index": {"type": "integer", "minimum": 0,
+                  "description": "Zero-based position of the rule in the supplied user rules."},
+        "name": {"type": "string", "description": "Rule name (user_<n> when unnamed)."},
+        "text": {"type": "string", "description": "Canonical rule text (may be clipped with a trailing '...')."},
+        "verified": {"type": "boolean", "description": "True when the rule passed equivalence verification."},
+    },
+}
+
+REJECTED_RULE_OUT = {
+    "type": "object",
+    "required": ["index", "message", "text"],
+    "properties": {
+        "index": dict(NULLABLE_INT, description="Zero-based position of the rejected rule; null when not tied to a "
+                      "line."),
+        "message": {"type": "string", "description": "Why the rule was rejected."},
+        "text": dict(NULLABLE_TEXT, description="The offending rule text; null when not available."),
+    },
+}
+
+BLOCKED_USE_OUT = {
+    "type": "object",
+    "required": ["rule", "width", "operand_widths", "reason"],
+    "properties": {
+        "rule": {"type": "string", "description": "Name of the rule whose use was blocked."},
+        "width": {"type": "integer", "minimum": 0,
+                  "description": "Root width in bits at which the use was blocked (0 when the width was unknown)."},
+        "operand_widths": {"type": "array", "items": {"type": "integer", "minimum": 0},
+                           "description": "Operand-width signature at the blocked use (bits per operand)."},
+        "reason": {"type": "string", "description": "Why the soundness guard blocked this use."},
+    },
+}
+
+FIND_DATA_SCHEMA = {
+    "type": "object",
+    "required": ["findings", "issues", "expressions", "rules", "settings"],
+    "properties": {
+        "findings": dict(PAGE, properties={"items": {"type": "array", "items": FINDING_SCHEMA}}),
+        "issues": {
+            "type": "array",
+            "maxItems": MAX_ISSUES,
+            "items": {
+                "type": "object",
+                "required": ["index", "address", "text", "parsed_text", "message"],
+                "properties": {
+                    "index": {"type": "integer", "minimum": 0,
+                              "description": "Zero-based position of the expression in the supplied list."},
+                    "address": dict(HEX, description="Address of the IL instruction."),
+                    "text": {"type": "string", "description": "The supplied expression text (may be clipped)."},
+                    "parsed_text": dict(NULLABLE_TEXT, description="The text after normalization when it differs "
+                                        "from the supplied text; null otherwise."),
+                    "message": {"type": "string", "description": "Why the expression could not be analysed."},
+                },
+            },
+        },
+        "expressions": {
+            "type": "object",
+            "required": ["supplied", "parsed", "simplified", "unchanged", "rejected", "failed", "unsized_nodes"],
+            "properties": {
+                "supplied": {"type": "integer", "minimum": 0, "description": "Expressions supplied."},
+                "parsed": {"type": "integer", "minimum": 0, "description": "Expressions that parsed successfully."},
+                "simplified": {"type": "integer", "minimum": 0,
+                               "description": "Expressions that changed (a finding was produced)."},
+                "unchanged": {"type": "integer", "minimum": 0,
+                              "description": "Expressions that parsed but did not simplify."},
+                "rejected": {"type": "integer", "minimum": 0,
+                             "description": "Expressions rejected before simplification (see issues)."},
+                "failed": {"type": "integer", "minimum": 0,
+                           "description": "Expressions the rewrite engine failed on (see issues)."},
+                "unsized_nodes": {"type": "integer", "minimum": 0,
+                                  "description": "Parsed nodes whose width stayed unknown (some rules cannot fire "
+                                  "there)."},
+            },
+        },
+        "rules": {
+            "type": "object",
+            "required": ["active", "packs", "user_rules", "rejected", "blocked"],
+            "properties": {
+                "active": {"type": "integer", "minimum": 0,
+                           "description": "Number of rules in the active rule set."},
+                "packs": {"type": "array", "maxItems": MAX_PACKS, "items": {"type": "string"},
+                          "description": "Bundled rule packs used, in order."},
+                "user_rules": {"type": "array", "maxItems": MAX_USER_RULES, "items": USER_RULE_OUT,
+                               "description": "User rules accepted into the rule set."},
+                "rejected": {"type": "array", "maxItems": MAX_USER_RULES, "items": REJECTED_RULE_OUT,
+                             "description": "User rules that were rejected (not added)."},
+                "blocked": {"type": "array", "maxItems": MAX_BLOCKED, "items": BLOCKED_USE_OUT,
+                            "description": f"Rule uses the soundness guard blocked (cut at {MAX_BLOCKED})."},
+            },
+        },
+        "settings": {
+            "type": "object",
+            "required": ["fold_constants", "verify_rules", "samples", "max_iterations", "address_width"],
+            "properties": {
+                "fold_constants": {"type": "boolean", "description": "Whether constant folding was enabled."},
+                "verify_rules": {"type": "boolean",
+                                 "description": "Whether user rules were verified before use."},
+                "samples": {"type": "integer", "minimum": MIN_SAMPLES, "maximum": MAX_SAMPLES,
+                            "description": "Samples per signature used when verifying user rules."},
+                "max_iterations": {"type": "integer", "minimum": 1, "maximum": MAX_ITERATIONS,
+                                   "description": "Rewrite-round cap per expression."},
+                "address_width": dict(NULLABLE_INT, description="Pointer width in bits applied to addresses and "
+                                      "call targets; null when left unknown."),
+            },
+        },
+    },
+}
 
 
 def _find_simplifications(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
