@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 from conftest import PLUGIN_ROOTS, REQUIRE_PLUGINS
@@ -17,6 +18,7 @@ from bn_orchestrator import plugins
 from bn_orchestrator.adapters import jumptable_solver as adapter
 from bn_orchestrator.adapters.base import BN_ANALYSIS, NONE, StrictValidator, ToolSpec
 from bn_orchestrator.config import Config
+from bn_orchestrator.errors import InputError
 from bn_orchestrator.manifest import validate_fragment
 from bn_orchestrator.registry import Registry
 
@@ -41,6 +43,25 @@ def ok(result):
 def code(result) -> str:
     assert result["ok"] is False and result["data"] is None
     return result["error"]["code"]
+
+
+def stand_in(monkeypatch, module_name: str, make):
+    """Replace one jumptable_solver.core module (the rest stay real) to reach the adapter defensive branches.
+
+    Mirrors tests/adapters/test_go_recover.py's stand_in_recover: import_core returns make(real) for the named
+    module and the real module for everything else, so the adapter still builds its idiom, byte reader and
+    segment map for real and only the decode/validate step is swapped for one that raises.
+    """
+    real_import = plugins.import_core
+    real = real_import("jumptable-solver", "jumptable_solver", module_name)
+
+    def fake(plugin_id, pkg, module=""):
+        if module == module_name:
+            return make(real)
+        return real_import(plugin_id, pkg, module)
+
+    monkeypatch.setattr(plugins, "import_core", fake)
+    return real
 
 
 @pytest.fixture
@@ -363,3 +384,142 @@ def test_validate_rejects_bad_idiom(reg):
     result = _validate(reg, analysis={"segments": []}, idiom={"table": "0x1000", "count": 4, "kind": "slot"},
                        targets=["0x1000"], arch=ARM)
     assert code(result) == "invalid_input" and result["error"]["details"]["field"] == "stride"
+
+
+def test_validate_rejects_backwards_hull(reg):
+    analysis = {"segments": [{"start": "0x401000", "end": "0x402000", "executable": True}],
+                "hull": ["0x402000", "0x401000"]}
+    result = _validate(reg, analysis=analysis, targets=["0x401000"])
+    assert code(result) == "invalid_input" and "low <= high" in result["error"]["message"]
+
+
+def test_validate_finds_an_odd_keyed_thumb_code_fact(reg):
+    # An interworking (ARM) target with bit 0 set is Thumb code; the core checks the even code address, so a
+    # code_fact the caller keyed on the odd target is found by the thumb fallback (facts.get(address | 1)).
+    analysis = {"segments": [{"start": "0x401000", "end": "0x402000", "executable": True}],
+                "code_facts": [{"target": "0x401001"}]}
+    result = _validate(reg, analysis=analysis,
+                       idiom={"table": "0x402000", "count": 1, "entry_size": 4, "kind": "absolute"},
+                       targets=["0x401001"], arch=ARM)
+    item = ok(result)
+    verdict = item["verdicts"]["items"][0]
+    assert verdict["target"] == "0x401001" and verdict["ok"] is True
+    assert item["apply_targets"] == ["0x401001"] and item["blocked"] is None
+    # the odd-keyed fact was used, so nothing is reported as unchecked for want of code_facts
+    assert not any("had no code_facts" in warning for warning in result["warnings"])
+
+
+def test_validate_core_cancellation_is_reported(reg, monkeypatch):
+    errors = plugins.import_core("jumptable-solver", "jumptable_solver", "errors")
+
+    def make(real):
+        def validate(*args, **kwargs):
+            raise errors.AnalysisCancelled("cancelled while checking the targets")
+        return SimpleNamespace(validate=validate, decide=real.decide)
+
+    stand_in(monkeypatch, "validate", make)
+    result = _validate(reg, analysis={"segments": [{"start": "0x401000", "end": "0x402000", "executable": True}]},
+                       targets=["0x401000"])
+    assert code(result) == "internal_error"
+
+
+# ---------------------------------------------------------------------------
+# decode_table: first-case formats, defensive core branches and ignored bytes
+# ---------------------------------------------------------------------------
+
+
+def test_decode_first_case_string_and_large_values(reg):
+    targets = [0x401000, 0x401020, 0x401040]
+    data = b"".join(pack(t, 8) for t in targets)
+    # a negative first case supplied as a decimal string: the case values count up from it
+    negative = ok(reg.dispatch(DECODE, {"idiom": {"table": "0x402000", "count": 3, "entry_size": 8,
+                                                  "kind": "absolute", "first_case": "-5"},
+                                         "table_bytes": data.hex(), "arch": X64}))
+    assert [c["value"] for c in negative["cases"]["items"]] == [-5, -4, -3]
+    assert negative["idiom"]["first_case"] == -5
+    # a first case near the top of the signed 64-bit range, as a 0x string: it is echoed and returned as a
+    # decimal string because it does not fit a JSON-safe integer
+    big = (1 << 63) - 3
+    large = ok(reg.dispatch(DECODE, {"idiom": {"table": "0x402000", "count": 1, "entry_size": 8,
+                                              "kind": "absolute", "first_case": hex(big)},
+                                     "table_bytes": pack(0x401000, 8).hex(), "arch": X64}))
+    assert large["cases"]["items"][0]["value"] == str(big)
+    assert large["idiom"]["first_case"] == str(big)
+
+
+def test_decode_ignores_value_bytes_without_a_value_table(reg):
+    result = reg.dispatch(DECODE, {"idiom": {"table": "0x402000", "count": 1, "entry_size": 8, "kind": "absolute"},
+                                   "table_bytes": pack(0x401000, 8).hex(), "value_table_bytes": "00", "arch": X64})
+    item = ok(result)
+    assert item["targets"] == ["0x401000"]
+    assert any("value_table_bytes was ignored" in warning for warning in result["warnings"])
+
+
+def test_decode_core_cancellation_is_reported(reg, monkeypatch):
+    errors = plugins.import_core("jumptable-solver", "jumptable_solver", "errors")
+
+    def make(real):
+        def evaluate(*args, **kwargs):
+            raise errors.AnalysisCancelled("cancelled while decoding the table")
+        return SimpleNamespace(evaluate=evaluate, case_labels=real.case_labels)
+
+    stand_in(monkeypatch, "evaluate", make)
+    result = reg.dispatch(DECODE, {"idiom": {"table": "0x402000", "count": 1, "entry_size": 8, "kind": "absolute"},
+                                   "table_bytes": pack(0x401000, 8).hex(), "arch": X64})
+    assert code(result) == "internal_error"
+
+
+def test_decode_core_limit_is_reported(reg, monkeypatch):
+    errors = plugins.import_core("jumptable-solver", "jumptable_solver", "errors")
+
+    def make(real):
+        def evaluate(*args, **kwargs):
+            raise errors.LimitError("the decoded table is impossibly large", field="count")
+        return SimpleNamespace(evaluate=evaluate, case_labels=real.case_labels)
+
+    stand_in(monkeypatch, "evaluate", make)
+    result = reg.dispatch(DECODE, {"idiom": {"table": "0x402000", "count": 1, "entry_size": 8, "kind": "absolute"},
+                                   "table_bytes": pack(0x401000, 8).hex(), "arch": X64})
+    assert code(result) == "limit_exceeded" and result["error"]["details"]["field"] == "count"
+
+
+# ---------------------------------------------------------------------------
+# parse_idiom: no architecture, and a limit error that names no field
+# ---------------------------------------------------------------------------
+
+
+def test_parse_idiom_without_arch(reg):
+    item = ok(reg.dispatch(PARSE, {"idiom_text": "table=0x1000 count=4 size=4 kind=absolute"}))
+    assert item["idiom"]["table"] == "0x1000" and item["idiom"]["count"] == 4
+    assert item["idiom"]["kind"] == "absolute"
+
+
+def test_parse_idiom_too_many_words_is_a_limit(reg):
+    result = reg.dispatch(PARSE, {"idiom_text": " ".join(["x"] * 33), "arch": X64})
+    assert code(result) == "limit_exceeded" and "words" in result["error"]["message"]
+
+
+# ---------------------------------------------------------------------------
+# adapter helpers: the signed-case parser's own validation
+# ---------------------------------------------------------------------------
+
+
+def test_parse_signed_accepts_and_rejects_values():
+    assert adapter._parse_signed(5, "idiom.first_case") == 5
+    assert adapter._parse_signed("-0x10", "idiom.first_case") == -16
+    assert adapter._parse_signed("42", "idiom.first_case") == 42
+    with pytest.raises(InputError):
+        adapter._parse_signed(True, "idiom.first_case")           # a boolean is not a signed integer
+    with pytest.raises(InputError):
+        adapter._parse_signed(1.5, "idiom.first_case")            # a float is neither an int nor a string
+    with pytest.raises(InputError):
+        adapter._parse_signed("not a number", "idiom.first_case")  # not a decimal or 0x hex string
+    with pytest.raises(InputError):
+        adapter._parse_signed(str(1 << 63), "idiom.first_case")    # beyond the signed 64-bit range
+
+
+def test_case_value_output_form():
+    assert adapter._case_value(None) is None
+    assert adapter._case_value(7) == 7
+    big = 1 << 60
+    assert adapter._case_value(big) == str(big)

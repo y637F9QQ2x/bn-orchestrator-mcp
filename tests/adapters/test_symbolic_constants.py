@@ -18,8 +18,11 @@ import base64
 import hashlib
 import json
 import os
+import time
 import zlib
+from types import ModuleType, SimpleNamespace
 
+import pytest
 from conftest import PLUGIN_ROOTS, REQUIRE_PLUGINS
 
 from bn_orchestrator import plugins
@@ -40,6 +43,23 @@ HEADER = zlib.decompress(base64.b64decode(
     "Fdz8/eMdFQxR+E4KRih8ZwUNiLIaiLQmXNbJMSg+QsGgwtAARShSQQMiow2WQ6j3cw2Jd/NxdAcKWxhAAIqcr2OwN1DO"
     "PA0CuADn+0Wk"
 ))
+
+#: A second, deliberately messy header (plain ASCII, written here, not from any SDK) that exercises the skip
+#: reasons, conflicts and unresolved examples the first HEADER has none of.  It holds a function-like macro
+#: (skipped quietly), a reserved name (skipped quietly), a name redefined with another value (a conflict) and a
+#: definition that references an undefined identifier (an unresolved example).  The pinned 1.0.0 core and the
+#: local checkout import the same constants, group them into the same families and agree on the skip reasons,
+#: conflicts and the unresolved example; only the total #define directive count diverges, so the tests below do
+#: not assert it (this was verified against a fresh 1.0.0 clone).
+MIXED_HEADER = (
+    b"#define WIDGET_WIDTH 10\n"
+    b"#define WIDGET_HEIGHT 20\n"
+    b"#define GADGET_MODE 3\n"
+    b"#define SQUARE(x) ((x) * (x))\n"
+    b"#define _RESERVED_NAME 1\n"
+    b"#define WIDGET_WIDTH 99\n"
+    b"#define NEEDS_UNKNOWN (SOME_UNDEFINED + 1)\n"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -65,6 +85,31 @@ def write(tmp_path, name: str, content: bytes) -> str:
     path = tmp_path / name
     path.write_bytes(content)
     return str(path)
+
+
+def patch_core(monkeypatch, **replacements):
+    """Replace the named symbolic-constants core modules; the others stay real.
+
+    The same stand-in technique ``tests/adapters/test_go_recover.py`` uses for ``recover``: it reaches the
+    adapter's defensive branches (an unlocatable or unreadable corpus, a core that cancels or hits a limit)
+    without a corrupt data file on disk.  Pass a core module name to the object the adapter should import for it.
+    """
+    real_import = plugins.import_core
+
+    def fake(plugin_id, pkg, module=""):
+        if module in replacements:
+            return replacements[module]
+        return real_import(plugin_id, pkg, module)
+
+    monkeypatch.setattr(plugins, "import_core", fake)
+
+
+def fake_core_module(name: str = "corpus", **attributes) -> ModuleType:
+    """A hashable stand-in core module (SimpleNamespace is unhashable, and the corpus cache keys on the module)."""
+    module = ModuleType(name)
+    for key, value in attributes.items():
+        setattr(module, key, value)
+    return module
 
 
 # ---------------------------------------------------------------------------
@@ -163,6 +208,91 @@ def test_lookup_value_rejects_bad_arguments(plugin_registry):
     assert code(registry.dispatch(LOOKUP, {"value": 1, "os": "mac"})) == "invalid_input"
 
 
+def test_lookup_value_marks_the_scan_cap(plugin_registry, monkeypatch):
+    # with the per-lookup scan cap set to one, a common value overflows it: the result is marked truncated and
+    # says how to narrow the search.  1 (windows) ranks well over fifty names, so exactly one is kept.
+    monkeypatch.setattr(adapter, "MAX_SCAN", 1)
+    result = plugin_registry("symbolic-constants").dispatch(LOOKUP, {"value": 1, "os": "windows"})
+    data = ok(result)
+    assert data["candidates"]["total"] == 1
+    assert result["meta"]["truncated"] is True
+    assert any("more than 1 names matched" in warning for warning in result["warnings"])
+
+
+def test_parse_value_rejects_a_boolean_and_an_out_of_range_int(plugin_registry):
+    # the value normalizer guards the two inputs the argument schema cannot: a JSON boolean (a bool is an int in
+    # Python) and an integer beyond the 64-bit range (a string value could carry one).
+    plugin_registry("symbolic-constants")  # point the plugin manager at the checkout so import_core works
+    values = plugins.import_core("symbolic-constants", "symbolic_constants", "values")
+    with pytest.raises(adapter.InputError, match="not a boolean"):
+        adapter._parse_value(values, True)
+    with pytest.raises(adapter.InputError, match="does not fit in 64 bits"):
+        adapter._parse_value(values, 1 << 64)
+
+
+def test_lookup_value_without_a_locatable_corpus_is_unavailable(plugin_registry, monkeypatch):
+    # a core module with no __file__/__loader__ cannot say where the bundled corpus is: an honest plugin_unavailable
+    registry = plugin_registry("symbolic-constants")
+    patch_core(monkeypatch, corpus=fake_core_module())
+    result = registry.dispatch(LOOKUP, {"value": 1})
+    assert code(result) == "plugin_unavailable"
+    assert "cannot be located in the checkout" in result["error"]["message"]
+
+
+def test_lookup_value_when_the_corpus_cannot_be_read_is_unavailable(plugin_registry, monkeypatch):
+    # the loader is found but its get_data fails (a removed or unreadable data file): plugin_unavailable, not a crash
+    registry = plugin_registry("symbolic-constants")
+
+    def boom(_path):
+        raise OSError("device not ready")
+
+    module = fake_core_module(__file__="pkg/symbolic_constants/core/corpus.py",
+                              __loader__=SimpleNamespace(get_data=boom))
+    patch_core(monkeypatch, corpus=module)
+    result = registry.dispatch(LOOKUP, {"value": 1})
+    assert code(result) == "plugin_unavailable"
+    assert "could not be read" in result["error"]["message"]
+
+
+def test_lookup_value_when_the_corpus_is_corrupt_is_unavailable(plugin_registry, monkeypatch):
+    # the data file is read but load_bundled rejects it (a ParseError/LimitError is a ValueError): plugin_unavailable
+    registry = plugin_registry("symbolic-constants")
+
+    def load_bundled(_raw):
+        raise ValueError("damaged gzip data")
+
+    module = fake_core_module(__file__="pkg/symbolic_constants/core/corpus.py",
+                              __loader__=SimpleNamespace(get_data=lambda _path: b"not a real corpus"),
+                              load_bundled=load_bundled)
+    patch_core(monkeypatch, corpus=module)
+    result = registry.dispatch(LOOKUP, {"value": 1})
+    assert code(result) == "plugin_unavailable"
+    assert "is invalid" in result["error"]["message"]
+
+
+def test_lookup_value_reuses_a_corpus_cached_during_the_lock(plugin_registry, monkeypatch):
+    # the double-checked-locking path: another call filled the cache while this one waited for the lock, so the
+    # cached corpus is returned without reloading.  Here that corpus is empty, so the lookup finds no names.
+    registry = plugin_registry("symbolic-constants")
+    corpus_module = plugins.import_core("symbolic-constants", "symbolic_constants", "corpus")
+    sentinel = corpus_module.empty()
+
+    class CacheFilledUnderLock(dict):
+        """Empty on the check before the lock, filled on the check inside it."""
+
+        def __init__(self):
+            super().__init__()
+            self._seen = 0
+
+        def get(self, key, default=None):
+            self._seen += 1
+            return sentinel if self._seen >= 2 else None
+
+    monkeypatch.setattr(adapter, "_CORPUS_CACHE", CacheFilledUnderLock())
+    data = ok(registry.dispatch(LOOKUP, {"value": 1, "os": "windows"}))
+    assert data["candidates"]["total"] == 0 and data["candidates"]["items"] == []
+
+
 # ---------------------------------------------------------------------------
 # parse_number
 # ---------------------------------------------------------------------------
@@ -231,3 +361,90 @@ def test_parse_header_defines_rejects_a_bad_data_model(plugin_registry, tmp_path
     path = write(tmp_path, "defs.h", HEADER)
     result = plugin_registry("symbolic-constants").dispatch(DEFINES, {"path": path, "data_model": "ZORP"})
     assert code(result) == "invalid_input"
+
+
+def test_parse_header_defines_reports_skips_conflicts_and_unresolved(plugin_registry, tmp_path):
+    path = write(tmp_path, "mixed.h", MIXED_HEADER)
+    data = ok(plugin_registry("symbolic-constants").dispatch(DEFINES, {"path": path}))
+    # the imported constants and their families (identical on the pinned 1.0.0 core and the local checkout)
+    assert data["empty"] is False and data["constants"]["total"] == 3
+    assert data["families"] == {"GADGET": 1, "WIDGET": 2}
+    constants = {item["name"]: item["value"] for item in data["constants"]["items"]}
+    assert constants == {"WIDGET_WIDTH": "10", "WIDGET_HEIGHT": "20", "GADGET_MODE": "3"}
+    # the first definition wins; the later "WIDGET_WIDTH 99" is one conflict
+    assert data["conflicts"] == 1 and data["conflict_examples"] == ["WIDGET_WIDTH"]
+    # a function-like macro and a reserved name are skipped quietly; an unknown identifier gives an example
+    assert data["skipped"] == {"function-like macro": 1, "reserved name": 1, "unknown identifier": 1}
+    assert data["unresolved_examples"] == [{"name": "NEEDS_UNKNOWN", "reason": "unknown identifier"}]
+    # the #define directive total diverges between the core versions, so it is not asserted here
+
+
+def test_parse_header_defines_puts_everything_in_one_family(plugin_registry, tmp_path):
+    # the 'family' argument overrides the group-by-prefix default: every imported constant lands in one family
+    path = write(tmp_path, "mixed.h", MIXED_HEADER)
+    data = ok(plugin_registry("symbolic-constants").dispatch(DEFINES, {"path": path, "family": "CONSTS"}))
+    assert data["families"] == {"CONSTS": 3}
+    assert {item["name"] for item in data["constants"]["items"]} == {"WIDGET_WIDTH", "WIDGET_HEIGHT", "GADGET_MODE"}
+
+
+def test_parse_header_defines_rejects_an_oversized_header(plugin_registry, tmp_path, monkeypatch):
+    # a header larger than the adapter's cap is refused before the core runs, with the size in the details
+    monkeypatch.setattr(adapter, "MAX_HEADER_BYTES", 8)
+    path = write(tmp_path, "mixed.h", MIXED_HEADER)
+    result = plugin_registry("symbolic-constants").dispatch(DEFINES, {"path": path})
+    assert code(result) == "limit_exceeded"
+    assert "more than the 8 bytes" in result["error"]["message"]
+    assert result["error"]["details"] == {"size": len(MIXED_HEADER), "max_bytes": 8}
+
+
+def test_parse_header_defines_cancellation_becomes_a_timeout(plugin_registry, tmp_path, monkeypatch):
+    # a core that reports it was cancelled is turned into the precise timeout error for the caller
+    registry = plugin_registry("symbolic-constants")
+    real_defines = plugins.import_core("symbolic-constants", "symbolic_constants", "defines")
+
+    def parse_defines(data, data_model, should_cancel=None, **options):
+        while not should_cancel():
+            time.sleep(0.01)
+        raise real_defines.AnalysisCancelled("cancelled while reading the header")
+
+    patch_core(monkeypatch, defines=SimpleNamespace(
+        parse_defines=parse_defines, AnalysisCancelled=real_defines.AnalysisCancelled,
+        LimitError=real_defines.LimitError))
+    path = write(tmp_path, "defs.h", HEADER)
+    result = registry.dispatch(DEFINES, {"path": path}, deadline=time.monotonic() + 0.3)
+    assert code(result) == "timeout"
+
+
+def test_parse_header_defines_unexpected_cancellation_is_surfaced(plugin_registry, tmp_path, monkeypatch):
+    # if the core reports cancelled while the call is neither cancelled nor past its deadline, the exception is
+    # re-raised, not swallowed: it surfaces as an error rather than a silently empty result
+    registry = plugin_registry("symbolic-constants")
+    real_defines = plugins.import_core("symbolic-constants", "symbolic_constants", "defines")
+
+    def parse_defines(data, data_model, should_cancel=None, **options):
+        raise real_defines.AnalysisCancelled("cancelled for a reason the orchestrator did not ask for")
+
+    patch_core(monkeypatch, defines=SimpleNamespace(
+        parse_defines=parse_defines, AnalysisCancelled=real_defines.AnalysisCancelled,
+        LimitError=real_defines.LimitError))
+    path = write(tmp_path, "defs.h", HEADER)
+    result = registry.dispatch(DEFINES, {"path": path})
+    assert code(result) == "internal_error"
+
+
+def test_parse_header_defines_core_limit_becomes_limit_exceeded(plugin_registry, tmp_path, monkeypatch):
+    # a hard core limit the input schema cannot bound (too many families) surfaces as limit_exceeded
+    registry = plugin_registry("symbolic-constants")
+    real_defines = plugins.import_core("symbolic-constants", "symbolic_constants", "defines")
+
+    def parse_defines(data, data_model, should_cancel=None, **options):
+        raise real_defines.LimitError("the header's constants fall into more than 4096 families")
+
+    patch_core(monkeypatch, defines=SimpleNamespace(
+        parse_defines=parse_defines, AnalysisCancelled=real_defines.AnalysisCancelled,
+        LimitError=real_defines.LimitError))
+    path = write(tmp_path, "defs.h", HEADER)
+    result = registry.dispatch(DEFINES, {"path": path})
+    assert code(result) == "limit_exceeded"
+    assert "exceeds a core limit" in result["error"]["message"]
+    assert "more than 4096 families" in result["error"]["message"]

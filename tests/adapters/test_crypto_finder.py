@@ -13,13 +13,15 @@ import base64
 import hashlib
 import json
 import os
+import time
 import zlib
+from types import SimpleNamespace
 
 from conftest import FIXTURES_DIR, PLUGIN_ROOTS, REQUIRE_PLUGINS
 
 from bn_orchestrator import plugins
 from bn_orchestrator.adapters import crypto_finder as adapter
-from bn_orchestrator.adapters.base import BN_ANALYSIS, NONE, RAW_BYTES, StrictValidator, ToolSpec
+from bn_orchestrator.adapters.base import BN_ANALYSIS, NONE, RAW_BYTES, StrictValidator, ToolSpec, current_context
 from bn_orchestrator.config import Config
 from bn_orchestrator.manifest import validate_fragment
 from bn_orchestrator.registry import Registry
@@ -349,3 +351,117 @@ def test_identify_constant_rejects_value_too_wide(plugin_registry):
     registry = plugin_registry("crypto-finder")
     result = registry.dispatch(IDENTIFY, {"value": "0x100000000", "width": 4})
     assert code(result) == "invalid_input" and "does not fit" in result["error"]["message"]
+
+
+# ---------------------------------------------------------------------------
+# the catalog is an expensive pure precomputation, built once and reused
+# ---------------------------------------------------------------------------
+
+
+def test_catalog_is_built_once_and_reused(plugin_registry, monkeypatch):
+    # build_catalog takes about half a second, so the adapter caches it per process and every later call
+    # takes the cached value without rebuilding.  Two calls, one build.
+    registry = plugin_registry("crypto-finder")
+    catalog_mod = plugins.import_core("crypto-finder", "crypto_finder", "catalog")
+    builds = []
+    real_build = catalog_mod.build_catalog
+
+    def counting_build():
+        builds.append(1)
+        return real_build()
+
+    monkeypatch.setattr(catalog_mod, "build_catalog", counting_build)
+    monkeypatch.setattr(adapter, "_CATALOG", {})
+    first = ok(registry.dispatch(IDENTIFY, {"value": "0x428a2f98"}))
+    second = ok(registry.dispatch(IDENTIFY, {"value": "0x5a827999", "width": 4}))
+    assert len(builds) == 1  # the second call reused the cached catalog
+    assert first["value"] == "0x428a2f98" and second["value"] == "0x5a827999"
+    assert any(match["name"] == "SHA256_K0" for match in first["matches"])
+    assert {match["family"] for match in second["matches"]} >= {"md4", "sha1"}
+
+
+# ---------------------------------------------------------------------------
+# defensive branches (stand-in core, as tests/adapters/test_go_recover.py does)
+# ---------------------------------------------------------------------------
+
+
+def stand_in(monkeypatch, module: str, attributes: dict):
+    """Replace one crypto_finder core module with a namespace (the rest of the core stays real); return the real one."""
+    real_import = plugins.import_core
+    real = real_import("crypto-finder", "crypto_finder", module)
+    namespace = SimpleNamespace(**attributes)
+
+    def fake(plugin_id, pkg, name=""):
+        if name == module:
+            return namespace
+        return real_import(plugin_id, pkg, name)
+
+    monkeypatch.setattr(plugins, "import_core", fake)
+    return real
+
+
+def test_scan_file_surfaces_core_scan_limits(plugin_registry, tmp_path, monkeypatch):
+    # A tiny table-hit budget makes the real scan report a run-wide cap on the three-table fixture; the adapter
+    # must mark the result truncated and copy every limit the core reached into the report and the warnings.
+    registry = plugin_registry("crypto-finder")
+    path = write(tmp_path, "sample.bin", SCAN_FIXTURE)
+    real_scan = plugins.import_core("crypto-finder", "crypto_finder", "scan")
+
+    def scan_bytes(data, catalog=None, base=0, budget=None, pqc=True):
+        return real_scan.scan_bytes(data, catalog, base, real_scan.ScanBudget(total_hits=1), pqc)
+
+    stand_in(monkeypatch, "scan", {"scan_bytes": scan_bytes, "ScanBudget": real_scan.ScanBudget})
+    result = registry.dispatch(SCAN, {"path": path, "scan_pqc": False})
+    data = ok(result)
+    assert data["tables"]["total"] == 1  # only the first table is kept once the cap is hit
+    assert [limit["name"] for limit in data["limits"]] == ["table-hits"]
+    assert "more than 1 tables were found" in data["limits"][0]["detail"]
+    assert result["meta"]["truncated"] is True
+    assert any("more than 1 tables were found" in warning for warning in result["warnings"])
+
+
+def test_scan_file_core_cancellation_becomes_timeout(plugin_registry, tmp_path, monkeypatch):
+    # scan_bytes raising ScanCancelled past the deadline is reported as the precise timeout, not a raw crash.
+    registry = plugin_registry("crypto-finder")
+    path = write(tmp_path, "sample.bin", SCAN_FIXTURE)
+    errors = plugins.import_core("crypto-finder", "crypto_finder", "errors")
+    real_scan = plugins.import_core("crypto-finder", "crypto_finder", "scan")
+
+    def scan_bytes(data, catalog=None, base=0, budget=None, pqc=True):
+        while not current_context().should_stop():
+            time.sleep(0.005)
+        raise errors.ScanCancelled("cancelled while scanning for tables")
+
+    stand_in(monkeypatch, "scan", {"scan_bytes": scan_bytes, "ScanBudget": real_scan.ScanBudget})
+    result = registry.dispatch(SCAN, {"path": path}, deadline=time.monotonic() + 0.3)
+    assert code(result) == "timeout"
+
+
+def test_score_functions_core_cancellation_becomes_timeout(plugin_registry, monkeypatch):
+    registry = plugin_registry("crypto-finder")
+    code_mod = plugins.import_core("crypto-finder", "crypto_finder", "code")
+    errors = plugins.import_core("crypto-finder", "crypto_finder", "errors")
+
+    def analyze_functions(facts, catalog, should_cancel=None, progress=None):
+        while not should_cancel():
+            time.sleep(0.005)
+        raise errors.ScanCancelled("cancelled while scoring functions")
+
+    stand_in(monkeypatch, "code", {"FunctionFacts": code_mod.FunctionFacts, "analyze_functions": analyze_functions})
+    result = registry.dispatch(SCORE, {"analysis": SHA256_FUNCTION}, deadline=time.monotonic() + 0.3)
+    assert code(result) == "timeout"
+
+
+def test_score_functions_core_parse_error_is_invalid_input(plugin_registry, monkeypatch):
+    # A core ParseError while scoring is the caller's fault (bad facts), so it maps to invalid_input, wrapped.
+    registry = plugin_registry("crypto-finder")
+    code_mod = plugins.import_core("crypto-finder", "crypto_finder", "code")
+    errors = plugins.import_core("crypto-finder", "crypto_finder", "errors")
+
+    def analyze_functions(facts, catalog, should_cancel=None, progress=None):
+        raise errors.ParseError("a constant table is corrupt")
+
+    stand_in(monkeypatch, "code", {"FunctionFacts": code_mod.FunctionFacts, "analyze_functions": analyze_functions})
+    result = registry.dispatch(SCORE, {"analysis": SHA256_FUNCTION})
+    assert code(result) == "invalid_input"
+    assert "invalid function facts: a constant table is corrupt" in result["error"]["message"]

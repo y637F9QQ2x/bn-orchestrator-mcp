@@ -17,16 +17,19 @@ overlay).
 from __future__ import annotations
 
 import base64
+import dataclasses
 import hashlib
 import json
 import os
+import time
 import zlib
+from types import SimpleNamespace
 
 import pytest
 from conftest import FIXTURES_DIR, PLUGIN_ROOTS, REQUIRE_PLUGINS
 from jsonschema import ValidationError
 
-from bn_orchestrator import plugins
+from bn_orchestrator import loader, plugins
 from bn_orchestrator.adapters import jni_natives as adapter
 from bn_orchestrator.adapters.base import NONE, RAW_BYTES, StrictValidator, ToolSpec
 from bn_orchestrator.config import Config
@@ -108,6 +111,35 @@ def validates(spec: ToolSpec, data) -> None:
         StrictValidator(spec.data_schema).validate(data)
     except ValidationError as exc:  # pragma: no cover - only on a schema bug
         raise AssertionError(f"{spec.name} data does not match its data_schema: {exc.message}") from None
+
+
+def stand_in(monkeypatch, **modules):
+    """Replace the named jni-natives core modules; every other module stays real.
+
+    Like the go-recover ``stand_in_recover`` helper, this patches ``plugins.import_core`` (which
+    ``CallContext.import_core`` calls) so the adapter receives the given stand-in for the named
+    modules and the real module for everything else.  Returns the real ``import_core``.
+    """
+    real_import = plugins.import_core
+
+    def fake(plugin_id, pkg, module=""):
+        if module in modules:
+            return modules[module]
+        return real_import(plugin_id, pkg, module)
+
+    monkeypatch.setattr(plugins, "import_core", fake)
+    return real_import
+
+
+def scan_with(find_tables):
+    """A ``scan`` stand-in with a custom ``find_tables`` but the real ``ScanCache`` and record scan.
+
+    The adapter needs ``scan.ScanCache`` (built before the sweep) and ``scan.find_registration_records``
+    even when the sweep itself is replaced, so both are kept real.
+    """
+    real = plugins.import_core("jni-natives", "jni_natives", "scan")
+    return SimpleNamespace(ScanCache=real.ScanCache, find_tables=find_tables,
+                           find_registration_records=real.find_registration_records)
 
 
 # ---------------------------------------------------------------------------
@@ -304,3 +336,164 @@ def test_decode_export_is_null_for_a_non_jni_name(jni_registry):
 def test_decode_export_macho_underscore(jni_registry):
     data = ok(jni_registry().dispatch(EXPORT, {"symbol": "_Java_a_b", "macho": True}))
     assert data["decoded"] == {"class_name": "a", "method": "b", "arg_descriptor": None}
+
+
+# ---------------------------------------------------------------------------
+# defensive branches (corrupt addresses, stand-in core)
+# ---------------------------------------------------------------------------
+
+
+def test_hex_wraps_an_out_of_range_address_without_a_call_context():
+    # _hex called outside any dispatch: there is no context to warn, but a value beyond 2**64-1 (hostile
+    # data) is still shown modulo 2**64 rather than crashing.
+    assert adapter._hex(adapter.MAX_ADDRESS + 1) == "0x0"
+    assert adapter._hex(adapter.MAX_ADDRESS + 1 + 0x5000) == "0x5000"
+    # an in-range value is returned unchanged, with no wrapping
+    assert adapter._hex(0x5000) == "0x5000"
+
+
+def test_scan_tables_wraps_out_of_range_addresses(jni_registry, tmp_path, monkeypatch):
+    # a corrupt file can make the core compute a function address outside 0 .. 2**64-1; the adapter shows it
+    # modulo 2**64 and warns, inside a dispatch (where there is a call context to carry the warning).
+    registry = jni_registry()
+    path = write(tmp_path, "record.so", SO_RECORD)
+    real = plugins.import_core("jni-natives", "jni_natives", "bind")
+    huge = adapter.MAX_ADDRESS + 1 + 0x5000  # beyond 2**64-1
+
+    def build_map(image, tables, **kwargs):
+        nmap = real.build_map(image, tables, **kwargs)
+        methods = tuple(dataclasses.replace(m, function=huge) if m.method == "add" else m
+                        for m in nmap.methods)
+        return dataclasses.replace(nmap, methods=methods)
+
+    stand_in(monkeypatch, bind=SimpleNamespace(build_map=build_map))
+    result = registry.dispatch(SCAN, {"path": path})
+    data = ok(result)
+    validates(next(s for s in adapter.TOOLS if s.name == SCAN), data)
+    add = next(m for m in data["methods"] if m["method"] == "add")
+    assert add["function"] == "0x5000"  # huge & (2**64 - 1)
+    assert any("modulo 2**64" in warning for warning in result["warnings"])
+    # the other methods are untouched and keep their real (in-range) addresses
+    assert next(m for m in data["methods"] if m["method"] == "echo")["function"] == "0x5020"
+
+
+def test_scan_tables_tolerates_unrenderable_prototypes(jni_registry, tmp_path, monkeypatch):
+    # a method may have no prototype at all, or one whose render() rejects an empty return type; either way
+    # the adapter reports a null prototype instead of raising.
+    registry = jni_registry()
+    path = write(tmp_path, "record.so", SO_RECORD)
+    bind = plugins.import_core("jni-natives", "jni_natives", "bind")
+    model = plugins.import_core("jni-natives", "jni_natives", "model")
+
+    def build_map(image, tables, **kwargs):
+        nmap = bind.build_map(image, tables, **kwargs)
+        methods = []
+        for method in nmap.methods:
+            if method.method == "add":
+                method = dataclasses.replace(method, prototype=None)  # no prototype to render
+            elif method.method == "echo":
+                # a prototype that keeps the function's own return type: render() raises ValueError here
+                method = dataclasses.replace(method, prototype=model.Prototype(ret="", params=()))
+            methods.append(method)
+        return dataclasses.replace(nmap, methods=tuple(methods))
+
+    stand_in(monkeypatch, bind=SimpleNamespace(build_map=build_map))
+    data = ok(registry.dispatch(SCAN, {"path": path}))
+    validates(next(s for s in adapter.TOOLS if s.name == SCAN), data)
+    methods = {m["method"]: m for m in data["methods"]}
+    assert methods["add"]["prototype"] is None  # prototype is None
+    assert methods["echo"]["prototype"] is None  # render() raised ValueError
+    assert methods["mix"]["prototype"] is not None  # an intact prototype still renders
+
+
+def test_scan_tables_deduplicates_notes(jni_registry, tmp_path, monkeypatch):
+    # the same diagnostic note can come from more than one source (the map, the cache, the relocation
+    # summary); the adapter lists each note once.
+    registry = jni_registry()
+    path = write(tmp_path, "plain.so", SO_PLAIN)
+    bind = plugins.import_core("jni-natives", "jni_natives", "bind")
+    marker = "a note produced by two sources"
+
+    def build_map(image, tables, **kwargs):
+        nmap = bind.build_map(image, tables, **kwargs)
+        return dataclasses.replace(nmap, notes=(marker, marker) + tuple(nmap.notes))
+
+    stand_in(monkeypatch, bind=SimpleNamespace(build_map=build_map))
+    data = ok(registry.dispatch(SCAN, {"path": path}))
+    assert data["notes"].count(marker) == 1  # the duplicate was dropped
+
+
+def test_scan_tables_refuses_a_zero_length_elf(jni_registry, tmp_path, monkeypatch):
+    # a file that classifies as ELF yet holds no bytes (a defensive case the sniffer never produces for real
+    # bytes): the size guard refuses it as unsupported before the core is imported.
+    path = write(tmp_path, "empty.so", b"")
+    real_sniff = loader.sniff_format
+    monkeypatch.setattr(loader, "sniff_format",
+                        lambda data: loader.FormatInfo(loader.FORMAT_ELF, {}) if not data else real_sniff(data))
+    result = jni_registry().dispatch(SCAN, {"path": path})
+    assert code(result) == "unsupported_binary"
+    assert "is empty" in result["error"]["message"]
+
+
+def test_scan_tables_cancellation_becomes_a_timeout(jni_registry, tmp_path, monkeypatch):
+    # the core raises AnalysisCancelled once the call is past its deadline; the adapter reports the precise
+    # reason (timeout), not a bare cancellation.
+    registry = jni_registry()
+    path = write(tmp_path, "plain.so", SO_PLAIN)
+    errors = plugins.import_core("jni-natives", "jni_natives", "errors")
+
+    def find_tables(image, ranges, **kwargs):
+        should = kwargs.get("should_cancel")
+        while should is None or not should():
+            time.sleep(0.01)
+        raise errors.AnalysisCancelled("cancelled")
+
+    stand_in(monkeypatch, scan=scan_with(find_tables))
+    result = registry.dispatch(SCAN, {"path": path}, deadline=time.monotonic() + 0.3)
+    assert code(result) == "timeout"
+
+
+def test_scan_tables_spurious_cancellation_is_an_internal_error(jni_registry, tmp_path, monkeypatch):
+    # the core reports cancellation although the call was neither cancelled nor out of time: ctx.check() finds
+    # nothing wrong, so the AnalysisCancelled is re-raised and surfaces as an internal defect, not a success.
+    registry = jni_registry()
+    path = write(tmp_path, "plain.so", SO_PLAIN)
+    errors = plugins.import_core("jni-natives", "jni_natives", "errors")
+
+    def find_tables(image, ranges, **kwargs):
+        raise errors.AnalysisCancelled("cancelled although nothing asked it to stop")
+
+    stand_in(monkeypatch, scan=scan_with(find_tables))
+    result = registry.dispatch(SCAN, {"path": path})
+    assert code(result) == "internal_error"
+
+
+def test_scan_tables_core_limit_becomes_limit_exceeded(jni_registry, tmp_path, monkeypatch):
+    # a core hard cap the output schema cannot bound (LimitError) maps to limit_exceeded, naming the limit.
+    registry = jni_registry()
+    path = write(tmp_path, "plain.so", SO_PLAIN)
+    errors = plugins.import_core("jni-natives", "jni_natives", "errors")
+
+    def find_tables(image, ranges, **kwargs):
+        raise errors.LimitError("too many table entries", 0x40)
+
+    stand_in(monkeypatch, scan=scan_with(find_tables))
+    result = registry.dispatch(SCAN, {"path": path})
+    assert code(result) == "limit_exceeded"
+    assert "exceeds a core limit" in result["error"]["message"]
+
+
+def test_scan_tables_unexpected_core_defect_becomes_analysis_failed(jni_registry, tmp_path, monkeypatch):
+    # a hostile ELF can still trip a hardened core with a plain Python exception (here a LookupError); the
+    # adapter turns it into analysis_failed and names the exception type rather than leaking an internal error.
+    registry = jni_registry()
+    path = write(tmp_path, "plain.so", SO_PLAIN)
+
+    def find_tables(image, ranges, **kwargs):
+        raise IndexError("list index out of range")
+
+    stand_in(monkeypatch, scan=scan_with(find_tables))
+    result = registry.dispatch(SCAN, {"path": path})
+    assert code(result) == "analysis_failed"
+    assert "could not be decoded" in result["error"]["message"]
+    assert "IndexError" in result["error"]["message"]

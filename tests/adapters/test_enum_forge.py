@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import json
 import os
+from types import SimpleNamespace
 
+import pytest
 from conftest import PLUGIN_ROOTS, REQUIRE_PLUGINS
 
 from bn_orchestrator import plugins
 from bn_orchestrator.adapters import enum_forge as adapter
 from bn_orchestrator.adapters.base import NONE, StrictValidator, ToolSpec
 from bn_orchestrator.config import Config
+from bn_orchestrator.errors import InputError
 from bn_orchestrator.manifest import validate_fragment
 from bn_orchestrator.registry import Registry
 
@@ -57,6 +60,26 @@ def ok(result):
 def code(result) -> str:
     assert result["ok"] is False and result["data"] is None
     return result["error"]["code"]
+
+
+def stand_in(monkeypatch, **fakes):
+    """Replace named enum-forge core modules with fakes (the rest of the core stays real).
+
+    Each keyword is a core module name (``model``, ``forge``, ``cenum``, ...) mapped to the object
+    ``import_core`` should return for it; every other module is imported for real.  This is the
+    ``stand_in_*`` pattern of tests/adapters/test_go_recover.py, used here to drive the adapter's
+    defensive handlers for a core constructor or function that raises ValueError or TypeError
+    (inputs the tool's input_schema normally keeps out).
+    """
+    real_import = plugins.import_core
+
+    def fake(plugin_id, pkg, module=""):
+        if module in fakes:
+            return fakes[module]
+        return real_import(plugin_id, pkg, module)
+
+    monkeypatch.setattr(plugins, "import_core", fake)
+    return real_import
 
 
 # ---------------------------------------------------------------------------
@@ -262,3 +285,127 @@ def test_render_enum_rejects_a_value_out_of_range(plugin_registry):
         "name": "e", "width": 4, "signed": False,
         "members": [{"name": "A", "value": "18446744073709551616"}]})
     assert code(result) == "invalid_input" and "64-bit" in result["error"]["message"]
+
+
+# ---------------------------------------------------------------------------
+# _parse_signed_value: the value forms the schema cannot keep out
+# ---------------------------------------------------------------------------
+
+
+def test_parse_signed_value_rejects_a_boolean():
+    # A JSON boolean never reaches this helper through a tool (the value schema is integer/string
+    # only), but the helper guards against one in its own right: True/False is not a number.
+    for flag in (True, False):
+        with pytest.raises(InputError) as info:
+            adapter._parse_signed_value(flag, "members[0].value")
+        message = str(info.value)
+        assert message.startswith("members[0].value must be an integer or a hex string")
+        assert "not a boolean" in message
+
+
+def test_parse_signed_value_rejects_an_unparseable_string():
+    # A string that clears the schema pattern always parses; a string that reaches int() and fails
+    # (here, by calling the helper directly) is turned into an InputError rather than a ValueError.
+    with pytest.raises(InputError) as info:
+        adapter._parse_signed_value("ten", "v")
+    assert str(info.value) == "v must be an integer or a hex string such as 0x10 or -0x1"
+
+
+def test_parse_signed_value_rejects_a_non_integer_type():
+    # Neither bool, int nor str (a float here): the final guard rejects it.
+    with pytest.raises(InputError) as info:
+        adapter._parse_signed_value(1.5, "v")
+    assert str(info.value) == "v must be an integer or a hex string such as 0x10 or -0x1"
+
+
+# ---------------------------------------------------------------------------
+# existing enumerations whose names clear the schema but fail the core (newline in a name)
+# ---------------------------------------------------------------------------
+
+
+def test_plan_enum_rejects_an_existing_enum_with_a_multiline_name(plugin_registry):
+    # The name schema bounds length only; the core requires a single line, so a newline in the name
+    # of a supplied existing enumeration is surfaced as invalid input naming the offending entry.
+    result = plugin_registry("enum-forge").dispatch(PLAN, {
+        "observations": SWITCH,
+        "existing_enums": [{"name": "Bad\nName", "width": 4, "signed": False, "members": []}]})
+    assert code(result) == "invalid_input"
+    message = result["error"]["message"]
+    assert message.startswith("existing_enums[0]:") and "single line" in message
+
+
+def test_parse_enum_text_rejects_an_existing_name_that_is_not_a_single_line(plugin_registry):
+    result = plugin_registry("enum-forge").dispatch(PARSE, {
+        "text": "enum e { A };", "existing_enum_names": ["bad\nname"]})
+    assert code(result) == "invalid_input"
+    message = result["error"]["message"]
+    assert message.startswith("existing_enum_names[0]:") and "single line" in message
+
+
+# ---------------------------------------------------------------------------
+# defensive branches: a core constructor or function that raises (stand-in core)
+# ---------------------------------------------------------------------------
+
+
+def test_plan_enum_surfaces_a_rejected_observation(plugin_registry, monkeypatch):
+    registry = plugin_registry("enum-forge")
+
+    def observation(*args, **kwargs):
+        raise ValueError("value must be a 64-bit integer")
+
+    stand_in(monkeypatch, model=SimpleNamespace(Observation=observation))
+    result = registry.dispatch(PLAN, {"observations": SWITCH, "options": {"var_name": "x"}})
+    assert code(result) == "invalid_input"
+    message = result["error"]["message"]
+    assert message.startswith("observations[0]:") and "64-bit integer" in message
+
+
+def test_plan_enum_surfaces_a_rejected_options_object(plugin_registry, monkeypatch):
+    registry = plugin_registry("enum-forge")
+
+    def forge_options(**kwargs):
+        raise ValueError("max_members must be an integer from 1 to 65536")
+
+    stand_in(monkeypatch, forge=SimpleNamespace(ForgeOptions=forge_options))
+    result = registry.dispatch(PLAN, {"observations": SWITCH, "options": {"var_name": "x"}})
+    assert code(result) == "invalid_input"
+    message = result["error"]["message"]
+    assert message.startswith("options:") and "max_members" in message
+
+
+def test_plan_enum_surfaces_an_unexpected_core_error(plugin_registry, monkeypatch):
+    registry = plugin_registry("enum-forge")
+    real_forge = plugins.import_core("enum-forge", "enum_forge", "forge")
+
+    def propose(*args, **kwargs):
+        raise ValueError("clustering produced an impossible layout")
+
+    stand_in(monkeypatch, forge=SimpleNamespace(ForgeOptions=real_forge.ForgeOptions, propose=propose))
+    result = registry.dispatch(PLAN, {"observations": SWITCH, "options": {"var_name": "x"}})
+    assert code(result) == "invalid_input"
+    assert result["error"]["message"] == "clustering produced an impossible layout"
+
+
+def test_parse_enum_text_surfaces_an_unexpected_core_error(plugin_registry, monkeypatch):
+    registry = plugin_registry("enum-forge")
+
+    def decision_from_text(*args, **kwargs):
+        raise ValueError("the edited text left the parser in an impossible state")
+
+    stand_in(monkeypatch, forge=SimpleNamespace(decision_from_text=decision_from_text))
+    result = registry.dispatch(PARSE, {"text": "enum e { A };"})
+    assert code(result) == "invalid_input"
+    assert result["error"]["message"] == "the edited text left the parser in an impossible state"
+
+
+def test_render_enum_surfaces_a_core_render_error(plugin_registry, monkeypatch):
+    registry = plugin_registry("enum-forge")
+
+    def render_c_enum(*args, **kwargs):
+        raise ValueError("a member value does not fit the width")
+
+    stand_in(monkeypatch, cenum=SimpleNamespace(render_c_enum=render_c_enum))
+    result = registry.dispatch(RENDER, {
+        "name": "e", "width": 4, "signed": False, "members": [{"name": "A", "value": 0}]})
+    assert code(result) == "invalid_input"
+    assert result["error"]["message"] == "a member value does not fit the width"

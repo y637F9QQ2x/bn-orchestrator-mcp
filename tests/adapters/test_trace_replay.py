@@ -13,10 +13,13 @@ test builder ``tests/tracegen.py`` of the plugin repository:
 from __future__ import annotations
 
 import base64
+import dataclasses
 import hashlib
 import json
 import os
+import threading
 import zlib
+from types import SimpleNamespace
 
 import pytest
 from conftest import FIXTURES_DIR, PLUGIN_ROOTS, REQUIRE_PLUGINS
@@ -318,3 +321,196 @@ def test_bad_arguments_are_rejected_by_the_schema(trace_registry, trace_path):
     assert code(registry.dispatch(SUMMARIZE, {"path": trace_path, "architecture": "sparc"})) == "invalid_input"
     assert code(registry.dispatch(FIND_ACCESS, {"path": trace_path, "address": "0x1",
                                                 "kinds": "execute"})) == "invalid_input"
+
+
+# ---------------------------------------------------------------------------
+# backward searches and the truncation branches, on real traces
+# ---------------------------------------------------------------------------
+
+
+def test_find_access_searches_backward(trace_registry, trace_path):
+    # the forward search is covered above; the backward path reads prev_access instead of next_access
+    registry = trace_registry()
+    data = ok(registry.dispatch(FIND_ACCESS, {"path": trace_path, "address": WRITE_ADDR, "length": 2,
+                                              "direction": "backward"}))
+    assert data["found"] == 0 and data["from_step"] == 80 and data["direction"] == "backward"
+    writes = ok(registry.dispatch(FIND_ACCESS, {"path": trace_path, "address": WRITE_ADDR, "length": 2,
+                                                "direction": "backward", "kinds": "write"}))
+    assert writes["found"] == 0 and writes["kinds"] == "write"
+
+
+def _trace_lines(program: list) -> bytes:
+    """A minimal x86-64 Tenet trace: one instruction per line, each line giving only the program counter."""
+    return ("\n".join(f"rip={pc:#x}" for pc in program) + "\n").encode("ascii")
+
+
+def test_summarize_truncates_when_more_pages_execute_than_the_cap(trace_registry, tmp_path):
+    # a trace whose instructions fall in more than MOST_EXECUTED_PAGES distinct 4 KiB pages: the summary
+    # keeps only the top ones and must report the data as truncated
+    registry = trace_registry()
+    pages = adapter.MOST_EXECUTED_PAGES + 6
+    program = [0x140001000 + index * 0x1000 for index in range(pages)]
+    path = write(tmp_path, "pages.tenet", _trace_lines(program))
+    result = registry.dispatch(SUMMARIZE, {"path": path, "architecture": "x86_64"})
+    data = ok(result)
+    assert data["step_count"] == pages
+    assert len(data["most_executed_pages"]) == adapter.MOST_EXECUTED_PAGES
+    assert all(entry["weight"] == 1 for entry in data["most_executed_pages"])
+    assert result["meta"]["truncated"] is True
+    assert any(f"{pages} pages" in warning for warning in result["warnings"])
+
+
+def test_execution_count_is_partial_past_the_segment_budget(trace_registry, tmp_path):
+    # 4097 steps over four addresses: a segment closes at 4096 steps, so the first address runs in both of
+    # the trace's two segments (1024 times in the first, once in the second).  A one-segment budget counts
+    # only the first segment and reports the count as not exact; the whole trace counts both.
+    registry = trace_registry()
+    program = [0x140001000 + 4 * (index % 4) for index in range(4097)]
+    path = write(tmp_path, "loop.tenet", _trace_lines(program))
+    address = "0x140001000"
+    result = registry.dispatch(EXECUTION_COUNT, {"path": path, "architecture": "x86_64",
+                                                 "address": address, "max_segments": 1})
+    partial = ok(result)
+    assert partial["exact"] is False and partial["count"] == 1024
+    assert result["meta"]["truncated"] is True
+    assert any("segments" in warning for warning in result["warnings"])
+    full = ok(registry.dispatch(EXECUTION_COUNT, {"path": path, "architecture": "x86_64", "address": address}))
+    assert full["exact"] is True and full["count"] == 1025
+
+
+# ---------------------------------------------------------------------------
+# defensive branches reached with a stand-in core (see test_go_recover.stand_in_recover)
+# ---------------------------------------------------------------------------
+
+
+def stand_in(monkeypatch, overrides):
+    """Replace the named trace-replay core modules (the rest stay real) with ``override(real_module)``."""
+    real_import = plugins.import_core
+
+    def fake(plugin_id, pkg, module=""):
+        real = real_import(plugin_id, pkg, module)
+        maker = overrides.get(module)
+        return maker(real) if maker else real
+
+    monkeypatch.setattr(plugins, "import_core", fake)
+
+
+def test_a_core_that_rejects_the_architecture_is_invalid_input(trace_registry, trace_path, monkeypatch):
+    # the schema already restricts the architecture, so this defensive branch needs a core whose
+    # IndexOptions rejects it anyway; the adapter turns the ValueError into invalid_input
+    registry = trace_registry()
+
+    def indexer(real):
+        def index_options(architecture=None):
+            raise ValueError(f"unknown architecture {architecture!r}")
+        return SimpleNamespace(IndexOptions=index_options, index_trace=real.index_trace)
+
+    stand_in(monkeypatch, {"indexer": indexer})
+    result = registry.dispatch(SUMMARIZE, {"path": trace_path, "architecture": "x86_64"})
+    assert code(result) == "invalid_input" and "unknown architecture" in result["error"]["message"]
+
+
+def test_memory_search_hitting_its_budget_is_reported_incomplete(trace_registry, trace_path, monkeypatch):
+    # a window the core could not fully settle within its search budget (complete=False): the adapter
+    # must mark the result truncated and keep the rest of the snapshot intact
+    registry = trace_registry()
+
+    def tracedb(real):
+        class _IncompleteDB:
+            def __init__(self, db):
+                self._db = db
+
+            def __getattr__(self, name):
+                return getattr(self._db, name)
+
+            def memory(self, *args, **kwargs):
+                return dataclasses.replace(self._db.memory(*args, **kwargs), complete=False)
+
+        class _FakeTraceDB:
+            @staticmethod
+            def from_file(handle, owns=False, cache_bytes=real.DEFAULT_CACHE_BYTES):
+                return _IncompleteDB(real.TraceDB.from_file(handle, owns, cache_bytes))
+
+        return SimpleNamespace(TraceDB=_FakeTraceDB)
+
+    stand_in(monkeypatch, {"tracedb": tracedb})
+    result = registry.dispatch(MEMORY, {"path": trace_path, "step": 0, "address": WRITE_ADDR, "length": 2})
+    data = ok(result)
+    assert data["complete"] is False and result["meta"]["truncated"] is True
+    assert len(data["data_hex"]) == 4 and len(data["states"]) == 2 and len(data["access"]) == 2
+    assert any("stopped at its budget" in warning for warning in result["warnings"])
+
+
+_CANCEL_CASES = {
+    "index": (SUMMARIZE, {}),
+    "find_execution": (FIND_EXECUTION, {"address": ENTRY_PC}),
+    "find_access": (FIND_ACCESS, {"address": WRITE_ADDR, "length": 2}),
+    "step_over": (STEP_OVER, {"from_step": 0}),
+}
+
+
+def _cancel_overrides(case: str, errors, event):
+    """Core overrides that make the one search ``case`` runs raise Cancelled, as a real cancel would.
+
+    With ``event`` the event is set first, so the call is genuinely cancelled; without it the Cancelled
+    is raised while no cancellation is in effect (the adapter's defensive re-raise).
+    """
+
+    def raise_cancelled(*_args, **_kwargs):
+        if event is not None:
+            event.set()
+        raise errors.Cancelled("the operation was cancelled")
+
+    if case == "index":
+        def indexer(real):
+            def index_trace(source, cache, options, cancelled=None):
+                return raise_cancelled()
+            return SimpleNamespace(IndexOptions=real.IndexOptions, index_trace=index_trace)
+        return {"indexer": indexer}
+    if case == "step_over":
+        def calls(real):
+            return SimpleNamespace(step_over_forward=raise_cancelled, step_over_backward=raise_cancelled)
+        return {"calls": calls}
+
+    def tracedb(real):
+        class _CancellingDB:
+            def __init__(self, db):
+                self._db = db
+
+            def __getattr__(self, name):
+                return getattr(self._db, name)
+
+            def next_execution(self, *args, **kwargs):
+                return raise_cancelled()
+
+            def prev_execution(self, *args, **kwargs):
+                return raise_cancelled()
+
+            def next_access(self, *args, **kwargs):
+                return raise_cancelled()
+
+            def prev_access(self, *args, **kwargs):
+                return raise_cancelled()
+
+        class _FakeTraceDB:
+            @staticmethod
+            def from_file(handle, owns=False, cache_bytes=real.DEFAULT_CACHE_BYTES):
+                return _CancellingDB(real.TraceDB.from_file(handle, owns, cache_bytes))
+
+        return SimpleNamespace(TraceDB=_FakeTraceDB)
+
+    return {"tracedb": tracedb}
+
+
+@pytest.mark.parametrize("really_cancelled", [True, False])
+@pytest.mark.parametrize("case", list(_CANCEL_CASES))
+def test_core_cancellation_is_surfaced(trace_registry, trace_path, monkeypatch, case, really_cancelled):
+    registry = trace_registry()
+    errors = plugins.import_core(adapter.PLUGIN_ID, adapter.PACKAGE, "errors")
+    event = threading.Event() if really_cancelled else None
+    stand_in(monkeypatch, _cancel_overrides(case, errors, event))
+    tool, extra = _CANCEL_CASES[case]
+    result = registry.dispatch(tool, {"path": trace_path, **extra}, cancel_event=event)
+    # A genuine cancel (ctx.check sees the set event) becomes a clean "cancelled"; a Cancelled raised with
+    # no cancellation in effect is re-raised and surfaces as internal_error rather than being swallowed.
+    assert code(result) == ("cancelled" if really_cancelled else "internal_error")

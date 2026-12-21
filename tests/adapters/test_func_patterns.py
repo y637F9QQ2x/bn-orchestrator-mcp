@@ -18,9 +18,12 @@ from __future__ import annotations
 
 import json
 import os
+import time
+from types import SimpleNamespace
 
 import pytest
 from conftest import FIXTURES_DIR, PLUGIN_ROOTS, REQUIRE_PLUGINS
+from fixtures.builders import build_elf_header
 
 from bn_orchestrator import plugins
 from bn_orchestrator.adapters import func_patterns as adapter
@@ -103,6 +106,52 @@ def ok(result):
 def code(result) -> str:
     assert result["ok"] is False and result["data"] is None
     return result["error"]["code"]
+
+
+def stand_in(monkeypatch, **modules):
+    """Replace the named func-patterns core modules with the given stand-ins; the rest stay real.
+
+    Mirrors tests/adapters/test_go_recover.py's stand_in_recover: the adapter imports its core
+    lazily through plugins.import_core, so swapping that one function reaches every _Core import.
+    Core modules not named here are imported for real, so core.errors stays the genuine module
+    (the adapter's ``except core.errors.*`` clauses still catch the stand-in's exceptions).
+    """
+    real_import = plugins.import_core
+
+    def fake(plugin_id, pkg, module=""):
+        if module in modules:
+            return modules[module]
+        return real_import(plugin_id, pkg, module)
+
+    monkeypatch.setattr(plugins, "import_core", fake)
+    return real_import
+
+
+def _raise(exc):
+    raise exc
+
+
+def _unreadable(_path):
+    raise OSError("the bundled data is unreadable in this test")
+
+
+def _cancelled():
+    """The real AnalysisCancelled, raised by a stand-in once the caller asks it to stop (as the core would)."""
+    return plugins.import_core("func-patterns", "func_patterns", "errors").AnalysisCancelled("cancelled")
+
+
+def _spin_parse(source, where="", should_cancel=None):
+    """A stand-in parse_xml that runs until the deadline passes, then reports the stop like the real reader."""
+    while should_cancel is None or not should_cancel():
+        time.sleep(0.01)
+    raise _cancelled()
+
+
+def _spin_scan(readers, index, *, should_cancel=None, **kwargs):
+    """A stand-in scan that runs until the deadline passes, then reports the stop like the real matcher."""
+    while should_cancel is None or not should_cancel():
+        time.sleep(0.01)
+    raise _cancelled()
 
 
 # ---------------------------------------------------------------------------
@@ -330,3 +379,197 @@ def test_bad_arguments_are_rejected_by_the_schema(fp_registry, code_file):
     assert code(registry.dispatch(SCAN, {"path": code_file, "arch": "X86_64"})) == "invalid_input"
     assert code(registry.dispatch(SCAN, {"path": code_file, "arch": "x86_64", "limit": 0})) == "invalid_input"
     assert code(registry.dispatch(LIST, {"arch": "has spaces"})) == "invalid_input"
+
+
+# ---------------------------------------------------------------------------
+# func-patterns.scan: more input shapes, selection and skip reporting
+# ---------------------------------------------------------------------------
+
+
+def test_scan_rejects_a_base_that_overruns_the_address_space(fp_registry, code_file):
+    # base (as a 0x string, the only way to express a 64-bit value) plus the file size would wrap past 2**64
+    result = fp_registry().dispatch(SCAN, {"path": code_file, "arch": "x86_64", "base": "0xffffffffffffffff"})
+    assert code(result) == "invalid_input"
+    assert "overruns the 64-bit address space" in result["error"]["message"]
+    assert "pick a lower base" in result["error"]["message"]
+
+
+def test_scan_warns_the_elf_is_read_as_a_flat_image(fp_registry, tmp_path):
+    # a real ELF (not the DOS MZ stub of test_scan_warns_on_a_container_file) is a container the loader names,
+    # so the scan warns that its hit addresses are base plus file offsets, not mapped virtual addresses
+    elf = build_elf_header() + PROLOGUE + bytes(range(200, 256)) + bytes(40)
+    path = write(tmp_path, "module.elf", elf)
+    result = fp_registry().dispatch(SCAN, {"path": path, "arch": "x86_64"})
+    data = ok(result)
+    assert data["file"]["format"] == "elf"
+    assert any("is a elf file" in warning and "flat image" in warning for warning in result["warnings"])
+    assert data["total_hits"] >= 1  # the prologue is still matched over the whole file
+
+
+def test_scan_skips_patterns_the_view_cannot_decode(fp_registry, code_file):
+    # a Thumb-only view decodes no ARM-mode (TMode=0) patterns, so the bundled ARM patterns that set it are
+    # loaded but not made usable: they are counted in skipped, never matched in the wrong mode
+    data = ok(fp_registry().dispatch(SCAN, {"path": code_file, "arch": "thumb2"}))
+    selection = data["selection"]
+    assert selection["patterns_loaded"] > selection["patterns_usable"] > 0
+    skipped = {item["reason"]: item["count"] for item in data["skipped"]}
+    reason = next(r for r in skipped if "TMode=0" in r and "no architecture" in r)
+    assert skipped[reason] == selection["patterns_loaded"] - selection["patterns_usable"]
+
+
+def test_scan_warns_when_no_bundled_file_applies(fp_registry, code_file):
+    # a compiler the constraint files never offer leaves nothing to match for this language
+    result = fp_registry().dispatch(SCAN, {"path": code_file, "arch": "x86_64",
+                                           "compiler_override": "nosuchcompiler"})
+    data = ok(result)
+    assert data["selection"]["files"] == [] and data["selection"]["patterns_loaded"] == 0
+    assert data["total_hits"] == 0
+    assert any("no bundled pattern file applies" in warning for warning in result["warnings"])
+
+
+# ---------------------------------------------------------------------------
+# func-patterns.scan: defensive core branches (stand-in core)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "make_bundle, fragment",
+    [
+        (lambda rb, er: SimpleNamespace(), "cannot be located in the checkout"),
+        (lambda rb, er: SimpleNamespace(__file__="/pkg/bundle.py",
+                                        __loader__=SimpleNamespace(get_data=lambda path: b""),
+                                        load_bundle=lambda raw: None),
+         "core package layout is unexpected"),
+        (lambda rb, er: SimpleNamespace(__file__="/pkg/func_patterns/core/bundle.py",
+                                        __loader__=SimpleNamespace(get_data=_unreadable),
+                                        load_bundle=lambda raw: None),
+         "cannot be read"),
+        (lambda rb, er: SimpleNamespace(__file__=rb.__file__,
+                                        __loader__=SimpleNamespace(get_data=lambda path: b"junk"),
+                                        load_bundle=lambda raw: _raise(er.ParseError("the bundle JSON is corrupt"))),
+         "is damaged"),
+    ],
+)
+def test_scan_reports_an_unloadable_bundle(fp_registry, code_file, monkeypatch, make_bundle, fragment):
+    registry = fp_registry()
+    real_bundle = plugins.import_core("func-patterns", "func_patterns", "bundle")
+    real_errors = plugins.import_core("func-patterns", "func_patterns", "errors")
+    stand_in(monkeypatch, bundle=make_bundle(real_bundle, real_errors))
+    result = registry.dispatch(SCAN, {"path": code_file, "arch": "x86_64"})
+    assert code(result) == "plugin_unavailable" and fragment in result["error"]["message"]
+
+
+def test_scan_warns_about_constraint_and_pattern_file_problems(fp_registry, code_file, monkeypatch):
+    # the bundle loads for real; only its file selection is stood in, so the adapter walks a selection that
+    # names a missing file, a file whose root is not a <patternlist> (skipped), and one with an unknown element
+    registry = fp_registry()
+    real_bundle = plugins.import_core("func-patterns", "func_patterns", "bundle")
+
+    def pattern_texts(bundle, language, compiler):
+        return real_bundle.BundleSelection(
+            (("vendor/bad.xml", "<notpatternlist/>"),
+             ("vendor/warns.xml", "<patternlist><mystery/></patternlist>")),
+            ("gcc",), True, ("vendor: the constraints name gone.xml, which is not in the bundle",))
+
+    fake = SimpleNamespace(__file__=real_bundle.__file__, __loader__=real_bundle.__loader__,
+                           load_bundle=real_bundle.load_bundle, pattern_texts=pattern_texts)
+    stand_in(monkeypatch, bundle=fake)
+    result = registry.dispatch(SCAN, {"path": code_file, "arch": "x86_64"})
+    data = ok(result)
+    assert data["selection"]["patterns_loaded"] == 0 and data["total_hits"] == 0
+    assert data["selection"]["files"] == ["vendor/bad.xml", "vendor/warns.xml"]
+    warnings = result["warnings"]
+    assert any("not in the bundle" in warning for warning in warnings)
+    assert any("bad.xml" in warning and "skipped" in warning for warning in warnings)
+    assert any("mystery" in warning for warning in warnings)
+
+
+def test_scan_counts_unindexable_patterns_and_drops_stray_hits(fp_registry, code_file, monkeypatch):
+    # a stand-in index/scan reports patterns it could not index, a search-cap warning and truncation, and a
+    # hit for a pattern id the adapter never indexed (defensive): that hit is dropped, the real one is kept
+    registry = fp_registry()
+    real_scan = plugins.import_core("func-patterns", "func_patterns", "scan")
+    seen = {}
+
+    def build_index(patterns, *args, **kwargs):
+        seen["pid"] = patterns[0].pid
+        return real_scan.ScanIndex((), tuple(patterns), 0, 0, (("not indexable", 2),))
+
+    def run_scan(readers, index, *, should_cancel=None, **kwargs):
+        hits = (real_scan.Hit(seen["pid"], 0x2a, 0x28), real_scan.Hit(10 ** 9, 0x50, 0x50))
+        return real_scan.ScanResult(hits, True, 101, (("padding bytes skipped", 0),),
+                                    ("more than 7 matches; the scan stopped at 0x50",))
+
+    stand_in(monkeypatch, scan=SimpleNamespace(build_index=build_index, scan=run_scan))
+    result = registry.dispatch(SCAN, {"path": code_file, "arch": "x86_64"})
+    data = ok(result)
+    assert data["total_hits"] == 2 and data["hits"]["returned"] == 1  # the stray pid is dropped
+    assert data["hits"]["items"][0]["pid"] == seen["pid"]
+    assert data["truncated"] is True and result["meta"]["truncated"] is True
+    assert {"reason": "not indexable", "count": 2} in data["skipped"]
+    assert any("more than 7 matches" in warning for warning in result["warnings"])
+
+
+def test_scan_times_out_while_loading_patterns(fp_registry, code_file, monkeypatch):
+    registry = fp_registry()
+    stand_in(monkeypatch, xmlsafe=SimpleNamespace(parse_xml=_spin_parse))
+    result = registry.dispatch(SCAN, {"path": code_file, "arch": "x86_64"}, deadline=time.monotonic() + 0.3)
+    assert code(result) == "timeout"
+
+
+def test_scan_times_out_while_matching(fp_registry, code_file, monkeypatch):
+    registry = fp_registry()
+    real_scan = plugins.import_core("func-patterns", "func_patterns", "scan")
+    index = SimpleNamespace(build_index=lambda patterns, *a, **k: real_scan.ScanIndex((), (), 0, 0, ()),
+                            scan=_spin_scan)
+    stand_in(monkeypatch, scan=index)
+    result = registry.dispatch(SCAN, {"path": code_file, "arch": "x86_64"}, deadline=time.monotonic() + 0.3)
+    assert code(result) == "timeout"
+
+
+# ---------------------------------------------------------------------------
+# func-patterns.parse_pattern_file: limits, defensive branches and cancellation
+# ---------------------------------------------------------------------------
+
+
+def test_parse_reports_a_pattern_file_limit(fp_registry, pattern_file, monkeypatch):
+    registry = fp_registry()
+    real_patterns = plugins.import_core("func-patterns", "func_patterns", "patterns")
+    real_errors = plugins.import_core("func-patterns", "func_patterns", "errors")
+
+    def load_pattern_list(node, source, budget=None, should_cancel=None):
+        raise real_errors.LimitError("more than 100000 patterns in one file", source, 3)
+
+    stand_in(monkeypatch, patterns=SimpleNamespace(LoadBudget=real_patterns.LoadBudget,
+                                                   load_pattern_list=load_pattern_list))
+    result = registry.dispatch(PARSE, {"path": pattern_file})
+    assert code(result) == "limit_exceeded"
+    assert "exceeds a pattern-file limit" in result["error"]["message"]
+    assert "100000 patterns" in result["error"]["message"]
+
+
+def test_parse_skips_a_pattern_without_an_action(fp_registry, pattern_file, monkeypatch):
+    # load_pattern_list only yields patterns that carry an action, but the adapter guards against one that does
+    # not (its strongest action is None); that pattern is skipped and never reaches the output
+    registry = fp_registry()
+    real_patterns = plugins.import_core("func-patterns", "func_patterns", "patterns")
+    Pattern, MatchAction = real_patterns.Pattern, real_patterns.MatchAction
+    actionless = Pattern(0, "vendor/x.xml", 1, b"\x55", b"\xff", 0, 8, 8, 0, 0, (), (), False)
+    usable = Pattern(1, "vendor/x.xml", 2, b"\x55", b"\xff", 0, 8, 8, 0, 0, (), (MatchAction("funcstart"),), False)
+
+    def load_pattern_list(node, source, budget=None, should_cancel=None):
+        return real_patterns.PatternSet((actionless, usable), (), ())
+
+    stand_in(monkeypatch, patterns=SimpleNamespace(LoadBudget=real_patterns.LoadBudget,
+                                                   load_pattern_list=load_pattern_list))
+    data = ok(registry.dispatch(PARSE, {"path": pattern_file}))
+    assert data["total_patterns"] == 1
+    items = data["patterns"]["items"]
+    assert [item["pid"] for item in items] == [1] and items[0]["action_kind"] == "funcstart"
+
+
+def test_parse_times_out_while_reading(fp_registry, pattern_file, monkeypatch):
+    registry = fp_registry()
+    stand_in(monkeypatch, xmlsafe=SimpleNamespace(parse_xml=_spin_parse))
+    result = registry.dispatch(PARSE, {"path": pattern_file}, deadline=time.monotonic() + 0.3)
+    assert code(result) == "timeout"
