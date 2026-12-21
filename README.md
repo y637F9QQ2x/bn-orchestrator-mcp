@@ -40,7 +40,7 @@ At a glance:
          '-- runs the 83 plugin cores from the checkouts under BN_EXTENSIONS_PATH
 ```
 
-> **Status:** 1.2.0. The server, the requirement model, the secure file loader, the plugin importer, the
+> **Status:** 1.3.0. The server, the requirement model, the secure file loader, the plugin importer, the
 > registry, the result envelope, the built-in tools, the orchestration meta-tools and adapters for all 83
 > plugins of the suite are implemented and tested. New tools follow
 > [docs/adapter-contract.md](docs/adapter-contract.md).
