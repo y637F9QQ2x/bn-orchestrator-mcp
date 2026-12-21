@@ -7,8 +7,9 @@ The three tools run against the plugin's pinned 1.0.0 public core:
   loader, so it needs the checkout but no fixture of ours.
 * ``parse_header_defines`` is ``raw_bytes``; the synthetic C header below is bundled as a zlib-compressed,
   base64-encoded constant (the way the go-recover adapter test bundles its Go program). It is plain ASCII
-  with simple integer ``#define`` lines, so its parse is identical under the 1.0.0 core and the local
-  checkout (no character constants or model-dependent casts).
+  and holds only plain object-like integer ``#define NAME value`` directives that both core versions import
+  and count identically: no redefinitions, function-like macros or reserved names (which the pinned 1.0.0
+  core and the local checkout count differently), and no character constants or model-dependent casts.
 """
 
 from __future__ import annotations
@@ -33,11 +34,11 @@ NUMBER = "symbolic-constants.parse_number"
 DEFINES = "symbolic-constants.parse_header_defines"
 TOOL_NAMES = [LOOKUP, NUMBER, DEFINES]
 
-HEADER_SHA256 = "546c275b079b28674cd00b84bdb57f4896e3adf02f0986ef86cc4f364f43e443"
+HEADER_SHA256 = "d293a5cb4d4f879914133220ecb3f04727b4e45a7dd7ca0e8606da7d758ae66d"
 HEADER = zlib.decompress(base64.b64decode(
-    "eNrT11IorswryUgtyUxWyEhNTEktUkjLL1IAigAlcpPyczKTdZPz84pLEvNKihUSUxILSoBKSlKLSxS09LmUU1LTMvN"
-    "SFdz8/eMdFQxR+E4KRih8ZwUNiLIaiLQmXNbJMSg+QsGgwtAARShSQQMiow2WQ6h3CQ2ID0OyDcJHss1Po0JTQQNEaC"
-    "sYIvTFBwR5himYw/l+riHxbj6O7kDjLQwggAsA5LdQmg=="
+    "eNrT11IorswryUgtyUxWyEhNTEktUkjLL1IAigAlcpPyczKTdZPz84pLEvNKihUSUxILSoBKSlKLSxS09LmUU1LTMvNS"
+    "Fdz8/eMdFQxR+E4KRih8ZwUNiLIaiLQmXNbJMSg+QsGgwtAARShSQQMiow2WQ6j3cw2Jd/NxdAcKWxhAAIqcr2OwN1DO"
+    "PA0CuADn+0Wk"
 ))
 
 
@@ -198,10 +199,10 @@ def test_parse_header_defines_extracts_constants(plugin_registry, tmp_path):
     result = plugin_registry("symbolic-constants").dispatch(DEFINES, {"path": path})
     data = ok(result)
     assert data["file"] == {"name": "defs.h", "size": len(HEADER)} and data["data_model"] == "LP64"
-    assert data["empty"] is False and data["directives"] == 10 and data["lines"] == 11
-    assert data["conflicts"] == 1 and data["conflict_examples"] == ["DUP_V"]
-    assert data["skipped"] == {"function-like macro": 1, "reserved name": 1}
-    assert data["families"] == {"BAR": 2, "DUP": 1, "FOO": 3, "NET": 1}
+    assert data["empty"] is False and data["directives"] == 7 and data["lines"] == 8
+    assert data["conflicts"] == 0 and data["conflict_examples"] == []
+    assert data["skipped"] == {}
+    assert data["families"] == {"BAR": 2, "FOO": 3, "NET": 2}
     assert data["unresolved_examples"] == []
     constants = {item["name"]: item for item in data["constants"]["items"]}
     assert data["constants"]["total"] == 7 and set(constants) >= {"FOO_C", "BAR_Y", "NET_FLAG"}
