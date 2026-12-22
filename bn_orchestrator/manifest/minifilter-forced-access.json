@@ -4,7 +4,7 @@
   "package": "minifilter_forced_access",
   "source": {
     "repo": "y637F9QQ2x/minifilter-forced-access",
-    "ref": "1.0.0"
+    "ref": "1.0.1"
   },
   "note": "Released: source.ref pins the 1.0.0 release tag; CI clones that tag and the local loader can also read the checkout under BN_EXTENSIONS_PATH. Mini-Filter Forced-Access-Check Omission classifies the forced-access-check controls of Windows mini-filter re-opens. bn_analysis: minifilter-forced-access.scan (analysis.create_sites = FltCreateFileEx / FltCreateFileEx2 / IoCreateFileEx re-open call sites with their resolved OperationFlags and OBJECT_ATTRIBUTES constants and a name-origin class; reports the sites that set neither IO_FORCE_ACCESS_CHECK nor OBJ_FORCE_ACCESS_CHECK, ranked by severity) and minifilter-forced-access.list_sites (the same input; every analysed re-open with its forced-access-check state). The constants and the FileName backward reach come from Binary Ninja; nothing is derived from bytes.",
   "tools": [

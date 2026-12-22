@@ -80,7 +80,7 @@ def test_tool_specs_are_valid_and_match_the_manifest():
     with open(MANIFEST, encoding="utf-8") as handle:
         fragment = json.load(handle)
     assert fragment["plugin_id"] == "double-fetch-userbuffer" and fragment["package"] == "double_fetch_userbuffer"
-    assert fragment["source"] == {"repo": "y637F9QQ2x/double-fetch-userbuffer", "ref": "1.0.0"}
+    assert fragment["source"] == {"repo": "y637F9QQ2x/double-fetch-userbuffer", "ref": "1.0.1"}
     assert "the 1.0.0 release tag" in fragment["note"]
     assert {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]} == {
         (tool.name, tool.requirement, tool.bn_sources) for tool in adapter.TOOLS

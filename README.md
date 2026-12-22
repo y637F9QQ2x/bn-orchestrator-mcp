@@ -40,7 +40,7 @@ At a glance:
          '-- runs the 83 plugin cores from the checkouts under BN_EXTENSIONS_PATH
 ```
 
-> **Status:** 1.3.0. The server, the requirement model, the secure file loader, the plugin importer, the
+> **Status:** 1.3.1. The server, the requirement model, the secure file loader, the plugin importer, the
 > registry, the result envelope, the built-in tools, the orchestration meta-tools and adapters for all 83
 > plugins of the suite are implemented and tested. New tools follow
 > [docs/adapter-contract.md](docs/adapter-contract.md).
@@ -64,39 +64,39 @@ directory named after its plugin id:
 
 ```sh
 mkdir -p ~/bn-extensions && cd ~/bn-extensions
-for spec in alpc-attribute-mask-trust@1.0.0 alpc-custom-dispatcher-impgap@1.0.0 \
-    anti-analysis-seeker@1.0.4 api-typer@1.0.3 autosave@1.0.3 boilerplate-hider@1.0.3 \
-    byte-atlas@1.0.3 call-paths@1.0.2 coercion-gadget-finder@1.0.0 com-guid-resolver@1.0.3 \
-    com-mta-race@1.0.0 container-pack@1.0.3 coverage-explorer@1.0.4 dataflow-labels@1.0.3 \
-    deep-search@1.0.2 double-fetch-userbuffer@1.0.0 driver-triage@1.0.2 \
-    endpoint-object-squattability@1.0.0 entry-finder@1.0.3 \
-    exception-flow@1.1.3 flirt-loader@1.0.3 go-recover@1.2.2 hashforge@1.0.4 heap-lens@1.0.3 \
-    il-rewrite-rules@1.0.3 impersonation-discipline@1.0.0 ioc-harvester@1.0.3 \
-    ioctl-access-effect-divergence@1.0.0 ioctl-amm-pairing@1.0.0 ioctl-state-sequence@1.0.0 \
-    legacy-demangler@1.0.3 \
-    lib-fingerprint@1.2.3 log-timeline@1.0.3 magic-strings@1.0.4 minifilter-forced-access@1.0.0 \
-    ndr-count-invariant@1.0.0 ndr-union-discriminant@1.0.0 nt-types@1.1.3 \
-    ob-handle-accessmode-confusion@1.0.0 ordinal-resolver@1.0.4 \
-    patch-ledger@1.0.3 pe-rebuilder@1.0.4 pe-triage@1.1.4 plugin-devkit@1.1.1 quick-actions@1.0.3 \
-    quick-rename@1.0.3 registry-reglink-deputy@1.0.0 reparse-redirection-guard-posture@1.0.0 \
-    rpc-callback-triviality@1.0.0 rpc-dcom-server-identity-pin-gap@1.0.0 rpc-interface-inventory@1.0.0 \
-    rpc-opnum-range-gap@1.0.0 rpc-transport-reachability@1.0.0 security-verdict-discipline@1.0.0 \
-    string-decoder@1.0.3 \
-    string-recognizers@1.0.3 struct-merge@1.0.3 symbol-exporter@1.0.2 syscall-resolver@1.0.3 \
-    trust-boundary-provenance@1.0.0 \
-    upx-unpacker@1.0.2 wire-identity-trust@1.0.0 work-list@1.0.3 xref-inspector@1.1.3 \
-    btf-import@1.0.1 constant-use@1.0.1 cortexm-bringup@1.0.1 crypto-finder@1.0.1 \
-    enum-forge@1.0.4 func-patterns@1.0.1 jni-natives@1.0.1 jumptable-solver@1.0.1 \
-    kernel-image-loader@1.0.1 map-import@1.0.1 net-order@1.0.4 nim-recover@1.0.4 \
-    proto-recover@1.0.4 qt-meta@1.0.4 ram-init-recover@1.0.1 swift-recover@1.0.1 \
-    symbolic-constants@1.0.0 trace-replay@1.0.4 vtable-hunter@1.0.1; do
+for spec in alpc-attribute-mask-trust@1.0.1 alpc-custom-dispatcher-impgap@1.0.1 \
+    anti-analysis-seeker@1.0.5 api-typer@1.0.4 autosave@1.0.4 boilerplate-hider@1.0.4 \
+    byte-atlas@1.0.4 call-paths@1.0.3 coercion-gadget-finder@1.0.1 com-guid-resolver@1.0.5 \
+    com-mta-race@1.0.1 container-pack@1.0.4 coverage-explorer@1.0.6 dataflow-labels@1.0.4 \
+    deep-search@1.0.3 double-fetch-userbuffer@1.0.1 driver-triage@1.0.3 \
+    endpoint-object-squattability@1.0.1 entry-finder@1.0.4 \
+    exception-flow@1.1.4 flirt-loader@1.0.4 go-recover@1.2.3 hashforge@1.0.5 heap-lens@1.0.4 \
+    il-rewrite-rules@1.0.4 impersonation-discipline@1.0.1 ioc-harvester@1.0.4 \
+    ioctl-access-effect-divergence@1.0.1 ioctl-amm-pairing@1.0.1 ioctl-state-sequence@1.0.1 \
+    legacy-demangler@1.0.4 \
+    lib-fingerprint@1.2.4 log-timeline@1.0.4 magic-strings@1.0.5 minifilter-forced-access@1.0.1 \
+    ndr-count-invariant@1.0.1 ndr-union-discriminant@1.0.1 nt-types@1.1.4 \
+    ob-handle-accessmode-confusion@1.0.1 ordinal-resolver@1.0.5 \
+    patch-ledger@1.0.4 pe-rebuilder@1.0.5 pe-triage@1.1.5 plugin-devkit@1.1.2 quick-actions@1.0.4 \
+    quick-rename@1.0.4 registry-reglink-deputy@1.0.1 reparse-redirection-guard-posture@1.0.1 \
+    rpc-callback-triviality@1.0.1 rpc-dcom-server-identity-pin-gap@1.0.1 rpc-interface-inventory@1.0.1 \
+    rpc-opnum-range-gap@1.0.1 rpc-transport-reachability@1.0.1 security-verdict-discipline@1.0.1 \
+    string-decoder@1.0.4 \
+    string-recognizers@1.0.4 struct-merge@1.0.4 symbol-exporter@1.0.3 syscall-resolver@1.0.5 \
+    trust-boundary-provenance@1.0.1 \
+    upx-unpacker@1.0.2 wire-identity-trust@1.0.1 work-list@1.0.4 xref-inspector@1.1.4 \
+    btf-import@1.0.2 constant-use@1.0.2 cortexm-bringup@1.0.2 crypto-finder@1.0.2 \
+    enum-forge@1.0.5 func-patterns@1.0.2 jni-natives@1.0.2 jumptable-solver@1.0.2 \
+    kernel-image-loader@1.0.2 map-import@1.0.2 net-order@1.0.5 nim-recover@1.0.5 \
+    proto-recover@1.0.5 qt-meta@1.0.5 ram-init-recover@1.0.2 swift-recover@1.0.2 \
+    symbolic-constants@1.0.1 trace-replay@1.0.5 vtable-hunter@1.0.2; do
   id=${spec%@*}; ref=${spec#*@}
   git clone --quiet --depth 1 --branch "$ref" "https://github.com/y637F9QQ2x/$id.git" "$id"
 done
 ```
 
 On Windows (PowerShell), the same loop is
-`foreach ($spec in "anti-analysis-seeker@1.0.4", "api-typer@1.0.3", ...) { $id, $ref = $spec.Split("@"); git clone --quiet --depth 1 --branch $ref "https://github.com/y637F9QQ2x/$id.git" $id }`.
+`foreach ($spec in "anti-analysis-seeker@1.0.5", "api-typer@1.0.4", ...) { $id, $ref = $spec.Split("@"); git clone --quiet --depth 1 --branch $ref "https://github.com/y637F9QQ2x/$id.git" $id }`.
 
 The directory that holds the checkouts (`~/bn-extensions` above) is what `BN_EXTENSIONS_PATH` names.
 Plugins installed through Binary Ninja's Extension Manager live in directories named

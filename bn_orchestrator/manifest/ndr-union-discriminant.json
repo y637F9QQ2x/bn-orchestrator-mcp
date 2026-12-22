@@ -4,7 +4,7 @@
   "package": "ndr_union_discriminant",
   "source": {
     "repo": "y637F9QQ2x/ndr-union-discriminant",
-    "ref": "1.0.0"
+    "ref": "1.0.1"
   },
   "note": "local-only, unpublished. NDR Union Discriminant Auditor: finds every NDR (MIDL) union in a Windows PE's type format strings and emits a per-union arm and discriminant integrity verdict (a static precondition detector for the RPC/COM union type-confusion bug class). raw_bytes: ndr-union-discriminant.scan (path; optional scan_all_sections, report_scalar_unions, offset/limit) loads the PE (core.pe.load_pe) and audits its data sections (core.unions.audit_image), returning each flagged union's switch type, decoded arms, case values, default arm, type-confusion flags and verdict with image facts and scan counts. none: ndr-union-discriminant.scan_bytes (data_hex, base; optional report_scalar_unions, offset/limit) audits a raw byte region already extracted by the caller (core.unions.scan_space over core.pe.AddressSpace.from_bytes). A flagged union is a precondition to review, not a confirmed vulnerability; NDR64 union tables are not decoded. Released: source.ref pins the 1.0.0 release tag; CI clones that tag and the loader can also read the checkout via BN_EXTENSIONS_PATH.",
   "tools": [

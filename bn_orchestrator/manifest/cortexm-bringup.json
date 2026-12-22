@@ -4,7 +4,7 @@
   "package": "cortexm_bringup",
   "source": {
     "repo": "y637F9QQ2x/cortexm-bringup",
-    "ref": "1.0.1"
+    "ref": "1.0.2"
   },
   "tools": [
     {

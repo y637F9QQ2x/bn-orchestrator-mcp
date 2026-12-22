@@ -130,7 +130,7 @@ def test_tool_specs_are_valid_and_match_the_manifest():
     fragment = validate_fragment(json.loads(raw.decode("utf-8")), "string-decoder.json")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS}
-    assert fragment["source"] == {"repo": "y637F9QQ2x/string-decoder", "ref": "1.0.3"}
+    assert fragment["source"] == {"repo": "y637F9QQ2x/string-decoder", "ref": "1.0.4"}
 
 
 def test_mirrored_constants_agree_with_the_core(registry_for):

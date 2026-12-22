@@ -234,7 +234,7 @@ def test_manifest_matches_the_tools():
     assert b"\r" not in raw and raw.endswith(b"\n")
     document = json.loads(raw.decode("utf-8"))
     assert document["plugin_id"] == PLUGIN and document["package"] == "symbol_exporter"
-    assert document["source"] == {"repo": "y637F9QQ2x/symbol-exporter", "ref": "1.0.2"}
+    assert document["source"] == {"repo": "y637F9QQ2x/symbol-exporter", "ref": "1.0.3"}
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in document["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in symbol_exporter.TOOLS}
 

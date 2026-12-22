@@ -160,7 +160,7 @@ def test_tool_specs_are_valid():
 
 def test_manifest_lists_exactly_the_tools():
     fragment = {item["plugin_id"]: item for item in load_fragments()}["log-timeline"]
-    assert fragment["package"] == "log_timeline" and fragment["source"]["ref"] == "1.0.3"
+    assert fragment["package"] == "log_timeline" and fragment["source"]["ref"] == "1.0.4"
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in log_timeline.TOOLS}
 

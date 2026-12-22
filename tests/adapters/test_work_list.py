@@ -106,7 +106,7 @@ def test_tool_specs_are_valid():
 
 def test_manifest_lists_exactly_the_tools():
     fragment = {item["plugin_id"]: item for item in load_fragments()}["work-list"]
-    assert fragment["package"] == adapter.PACKAGE and fragment["source"]["ref"] == "1.0.3"
+    assert fragment["package"] == adapter.PACKAGE and fragment["source"]["ref"] == "1.0.4"
     listed = [(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]]
     assert listed == [(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS]
 
@@ -220,7 +220,7 @@ def test_parse_lenient_and_strict(run):
 def test_parse_empty_documents(run):
     assert "no header row" in error(run("parse_list", document=""))
     assert "no header row" in error(run("parse_list", document="\n\n"))
-    assert "has no 'id' column" in error(run("parse_list", document="   \n  \n"))  # a blank-looking header
+    assert "no header row" in error(run("parse_list", document="   \n  \n"))  # whitespace-only lines: no header row
     assert "invalid JSON" in error(run("parse_list", document="", format="json"))
     empty = run("parse_list", document=document([]))
     assert ok(empty)["counts"]["items"] == 0 and ok(empty)["items"]["items"] == []

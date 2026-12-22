@@ -243,7 +243,7 @@ def test_tool_specs_are_valid():
 
 def test_manifest_fragment_matches_the_tools():
     fragment = next(item for item in load_fragments() if item["plugin_id"] == "driver-triage")
-    assert fragment["package"] == "driver_triage" and fragment["source"]["ref"] == "1.0.2"
+    assert fragment["package"] == "driver_triage" and fragment["source"]["ref"] == "1.0.3"
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in dt.TOOLS}
     path = os.path.join(os.path.dirname(dt.__file__), "..", "manifest", "driver-triage.json")

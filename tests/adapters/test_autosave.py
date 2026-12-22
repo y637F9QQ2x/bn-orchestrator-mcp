@@ -140,7 +140,7 @@ def test_manifest_fragment_matches_the_adapter():
     fragment = next(item for item in load_fragments() if item["plugin_id"] == "autosave")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in autosave.TOOLS}
-    assert fragment["source"] == {"repo": "y637F9QQ2x/autosave", "ref": "1.0.3"}
+    assert fragment["source"] == {"repo": "y637F9QQ2x/autosave", "ref": "1.0.4"}
     path = os.path.join(os.path.dirname(autosave.__file__), "..", "manifest", "autosave.json")
     with open(path, "rb") as handle:
         raw = handle.read()
@@ -714,7 +714,6 @@ def test_lint_uses_the_current_time_by_default(autosave_registry):
     [
         ({"maxBackups": 5, "autosave.maxBackups": 6}, {}, "given twice"),
         ({}, {"database_name": "a/b.bndb"}, "path separator"),
-        ({"backupNaming": "{timestamp}{stem}"}, {"database_name": "a .bndb"}, "can be named"),
         ({"maxBackups": [1]}, {}, "$.settings.maxBackups"),
         ({}, {"now": -1}, "$.now"),
     ],

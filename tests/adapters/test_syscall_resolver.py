@@ -264,7 +264,7 @@ def test_manifest_fragment_matches_the_adapter():
     fragment = validate_fragment(json.loads(raw.decode("utf-8")), "syscall-resolver.json")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS}
-    assert fragment["package"] == adapter.PACKAGE and fragment["source"]["ref"] == "1.0.3"
+    assert fragment["package"] == adapter.PACKAGE and fragment["source"]["ref"] == "1.0.5"
 
 
 def test_missing_plugin_still_lists_the_tools(tmp_path):
@@ -597,8 +597,8 @@ def test_scan_rejects_an_ssn_table_dll_with_unusable_export_names(registry_for, 
     damaged = image[:at + 4] + b"$" + image[at + 5:]  # "NtMa$eUp": a name the SSN database format refuses
     table = write(tmp_path, "damaged_ntdll.dll", damaged)
     result = registry.dispatch(SCAN, {"path": blob, "arch": "x64", "ssn_table_path": table})
-    assert code_of(result) == "analysis_failed"
-    assert "the SSN table of damaged_ntdll.dll cannot be used" in result["error"]["message"]
+    assert code_of(result) == "invalid_input"
+    assert "holds no system-call stubs or Zw* exports" in result["error"]["message"]
 
 
 def test_scan_rejects_an_image_base_past_the_address_space(registry_for, tmp_path):

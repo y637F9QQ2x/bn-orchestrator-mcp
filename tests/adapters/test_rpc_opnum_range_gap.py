@@ -98,7 +98,7 @@ def test_manifest_matches_the_tools():
     expected = [{"name": t.name, "requirement": t.requirement, "bn_sources": list(t.bn_sources)}
                 for t in rpc_opnum_range_gap.TOOLS]
     assert document["tools"] == expected
-    assert document["source"] == {"repo": "y637F9QQ2x/rpc-opnum-range-gap", "ref": "1.0.0"}
+    assert document["source"] == {"repo": "y637F9QQ2x/rpc-opnum-range-gap", "ref": "1.0.1"}
     assert "the 1.0.0 release tag" in document["note"]
 
 

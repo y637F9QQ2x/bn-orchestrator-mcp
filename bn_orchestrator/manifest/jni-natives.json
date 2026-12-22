@@ -4,7 +4,7 @@
   "package": "jni_natives",
   "source": {
     "repo": "y637F9QQ2x/jni-natives",
-    "ref": "1.0.1"
+    "ref": "1.0.2"
   },
   "tools": [
     {

@@ -115,7 +115,7 @@ def test_manifest_lists_exactly_the_tools():
     assert b"\r" not in raw
     document = json.loads(raw.decode("utf-8"))
     assert document["plugin_id"] == adapter.PLUGIN_ID and document["package"] == adapter.PACKAGE
-    assert document["source"] == {"repo": "y637F9QQ2x/ioctl-amm-pairing", "ref": "1.0.0"}
+    assert document["source"] == {"repo": "y637F9QQ2x/ioctl-amm-pairing", "ref": "1.0.1"}
     assert "the 1.0.0 release tag" in document["note"]
     listed = [(item["name"], item["requirement"], tuple(item["bn_sources"])) for item in document["tools"]]
     assert listed == [(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS]
@@ -198,10 +198,9 @@ def test_both_exist_but_no_path_warns(amm):
 
 def test_find_pairings_pages(amm):
     analysis = {
-        "call_sites": [{"func": "OpenA", "callee": "IoCreateFileEx", "flag_args": [1]},
-                       {"func": "OpenB", "callee": "ZwCreateFile", "flag_args": [1]}],
-        "prev_mode_refs": [{"func": "Disp", "addr": 1}],
-        "call_graph": {"OpenA": ["Disp"], "OpenB": ["Disp"]},
+        "call_sites": [{"func": "OpenA", "callee": "IoCreateFileEx", "flag_args": [1]}],
+        "prev_mode_refs": [{"func": "Disp1", "addr": 1}, {"func": "Disp2", "addr": 2}],
+        "call_graph": {"OpenA": ["Disp1", "Disp2"]},
     }
     result = find(amm, analysis, limit=1)
     data = ok(result)

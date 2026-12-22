@@ -187,7 +187,7 @@ def test_manifest_fragment_lists_exactly_the_tools():
     fragment = validate_fragment(json.loads(raw.decode("utf-8")), "func-patterns.json")
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS}
-    assert fragment["source"] == {"repo": "y637F9QQ2x/func-patterns", "ref": "1.0.1"}
+    assert fragment["source"] == {"repo": "y637F9QQ2x/func-patterns", "ref": "1.0.2"}
 
 
 def test_missing_plugin_still_lists_the_tools(tmp_path):

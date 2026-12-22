@@ -16,3 +16,5 @@ venv/
 *.prof
 *.pstats
 *.out
+# uv lockfile (not tracked; the server pins deps in pyproject)
+uv.lock

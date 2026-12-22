@@ -118,7 +118,7 @@ def test_manifest_fragment_matches_the_adapter():
     assert b"\r" not in raw and raw.endswith(b"\n")
     fragment = json.loads(raw.decode("utf-8"))
     assert fragment["plugin_id"] == "il-rewrite-rules" and fragment["package"] == "il_rewrite"
-    assert fragment["source"] == {"repo": "y637F9QQ2x/il-rewrite-rules", "ref": "1.0.3"}
+    assert fragment["source"] == {"repo": "y637F9QQ2x/il-rewrite-rules", "ref": "1.0.4"}
     listed = [(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]]
     assert listed == [(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS]
 
