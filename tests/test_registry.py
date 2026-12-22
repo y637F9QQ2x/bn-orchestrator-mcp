@@ -355,6 +355,23 @@ def test_deadline_and_cancellation_reach_the_implementation():
     assert seen["deadline"] <= time.monotonic() + 7
 
 
+def test_a_tools_own_shorter_limit_holds_against_a_later_deadline():
+    """A pipeline step passes the meta-tool's deadline; the tool's own timeout_s still bounds the run."""
+    seen = {}
+
+    def impl(args, ctx):
+        seen.update(deadline=ctx.deadline, timeout=ctx.timeout_s)
+        return None
+
+    registry = Registry([echo_tool(impl=impl, timeout_s=7)], Config(include_timing=False))
+    before = time.monotonic()
+    late = before + 3600
+    registry.dispatch("hashforge.echo", {}, deadline=late)
+    after = time.monotonic()
+    assert seen["timeout"] == 7.0
+    assert before + 7 <= seen["deadline"] <= after + 7 < late  # started + timeout_s, not the caller's deadline
+
+
 def test_handler_that_raises_is_contained(caplog):
     def handler(arguments):
         current_context().warn("before the crash")

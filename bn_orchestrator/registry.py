@@ -378,7 +378,8 @@ class Registry:
             spec.requirement,
             self._call_config(override),
             timeout_s=timeout,
-            deadline=deadline if deadline is not None else started + timeout,
+            # the tool's own (shorter) limit holds also when the caller passes a later deadline
+            deadline=min(deadline, started + timeout) if deadline is not None else started + timeout,
             cancel_event=cancel_event,
             registry=self,
             preloaded=preloaded,

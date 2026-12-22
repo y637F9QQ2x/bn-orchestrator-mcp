@@ -204,8 +204,11 @@ the environment, so each person keeps their own paths:
 
 `claude mcp list` shows whether the server connects, and `/mcp` in a session shows its tools.
 `BN_ORCH_TOOL_NAME_STYLE=underscore` lists the tools as `pe-triage__scan` instead of `pe-triage.scan`,
-names every LLM API accepts; both forms are accepted in calls, and with the `mcp__bn-orchestrator__`
-prefix every name stays within 64 characters.
+names every LLM API accepts; both forms are accepted in calls. With the `mcp__bn-orchestrator__` prefix,
+every name stays within 64 characters except
+`mcp__bn-orchestrator__security-verdict-discipline__classify_predicates` (70 characters); for a client
+that enforces a 64-character limit, register the server under a shorter name such as `bno` (the longest
+name is then 58 characters).
 
 ### Other clients
 
@@ -878,7 +881,7 @@ around this repository, and skip when a plugin is missing -- unless `BN_ORCH_REQ
 `BN_ORCH_REAL_BINARIES=1`, and the test on real UPX output only with `UPX_UNPACKER_CORPUS` naming a
 directory of the upx-unpacker corpus files (which that plugin does not distribute; its
 `tests/corpus/PROVENANCE.md` says why); everything else uses bundled synthetic fixtures (`tests/fixtures/`). CI
-(`.github/workflows/ci.yml`) runs the matrix ubuntu/macOS/Windows x Python 3.10-3.13 against the plugin
+(`.github/workflows/ci.yml`) runs the matrix ubuntu/Windows x Python 3.10-3.13 against the plugin
 tags named in the manifest fragments and checks the coverage of the whole package and of every adapter
 module (at least 90 % line+branch each).
 

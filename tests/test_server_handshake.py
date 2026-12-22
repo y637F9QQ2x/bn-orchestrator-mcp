@@ -293,6 +293,40 @@ async def test_busy_server_reports_waiting_for_a_worker(monkeypatch):
     assert "no worker became free within 0.3 s (1 tool calls were already running)" in second["error"]["message"]
 
 
+class QueueingSlots(ConcurrencySlots):
+    """One slot that is only taken after a wait in the queue; records the deadline the wait was given."""
+
+    def __init__(self):
+        super().__init__(1)
+        self.queue_deadline = None
+
+    async def acquire(self, deadline):
+        self.queue_deadline = deadline
+        await anyio.sleep(0.2)  # queued behind other calls
+        return self.try_acquire()
+
+
+async def test_time_spent_queueing_for_a_worker_does_not_shorten_the_run():
+    """The run deadline starts when the call gets its worker, so a queued call keeps its whole time limit."""
+    seen = {}
+
+    def impl(args, ctx):
+        seen.update(deadline=ctx.deadline, timeout=ctx.timeout_s)
+        return "ran"
+
+    tool = define_tool(name="hashforge.queued", title="Queued", description="Queued.", requirement=NONE,
+                       input_schema=object_schema({}), impl=impl, timeout_s=30)
+    registry = Registry([tool], Config(include_timing=False))
+    slots = QueueingSlots()
+    envelope = await run_tool(registry, tool, {}, slots)
+    assert envelope["ok"] is True and envelope["data"] == "ran"
+    assert seen["timeout"] == 30
+    # the run's deadline lies past the queueing limit by the time spent in the queue (it would equal it if the
+    # queueing time counted against the run)
+    assert seen["deadline"] > slots.queue_deadline
+    assert slots.try_acquire()
+
+
 class SlowReleaseSlots(ConcurrencySlots):
     """One slot whose release waits for ``go``: the worker has ended but has not yet signalled that it finished."""
 

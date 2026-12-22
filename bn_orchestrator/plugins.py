@@ -50,12 +50,13 @@ import os
 import re
 import sys
 import threading
+import time
 import tokenize
 import types
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import MappingProxyType, ModuleType
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from .errors import ConfigError, PluginUnavailableError, RegistrationError, clip_text
 
@@ -68,6 +69,7 @@ __all__ = [
     "STATE_UNAVAILABLE",
     "PluginManager",
     "PluginStatus",
+    "acquire_lock",
     "configure",
     "default_manager",
     "import_core",
@@ -95,16 +97,52 @@ class PluginBusyError(PluginUnavailableError):
 #: passes no ``timeout`` (``None``: no limit).  Set per call with :func:`lock_wait_limit`.
 _LOCK_WAIT: "contextvars.ContextVar[Optional[float]]" = contextvars.ContextVar("bn_orch_plugin_lock_wait",
                                                                                default=None)
+#: The stop callback that ends such a wait early (``None``: none), set with :func:`lock_wait_limit`.
+_LOCK_STOP: "contextvars.ContextVar[Optional[Callable[[], bool]]]" = contextvars.ContextVar(
+    "bn_orch_plugin_lock_stop", default=None)
+
+#: Seconds between two looks at a stop callback while :func:`acquire_lock` waits for a lock.
+LOCK_POLL_S = 0.05
+
+
+def acquire_lock(lock: Any, timeout: Optional[float], stop: Optional[Callable[[], bool]] = None) -> bool:
+    """Take ``lock`` (a ``threading`` lock), waiting at most ``timeout`` seconds (``None``: no limit); True when taken.
+
+    With a ``stop`` callback the wait runs in slices of :data:`LOCK_POLL_S` and ends (False) as soon as
+    ``stop()`` is true, so a call the client cancelled does not keep its worker for as long as another call
+    holds the lock.  A free lock is taken even when ``stop()`` is already true.  A lock whose ``acquire`` gives
+    up well before the slice it was given has refused the wait, which then ends (False) as well.
+    """
+    if stop is None:
+        return bool(lock.acquire(timeout=-1 if timeout is None else max(0.0, timeout)))
+    if lock.acquire(timeout=0):
+        return True
+    end = None if timeout is None else time.monotonic() + max(0.0, timeout)
+    while not stop():
+        piece = LOCK_POLL_S
+        if end is not None:
+            piece = min(piece, end - time.monotonic())
+            if piece <= 0:
+                return False
+        asked = time.monotonic()
+        if lock.acquire(timeout=piece):
+            return True
+        if time.monotonic() - asked < piece / 2:
+            return False  # refused early: waiting on would only spin
+    return False
 
 
 @contextmanager
-def lock_wait_limit(seconds: Optional[float]) -> Iterator[None]:
+def lock_wait_limit(seconds: Optional[float], stop: Optional[Callable[[], bool]] = None) -> Iterator[None]:
     """Within the block, wait at most ``seconds`` for a plugin core another call is importing (see
-    :class:`PluginBusyError`); a tool call sets it to the time it has left."""
+    :class:`PluginBusyError`), and no longer once ``stop()`` is true; a tool call sets them to the time it has
+    left and to its own stop check."""
     token = _LOCK_WAIT.set(seconds)
+    stop_token = _LOCK_STOP.set(stop)
     try:
         yield
     finally:
+        _LOCK_STOP.reset(stop_token)
         _LOCK_WAIT.reset(token)
 
 #: Every plugin of the suite and its Python package name.  The package name is
@@ -532,7 +570,8 @@ class PluginManager:
         Raises :class:`PluginUnavailableError` when the plugin is missing or
         broken, :class:`PluginBusyError` when another call is still importing
         it after ``timeout`` seconds (default: the :func:`lock_wait_limit` in
-        effect, else no limit), and :class:`RegistrationError` for an unknown
+        effect, else no limit) or once the stop callback of that
+        :func:`lock_wait_limit` is true, and :class:`RegistrationError` for an unknown
         plugin id, a package name that does not belong to it or an invalid
         module name.
         """
@@ -540,7 +579,7 @@ class PluginManager:
         key = (plugin_id, module)
         wait = _LOCK_WAIT.get() if timeout is None else timeout
         lock = self._plugin_lock(plugin_id)
-        if not lock.acquire(timeout=-1 if wait is None else max(0.0, wait)):
+        if not acquire_lock(lock, wait, _LOCK_STOP.get()):
             raise PluginBusyError(plugin_id)
         try:
             cached = self._modules.get(key)

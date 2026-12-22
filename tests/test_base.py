@@ -432,6 +432,55 @@ def test_context_hold_never_waits_past_the_deadline():
             pytest.fail("must not enter")  # pragma: no cover
 
 
+class _HeldLock:
+    """A lock another call holds: each ``acquire`` really waits its timeout and is recorded; the third one
+    cancels the waiting call (the client gave up on it while it waited)."""
+
+    def __init__(self, cancel_event):
+        self.timeouts = []
+        self.cancel_event = cancel_event
+        self._held = threading.Lock()
+        self._held.acquire()
+
+    def acquire(self, timeout):
+        self.timeouts.append(timeout)
+        if len(self.timeouts) == 3:
+            self.cancel_event.set()
+        return self._held.acquire(timeout=timeout)
+
+    def release(self):  # pragma: no cover - must never be called
+        raise AssertionError("released a lock that was not acquired")
+
+
+def test_context_hold_stops_waiting_when_the_call_is_cancelled():
+    """A cancelled call leaves the wait for a busy lock at once instead of keeping its worker until the deadline."""
+    ctx = CallContext("orchestrator.sample", NONE, timeout_s=3600, cancel_event=threading.Event())
+    lock = _HeldLock(ctx.cancel_event)
+    with pytest.raises(CallCancelledError):
+        with ctx.hold(lock):
+            pytest.fail("must not enter")  # pragma: no cover
+    # short slices, and no further wait once cancelled (one unbroken wait would have been 3600 s long)
+    assert len(lock.timeouts) == 3
+    assert all(timeout <= plugins.LOCK_POLL_S for timeout in lock.timeouts)
+
+
+def test_context_import_core_stops_waiting_when_the_call_is_cancelled(tmp_path, monkeypatch):
+    from conftest import make_plugin
+
+    make_plugin(str(tmp_path), "hashforge", core={"__init__.py": "VALUE = 'ok'\n"})
+    manager = plugins.configure([str(tmp_path)])
+    ctx = CallContext("hashforge.compute_hash", NONE, timeout_s=3600, cancel_event=threading.Event())
+    lock = _HeldLock(ctx.cancel_event)
+    with monkeypatch.context() as patch:
+        patch.setattr(manager, "_plugin_lock", lambda plugin_id: lock)
+        with pytest.raises(CallCancelledError):
+            ctx.import_core("hashforge", "hashforge")
+    assert len(lock.timeouts) == 3
+    assert all(timeout <= plugins.LOCK_POLL_S for timeout in lock.timeouts)
+    fresh = CallContext("hashforge.compute_hash", NONE, timeout_s=30)
+    assert fresh.import_core("hashforge", "hashforge").VALUE == "ok"  # nothing was remembered as a failure
+
+
 def test_context_import_core_never_waits_past_the_deadline(tmp_path):
     """A core import that another (abandoned) call still holds makes this call time out, not hang."""
     from conftest import make_plugin

@@ -104,7 +104,7 @@ MAX_SPECS = 256
 VALUE_KINDS = ("const", "string", "param", "call", "load", "field", "table", "local", "addr_of", "unknown")
 DEST_KINDS = ("global", "local", "field", "table", "return", "none")
 ROLES = ("resolve", "load", "string_init", "forward")
-PLATFORMS = ("windows", "linux", "darwin")
+PLATFORMS = ("windows", "linux", "darwin", "freebsd", "android")  # core resolver.PLATFORMS
 CASES = ("none", "upper", "lower")
 #: Accepted spellings -> (encoding, byte order); a byte order of None follows the view's (big_endian).
 _ENCODING_ALIASES: Dict[str, Tuple[str, Optional[str]]] = {
@@ -355,7 +355,8 @@ ANALYSIS_SCHEMA = object_schema(
         "big_endian": {"type": "boolean", "description": "Byte order of the view (bn_binary_info; default "
                                                          "little-endian)."},
         "platform": {"enum": list(PLATFORMS), "description": "Platform family of the view (bn_binary_info): "
-                                                             "selects the meaning of dlsym pseudo-handles."},
+                                                             "selects the meaning of dlsym pseudo-handles (freebsd and android "
+                                                             "have their own RTLD_* values)."},
         "own_exports": {
             "type": "array",
             "maxItems": MAX_OWN_EXPORTS,

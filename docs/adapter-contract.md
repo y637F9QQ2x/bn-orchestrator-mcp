@@ -88,7 +88,8 @@ For a plugin with id `<plugin-id>` and package `<pkg>` (see `bn_orchestrator.plu
 The registry discovers adapter modules automatically, and the server lists their tools. For a plugin
 already in `KNOWN_PLUGINS`, also add its README catalog rows and update the section-18 table and the
 README counts (`tests/test_readme.py` checks them). A plugin new to the suite also needs a `KNOWN_PLUGINS`
-entry, an `<plugin-id>@<tag>` entry in the README clone loop, and every "40" count updated. Modules named `base` or starting with `_` are not adapters (use `_<name>.py` for private helpers
+entry, an `<plugin-id>@<tag>` entry in the README clone loop, and every plugin count (83) and tool count
+updated. Modules named `base` or starting with `_` are not adapters (use `_<name>.py` for private helpers
 shared by adapters, if ever needed). The one exception is `_orchestrator.py`: it holds the orchestration
 meta-tools (`orchestrator.list_capabilities`, `orchestrator.analyze`, `orchestrator.run_pipeline`), which
 the registry imports with the built-in tools; it may define only `orchestrator.*` tools *(enforced)*.
@@ -326,7 +327,7 @@ adds tool-specific `meta` keys; it MUST NOT use the orchestrator-owned keys `byt
 | `ctx.import_core(plugin_id, pkg, module="")` | import the plugin core or `core.<module>` (section 8) |
 | `ctx.should_stop()` | true once the call is cancelled or past its deadline; pass it to cores as their stop callback |
 | `ctx.check()` | raise `timeout` or `cancelled` if the call must stop; call it in long adapter loops |
-| `ctx.hold(lock)` | context manager: hold a `threading` lock, waiting at most until the deadline (then `timeout`) |
+| `ctx.hold(lock)` | context manager: hold a `threading` lock, waiting at most until the deadline (then `timeout`) or until the call is cancelled (then `cancelled`) |
 | `ctx.remaining_s()`, `ctx.deadline`, `ctx.timeout_s` | the time budget (monotonic clock) |
 | `ctx.warn(message)` | add a warning (deduplicated) |
 | `ctx.mark_truncated(reason=None)` | declare `data` incomplete (`meta.truncated`); `reason` becomes a warning |
@@ -529,7 +530,9 @@ precise.
 
 ## 12. Time, cancellation and determinism
 
-- Every call has a deadline (`BN_ORCH_TOOL_TIMEOUT_S`, shortened by `timeout_s`). The server abandons a
+- Every call has a deadline (`BN_ORCH_TOOL_TIMEOUT_S`, shortened by `timeout_s`), counted from the moment
+  the call gets a worker; waiting for a free worker has a limit of the same length of its own, so queueing
+  behind other calls never shortens a call's run. The server abandons a
   call that overruns it by a grace period: the call's daemon thread is not killed (Python cannot), it
   runs on, holding its concurrency slot, until the core returns -- so a core that never checks for
   cancellation costs a slot for as long as it runs. Cooperative cancellation is the only real stop. The
@@ -646,7 +649,7 @@ with file access restricted to `tests/fixtures` and the test's `tmp_path`, and t
   adapter package when a test needs a fixed catalogue). The documentation is the exception: the README's
   tool catalog lists every tool with its requirement and title, and the counts it states follow the
   catalogue *(enforced by `tests/test_readme.py`)*, so add your tools to the table of their area.
-- CI (`.github/workflows/ci.yml`) runs ubuntu/macOS/Windows x Python 3.10-3.13, clones every plugin named
+- CI (`.github/workflows/ci.yml`) runs ubuntu/Windows x Python 3.10-3.13, clones every plugin named
   in a fragment with tools (at `source.ref`) into `BN_EXTENSIONS_PATH`, and sets
   `BN_ORCH_REQUIRE_PLUGINS=1` so a missing checkout fails instead of skipping. Local green is not CI
   green: watch for `pathlib` basename differences, CRLF, and Python-version behaviour.
@@ -657,7 +660,11 @@ with file access restricted to `tests/fixtures` and the test's `tmp_path`, and t
 `pe_triage.core.report.triage(data, name, *, now, entropy_threshold, ...) -> TriageReport`, which never
 raises for malformed input but reports `report.error`.
 
-`bn_orchestrator/adapters/pe_triage.py`:
+The code below is a simplified illustration written against pe-triage 1.0.0, not the shipped adapter:
+the shipped `bn_orchestrator/adapters/pe_triage.py` and its manifest fragment have grown since (more
+tools and data keys, a later pinned tag). Read them for the current shape.
+
+`bn_orchestrator/adapters/pe_triage.py` (simplified):
 
 ```python
 """Adapter for the pe-triage plugin (PE Anomaly Triage): a raw_bytes tool."""
@@ -911,7 +918,12 @@ caller. Core API used: `CallGraph(edges)`, `search_k_shortest(graph, src, dst, k
 should_stop)` returning `SearchResult(paths, truncated, reason, steps)`, and the exceptions
 `GraphError` and `SearchCancelled`, all re-exported by `call_paths.core`.
 
-`bn_orchestrator/adapters/call_paths.py`:
+The code below is a simplified illustration written against call-paths 1.0.0, not the shipped adapter:
+the shipped `bn_orchestrator/adapters/call_paths.py` has five tools, and its `find_paths` returns more
+keys (`via`, `mode`, `shortest`, `reach`, `max_depth`; each path as `{length, nodes}`; `graph` with
+`named_nodes`) against a later pinned tag. The README's call-paths example shows the current shape.
+
+`bn_orchestrator/adapters/call_paths.py` (simplified):
 
 ```python
 """Adapter for the call-paths plugin (Call Paths): a bn_analysis tool."""
@@ -1207,8 +1219,8 @@ cancellation the call did not ask for, a defect path). With `k: 1` on `GRAPH` th
 }
 ```
 
-Both examples were run against the real plugin cores, with the tests above, before this document was
-written.
+Both examples were run against the real plugin cores at their 1.0.0 tags, with the tests above, when
+this document was first written; they are not kept in step with the shipped adapters.
 
 ## 18. The 83 plugins
 

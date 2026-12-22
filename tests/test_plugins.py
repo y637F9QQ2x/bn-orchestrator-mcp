@@ -530,3 +530,100 @@ def test_waiting_for_a_core_import_is_bounded(tmp_path):
     assert manager.import_core("hashforge", "hashforge", timeout=5).VALUE == "ok"
     assert manager.status("hashforge", probe=True).state == plugins.STATE_AVAILABLE
     assert isinstance(plugins.PluginBusyError("hashforge"), PluginUnavailableError)
+
+
+class RecordingLock:
+    """A lock another call holds: every ``acquire`` really waits its timeout on a held lock and is recorded.
+
+    ``on_call`` runs before each wait with the number of the call (1 for the first) and may return True to
+    let that acquire succeed (the holder released the lock).
+    """
+
+    def __init__(self, on_call=None):
+        self.timeouts = []
+        self.on_call = on_call
+        self._held = threading.Lock()
+        self._held.acquire()
+        self.taken = False
+
+    def acquire(self, timeout):
+        self.timeouts.append(timeout)
+        if self.on_call is not None and self.on_call(len(self.timeouts)):
+            self.taken = True
+            return True
+        return self._held.acquire(timeout=timeout)
+
+    def release(self):
+        assert self.taken
+        self.taken = False
+
+
+def test_acquire_lock_without_a_stop_callback_is_one_wait():
+    lock = threading.Lock()
+    assert plugins.acquire_lock(lock, None) is True  # no limit
+    try:
+        assert plugins.acquire_lock(lock, -5) is False  # a negative wait is no wait
+        recording = RecordingLock()
+        assert plugins.acquire_lock(recording, 0.05) is False
+        assert recording.timeouts == [0.05]
+    finally:
+        lock.release()
+
+
+def test_acquire_lock_takes_a_free_lock_even_when_told_to_stop():
+    lock = threading.Lock()
+    assert plugins.acquire_lock(lock, 0, lambda: True) is True
+    assert lock.locked()
+    lock.release()
+
+
+def test_acquire_lock_stops_waiting_once_the_caller_must_stop():
+    """A cancelled caller stops waiting after the slice in progress, however long its time limit is."""
+    stop = threading.Event()
+    recording = RecordingLock(on_call=lambda number: stop.set() if number == 3 else False)
+    assert plugins.acquire_lock(recording, 3600, stop.is_set) is False
+    # the free-lock try, then slices no longer than LOCK_POLL_S, and nothing after the cancellation
+    assert recording.timeouts[0] == 0 and len(recording.timeouts) == 3
+    assert all(0 < timeout <= plugins.LOCK_POLL_S for timeout in recording.timeouts[1:])
+    unlimited = RecordingLock(on_call=lambda number: stop.set() if number == 2 else False)
+    stop.clear()
+    assert plugins.acquire_lock(unlimited, None, stop.is_set) is False  # no time limit: only the stop ends it
+    assert len(unlimited.timeouts) == 2 and unlimited.timeouts[1] == plugins.LOCK_POLL_S
+
+
+def test_acquire_lock_sliced_wait_ends_at_its_timeout_or_when_the_lock_is_released():
+    recording = RecordingLock()
+    assert plugins.acquire_lock(recording, 0.12, lambda: False) is False
+    assert recording.timeouts[0] == 0 and len(recording.timeouts) >= 2
+    assert all(timeout <= plugins.LOCK_POLL_S for timeout in recording.timeouts)
+    released = RecordingLock(on_call=lambda number: number == 3)  # the holder lets go during the wait
+    assert plugins.acquire_lock(released, 3600, lambda: False) is True and released.taken
+    assert len(released.timeouts) == 3
+
+
+def test_acquire_lock_ends_a_wait_the_lock_refuses():
+    class Refusing:
+        def __init__(self):
+            self.calls = 0
+
+        def acquire(self, timeout):
+            self.calls += 1
+            return False
+
+    refusing = Refusing()
+    assert plugins.acquire_lock(refusing, 3600, lambda: False) is False
+    assert refusing.calls == 2  # the free-lock try and one slice: it never spins for the whole limit
+
+
+def test_a_cancelled_wait_for_a_core_import_ends_at_once(tmp_path, monkeypatch):
+    """lock_wait_limit's stop callback ends the wait for another call's import (PluginBusyError)."""
+    make_plugin(str(tmp_path), "hashforge", core={"__init__.py": "VALUE = 'ok'\n"})
+    manager = PluginManager([str(tmp_path)])
+    stop = threading.Event()
+    recording = RecordingLock(on_call=lambda number: stop.set() if number == 2 else False)
+    with monkeypatch.context() as patch:
+        patch.setattr(manager, "_plugin_lock", lambda plugin_id: recording)
+        with plugins.lock_wait_limit(3600, stop.is_set), pytest.raises(plugins.PluginBusyError):
+            manager.import_core("hashforge", "hashforge")
+    assert len(recording.timeouts) == 2
+    assert manager.import_core("hashforge", "hashforge", timeout=5).VALUE == "ok"  # nothing was remembered

@@ -124,6 +124,36 @@ def test_the_readme_states_the_gzip_member_cap():
     assert f"holds at most {MAX_GZIP_MEMBERS} gzip members" in " ".join(readme().split())
 
 
+def test_the_documented_ci_matrix_is_the_one_ci_runs():
+    with open(os.path.join(REPO_ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as handle:
+        ci = handle.read()
+    systems = re.search(r"^\s*os: \[([^\]]*)\]", ci, re.MULTILINE).group(1)
+    shown = {"ubuntu-latest": "ubuntu", "windows-latest": "Windows", "macos-latest": "macOS"}
+    names = "/".join(shown[item.strip()] for item in systems.split(","))
+    versions = re.findall(r'"(3\.\d+)"', re.search(r"^\s*python-version: \[([^\]]*)\]", ci, re.MULTILINE).group(1))
+    stated = f"{names} x Python {versions[0]}-{versions[-1]}"
+    with open(os.path.join(REPO_ROOT, "docs", "adapter-contract.md"), encoding="utf-8") as handle:
+        contract = handle.read()
+    for document in (readme(), contract):
+        text = " ".join(document.split())
+        assert stated in text
+        assert len(re.findall(r"[A-Za-z]+(?:/[A-Za-z]+)+ x Python 3\.\d+-3\.\d+", text)) == text.count(stated)
+
+
+def test_the_stated_prefixed_tool_name_lengths_are_right():
+    """The README names every underscore tool name that exceeds 64 characters with the default server prefix."""
+    from bn_orchestrator.registry import alias_of
+
+    text = " ".join(readme().split())
+    names = [alias_of(spec.name) for spec in shipped()]
+    over = sorted(f"mcp__bn-orchestrator__{name}" for name in names if len(f"mcp__bn-orchestrator__{name}") > 64)
+    stated = re.search(r"every name stays within 64 characters except (.+?); for a client", text).group(1)
+    assert stated == ", ".join(f"`{name}` ({len(name)} characters)" for name in over)
+    longest_short = max(len(f"mcp__bno__{name}") for name in names)
+    assert longest_short <= 64
+    assert f"such as `bno` (the longest name is then {longest_short} characters)" in text
+
+
 def test_the_adapter_contract_names_test_files_that_exist():
     with open(os.path.join(REPO_ROOT, "docs", "adapter-contract.md"), encoding="utf-8") as handle:
         text = handle.read()

@@ -372,6 +372,28 @@ def test_negative_constants_and_overlapping_memory(api):
     assert any("disagree with the supplied memory" in warning for warning in result["warnings"])
 
 
+@pytest.mark.parametrize("platform, pointer_size, handle, meaning", [
+    ("freebsd", 8, -2, "global symbol scope (RTLD_DEFAULT)"),
+    ("freebsd", 8, -3, "the calling image (RTLD_SELF)"),
+    ("android", 4, "0xffffffff", "global symbol scope (RTLD_DEFAULT)"),
+    ("android", 4, "0xfffffffe", "next object in the search order (RTLD_NEXT)"),
+])
+def test_freebsd_and_android_dlsym_pseudo_handles(api, platform, pointer_size, handle, meaning):
+    """The platforms the core knows beyond windows/linux/darwin are accepted and give their own RTLD_* values."""
+    assert {"freebsd", "android"} <= set(api_typer.PLATFORMS)
+    document = {
+        "pointer_size": pointer_size,
+        "platform": platform,
+        "calls": [call("0x401010", "dlsym", [const(handle), const("0x402000")], {"kind": "global", "address": "0x404000"})],
+        "memory": [{"address": "0x402000", "data_hex": b"puts\0".hex()}],
+    }
+    result = resolve(api, analysis=document)
+    assert result["ok"] is True, result["error"]
+    (item,) = result["data"]["resolved"]["items"]
+    assert item["name"] == "puts" and item["module"] is None
+    assert meaning in item["notes"]
+
+
 def test_overlapping_strings_and_encodings(api):
     document = analysis(
         calls=[call("0x401010", "LoadLibraryW", [const("0x402000")], {"kind": "global", "address": "0x404000"})],

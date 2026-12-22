@@ -805,9 +805,10 @@ class CallContext:
 
         A call abandoned at the hard time limit keeps running and may keep a
         lock, so never wait for one without a timeout; this raises ``timeout``
-        (or ``cancelled``) instead of waiting past the deadline.
+        (or ``cancelled``) instead of waiting past the deadline, and stops
+        waiting as soon as the call is cancelled.
         """
-        if not lock.acquire(timeout=self.remaining_s()):
+        if not plugins.acquire_lock(lock, self.remaining_s(), self.should_stop):
             self.check()
             raise DeadlineExceededError(
                 f"{self.tool} timed out waiting for another call to release the plugin core",
@@ -855,10 +856,11 @@ class CallContext:
         """Import a plugin core module (see :func:`bn_orchestrator.plugins.import_core`).
 
         Waiting for another call that is still importing the same plugin counts against this call's time: a
-        core import that hangs makes later calls time out instead of blocking their workers for ever.
+        core import that hangs makes later calls time out instead of blocking their workers for ever, and a
+        call cancelled while it waits stops waiting at once.
         """
         try:
-            with plugins.lock_wait_limit(self.remaining_s()):
+            with plugins.lock_wait_limit(self.remaining_s(), self.should_stop):
                 return plugins.import_core(plugin_id, pkg, module)
         except plugins.PluginBusyError:
             self.check()

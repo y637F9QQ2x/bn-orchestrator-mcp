@@ -205,9 +205,11 @@ async def run_tool(registry: Registry, spec: ToolSpec, arguments: Any, slots: Co
     """
     started = time.monotonic()
     timeout = registry.timeout_for(spec)
-    deadline = started + timeout
-    if not await slots.acquire(deadline):
+    if not await slots.acquire(started + timeout):  # waiting for a worker has a limit of its own
         return registry.timeout_envelope(spec, started=started, waited_for_worker=True)
+    # The call's own time limit starts once it has a worker: time spent queueing behind other calls (often
+    # given-up ones) is not the tool's, so it neither shortens the run nor makes the time-out blame the tool.
+    deadline = time.monotonic() + timeout
     cancel_event = threading.Event()
     finished = threading.Event()
     outcome: Dict[str, Dict[str, Any]] = {}

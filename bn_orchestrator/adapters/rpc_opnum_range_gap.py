@@ -182,8 +182,8 @@ DATA_SCHEMA = {
         "guard_count": {
             "type": "integer",
             "minimum": 0,
-            "description": "Number of supplied guards that constrained the opnum and were folded into the "
-            "enforced set (a guard on another operand is listed in skipped_guards instead of counted here).",
+            "description": "Number of guards supplied, including any listed in skipped_guards; the guards "
+            "folded into the enforced set number guard_count minus the skipped guards.",
         },
         "fully_covered": {
             "type": "boolean",
