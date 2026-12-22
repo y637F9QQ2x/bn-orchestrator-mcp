@@ -6,7 +6,7 @@
     "repo": "y637F9QQ2x/security-verdict-discipline",
     "ref": "1.0.1"
   },
-  "note": "Released on GitHub at the 1.0.0 tag; also loadable locally via BN_EXTENSIONS_PATH.",
+  "note": "Released on GitHub at the 1.0.1 tag; also loadable locally via BN_EXTENSIONS_PATH.",
   "tools": [
     {
       "name": "security-verdict-discipline.classify",

@@ -129,7 +129,7 @@ def test_manifest_fragment_matches_the_tools():
     assert fragment["plugin_id"] == "impersonation-discipline"
     assert fragment["package"] == "impersonation_discipline"
     assert fragment["source"] == {"repo": "y637F9QQ2x/impersonation-discipline", "ref": "1.0.1"}
-    assert "the 1.0.0 release tag" in fragment["note"]
+    assert "the 1.0.1 release tag" in fragment["note"]
     listed = {(tool["name"], tool["requirement"], tuple(tool["bn_sources"])) for tool in fragment["tools"]}
     assert listed == {(spec.name, spec.requirement, spec.bn_sources) for spec in imp.TOOLS}
 

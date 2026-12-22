@@ -134,7 +134,7 @@ def test_manifest_matches_the_tools():
                 for t in com_mta_race.TOOLS]
     assert document["tools"] == expected
     assert document["source"] == {"repo": "y637F9QQ2x/com-mta-race", "ref": "1.0.1"}
-    assert "the 1.0.0 release tag" in document["note"]
+    assert "the 1.0.1 release tag" in document["note"]
 
 
 def test_missing_plugin_still_lists_the_tools(tmp_path):

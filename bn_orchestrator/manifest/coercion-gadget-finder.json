@@ -6,7 +6,7 @@
     "repo": "y637F9QQ2x/coercion-gadget-finder",
     "ref": "1.0.1"
   },
-  "note": "Released: source.ref pins the 1.0.0 release tag; CI clones that tag and the orchestrator can also load the checkout from BN_EXTENSIONS_PATH. bn_analysis: coercion-gadget-finder.scan (analysis.opnums = each opnum's params with NDR descriptors, forward_reach to each sink, and impersonation_at_sink; treat_unknown_as_self) composes a per-opnum forced-authentication / confused-deputy coercion-gadget verdict. The three facts come from Binary Ninja; the plugin parses no bytes and sends no RPC.",
+  "note": "Released: source.ref pins the 1.0.1 release tag; CI clones that tag and the orchestrator can also load the checkout from BN_EXTENSIONS_PATH. bn_analysis: coercion-gadget-finder.scan (analysis.opnums = each opnum's params with NDR descriptors, forward_reach to each sink, and impersonation_at_sink; treat_unknown_as_self) composes a per-opnum forced-authentication / confused-deputy coercion-gadget verdict. The three facts come from Binary Ninja; the plugin parses no bytes and sends no RPC.",
   "tools": [
     {
       "name": "coercion-gadget-finder.scan",

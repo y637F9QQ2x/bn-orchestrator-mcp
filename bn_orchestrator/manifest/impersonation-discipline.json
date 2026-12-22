@@ -20,5 +20,5 @@
       ]
     }
   ],
-  "note": "Released: source.ref pins the 1.0.0 release tag; CI clones that tag and the orchestrator can also load the checkout from BN_EXTENSIONS_PATH. bn_analysis: impersonation-discipline.classify (analysis.sites = each impersonate/revert/sink site with its return_check, level_checked and mechanism; analysis.dominance = [dominator, dominated] pairs; analysis.token_liveness = {addr, live} facts) composes a per-region impersonation-discipline verdict from the fixed taxonomy (ignored-return, wrong-level, revert-too-early, revert-too-late). The facts come from Binary Ninja; the plugin parses no bytes and reads no file."
+  "note": "Released: source.ref pins the 1.0.1 release tag; CI clones that tag and the orchestrator can also load the checkout from BN_EXTENSIONS_PATH. bn_analysis: impersonation-discipline.classify (analysis.sites = each impersonate/revert/sink site with its return_check, level_checked and mechanism; analysis.dominance = [dominator, dominated] pairs; analysis.token_liveness = {addr, live} facts) composes a per-region impersonation-discipline verdict from the fixed taxonomy (ignored-return, wrong-level, revert-too-early, revert-too-late). The facts come from Binary Ninja; the plugin parses no bytes and reads no file."
 }

@@ -116,7 +116,7 @@ def test_manifest_lists_exactly_the_tools():
     document = json.loads(raw.decode("utf-8"))
     assert document["plugin_id"] == adapter.PLUGIN_ID and document["package"] == adapter.PACKAGE
     assert document["source"] == {"repo": "y637F9QQ2x/ioctl-amm-pairing", "ref": "1.0.1"}
-    assert "the 1.0.0 release tag" in document["note"]
+    assert "the 1.0.1 release tag" in document["note"]
     listed = [(item["name"], item["requirement"], tuple(item["bn_sources"])) for item in document["tools"]]
     assert listed == [(spec.name, spec.requirement, spec.bn_sources) for spec in adapter.TOOLS]
 
