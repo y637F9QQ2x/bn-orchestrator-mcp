@@ -6,7 +6,7 @@
     "repo": "y637F9QQ2x/security-verdict-discipline",
     "ref": "1.0.1"
   },
-  "note": "Released on GitHub at the 1.0.1 tag; also loadable locally via BN_EXTENSIONS_PATH.",
+  "note": "Released on GitHub at the 1.0.1 tag; also loadable locally via BN_EXTENSIONS_PATH. bn_analysis: security-verdict-discipline.classify (the security-predicate and sink call sites of one handler, each predicate with its return-value SSA facts, the dominance relation and the deny-path facts) composes a per-handler verdict from the fixed taxonomy (return-discarded, return-stored-but-never-branched, sink-reached-on-deny-path). none: classify_predicates classifies callee names into a security-predicate family or an impersonation API, and list_families lists the recognized families and the carved-out impersonation APIs. The facts come from Binary Ninja; the plugin parses no bytes and reads no file.",
   "tools": [
     {
       "name": "security-verdict-discipline.classify",
