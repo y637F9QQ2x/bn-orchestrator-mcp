@@ -587,7 +587,7 @@ def test_a_cut_off_function_still_answers(hider):
         "@@@ ))) ((( ;;; \x00\x01\x02",
         "MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xff\xff\x00\x00" * 8,
         "if (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((x",
-        "�� ‮ reversed \u0000",
+        "�� \u202e reversed \u0000",
     ],
 )
 def test_garbage_text_is_handled_gracefully(hider, text):

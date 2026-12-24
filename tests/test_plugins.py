@@ -421,7 +421,7 @@ def test_static_version_never_parses_the_whole_file(tmp_path, monkeypatch):
     [
         (None, (None, None)),
         ('{"name": "X", "version": "1.0"}', ("X", "1.0")),
-        ('﻿{"name": "X", "version": "1.0"}', ("X", "1.0")),
+        ('\ufeff{"name": "X", "version": "1.0"}', ("X", "1.0")),
         ('{"name": 5, "version": ["1"]}', (None, None)),
         ('{"name": "", "version": "' + "9" * 40 + '"}', (None, None)),
         ("[1, 2]", (None, None)),

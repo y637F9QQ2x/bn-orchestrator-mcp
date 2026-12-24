@@ -379,8 +379,8 @@ def test_to_json_is_deterministic():
 
 
 def test_to_json_keeps_non_ascii_text():
-    result = finalize(ok({"name": "関数"}))
-    assert "関数" in to_json(result)
+    result = finalize(ok({"name": "\u95a2\u6570"}))
+    assert "\u95a2\u6570" in to_json(result)
 
 
 # ---------------------------------------------------------------------------

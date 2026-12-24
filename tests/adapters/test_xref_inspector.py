@@ -656,7 +656,7 @@ def test_classify_paths_empty_and_garbage(plugin_registry):
 def test_classify_paths_unknown_ops_are_bounded_and_clean(plugin_registry):
     # The leaf plus a full 256-step path: 257 distinct unknown operations in one reference.
     longest = {"leaf_op": "LEAF_X", "path": [{"op": f"OP_{index}", "role": "src"} for index in range(256)]}
-    evil = {"path": [{"op": "‮EVIL\x00\x1b[31m", "role": "src"}]}
+    evil = {"path": [{"op": "\u202eEVIL\x00\x1b[31m", "role": "src"}]}
     result = paths(plugin_registry, [longest, evil, longest])
     data = ok(result)
     items = data["references"]["items"]
@@ -664,7 +664,7 @@ def test_classify_paths_unknown_ops_are_bounded_and_clean(plugin_registry):
     assert items[1]["unknown_ops"] == ["�EVIL��[31m"]
     assert data["summary"]["unknown_ops"] == 258
     warning = next(text for text in result["warnings"] if text.startswith("operation names"))
-    assert "‮" not in warning and "\x00" not in warning and warning.endswith("...")
+    assert "\u202e" not in warning and "\x00" not in warning and warning.endswith("...")
 
 
 # ----------------------------------------------------------------- contract: specs, manifest, plugin absence

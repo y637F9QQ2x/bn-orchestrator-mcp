@@ -437,7 +437,7 @@ def test_hostile_files_in_every_role_give_well_formed_envelopes(devkit, tmp_path
 
 def test_hostile_texts_give_well_formed_envelopes(devkit):
     hostile = ["[" * 200000, '{"a": ' + "9" * 5000 + "}", "[NaN]", "[1e999]", "\x00" * 100, '{"plugin": null}',
-               '{"plugin": []}', '"' * 100000, "﻿﻿{}"]
+               '{"plugin": []}', '"' * 100000, "\ufeff\ufeff{}"]
     for text in hostile:
         for arguments in ({"manifest_text": text},
                           {"manifest_text": "{}", "license_text": text, "readme_text": text, "requirements_text": text}):

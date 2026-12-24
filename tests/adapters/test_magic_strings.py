@@ -296,7 +296,7 @@ def test_inner_addresses_follow_the_string_encoding(ms_registry):
             {"address": "0x7100", "value": "ééclose_file: denied", "encoding": "AsciiString"},  # latin-1
             {"address": "0x7200", "value": "😀seek_file: denied", "encoding": "Utf32String"},
             {"address": "0x7300", "value": "éxxflush_file: denied"},  # no type and not ASCII: exact only
-            {"address": "0x7400", "value": "一一sync_file: denied", "encoding": "AsciiString"},  # not latin-1
+            {"address": "0x7400", "value": "\u4e00\u4e00sync_file: denied", "encoding": "AsciiString"},  # not latin-1
             {"address": "0x7500", "value": "😀trim_file: denied", "encoding": "Utf16String"},  # a surrogate pair
         ],
         "xrefs": [

@@ -824,11 +824,11 @@ def test_aggregate_keeps_findings_that_differ_only_in_punctuation():
         agg.add("ioc-harvester.scan", "ioc", ioc)
     for region in ("file offset 0x1 (23 bytes)", "file offset 0x12 (3 bytes)"):
         agg.add("byte-atlas.find_regions", "high_entropy_region", region)
-    agg.add("t1", "detection", "悪意")  # a name written only in non-ASCII letters is kept
-    agg.add("t2", "detection", "悪意!")
+    agg.add("t1", "detection", "\u60aa\u610f")  # a name written only in non-ASCII letters is kept
+    agg.add("t2", "detection", "\u60aa\u610f!")
     names = sorted(entry["name"] for entry in agg.findings.values())
     assert names == sorted(["ipv4: 1.2.3.45", "ipv4: 12.3.4.5", "domain: pay-pal.com", "domain: paypal.com",
-                            "file offset 0x1 (23 bytes)", "file offset 0x12 (3 bytes)", "悪意"])
+                            "file offset 0x1 (23 bytes)", "file offset 0x12 (3 bytes)", "\u60aa\u610f"])
     (detection,) = agg.of_kind("detection")
     assert detection["sources"] == ["t1", "t2"]
     agg.add("t3", "toolchain", "UPX")

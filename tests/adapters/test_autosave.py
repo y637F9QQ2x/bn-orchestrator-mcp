@@ -449,11 +449,11 @@ def test_retention_caps_the_ignored_names(autosave_registry):
 
 
 def test_retention_largest_input_stays_within_the_response_limit(autosave_registry):
-    stem = "漢" * 40  # 120 UTF-8 bytes: the longest stem the core puts into a backup name
+    stem = "\u6f22" * 40  # 120 UTF-8 bytes: the longest stem the core puts into a backup name
     supplied = [backup(f"2026{month:02d}{day:02d}T{hour:02d}{minute:02d}00.000Z", stem=stem)
                 for month in range(1, 13) for day in range(1, 8) for hour in range(0, 24, 4) for minute in range(0, 60, 6)]
     supplied = supplied[: autosave.MAX_BACKUPS - 200]
-    supplied += [{"name": "漢" * 250 + f"{index:05d}", "size": 1} for index in range(200)]
+    supplied += [{"name": "\u6f22" * 250 + f"{index:05d}", "size": 1} for index in range(200)]
     assert len(supplied) == autosave.MAX_BACKUPS
     result = retention(autosave_registry(), database_name=stem + ".bndb", backups=supplied)
     assert result["ok"] is True, result["error"]
