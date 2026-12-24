@@ -7,26 +7,21 @@ model, in one conversation, can triage a binary, recover its metadata, resolve A
 system calls, decode strings, hunt for indicators and reason over call graphs, cross-references and IL.
 It speaks JSON-RPC 2.0 over stdio and is built on the official MCP Python SDK.
 
-The orchestrator contains **no Binary Ninja**. It never disassembles, lifts or decompiles anything by
-itself, and it never fabricates analysis: every tool states exactly what it needs.
+The server does not include Binary Ninja and does not disassemble, lift or decompile code. A tool that
+needs Binary Ninja analysis takes it from the caller in its `analysis` argument.
 
 It offers **283 tools**: 6 `orchestrator.*` tools of its own and 277 tools over the cores of the 83
 plugins. By requirement, 119 tools read a file (`raw_bytes`), 78 take data from Binary Ninja
 (`bn_analysis`) and 86 need only their arguments (`none`); the [tool catalog](#tool-catalog) lists them
 all, grouped by area.
 
-At a glance:
-
-- **One server for the whole suite.** Every plugin core becomes a group of tools named
-  `<plugin-id>.<verb>` (`pe-triage.scan`, `call-paths.find_paths`), and six `orchestrator.*` tools
-  discover, plan and batch them ([built-in tools](#built-in-tools),
-  [meta-tools](#orchestration-meta-tools)).
-- **Honest about its inputs.** Each tool is tagged `raw_bytes` (the server reads the file itself),
-  `bn_analysis` (the model passes data it fetched from Binary Ninja, typically through a separate Binary
-  Ninja MCP server) or `none` ([the requirement model](#the-requirement-model)).
-- **Built for untrusted binaries.** Files are only read, never executed or written; file access is
-  fail-closed and limited to the directories you allow; every resource is bounded; the server never uses
-  `eval`, `exec`, subprocesses or the network ([security](#security)).
+Each plugin core becomes a group of tools named `<plugin-id>.<verb>` (`pe-triage.scan`,
+`call-paths.find_paths`), and six `orchestrator.*` tools discover, plan and batch them
+([built-in tools](#built-in-tools), [meta-tools](#orchestration-meta-tools)). Every tool is tagged with
+what it needs: `raw_bytes` (the server reads the file itself), `bn_analysis` (the model passes data it
+fetched from Binary Ninja, typically through a separate Binary Ninja MCP server) or `none`
+([the requirement model](#the-requirement-model)). The server reads files only inside the directories
+you allow and keeps every resource within fixed limits ([security](#security)).
 
 ```
                         MCP client (the LLM)
@@ -40,15 +35,14 @@ At a glance:
          '-- runs the 83 plugin cores from the checkouts under BN_EXTENSIONS_PATH
 ```
 
-> **Status:** 1.3.1. The server, the requirement model, the secure file loader, the plugin importer, the
-> registry, the result envelope, the built-in tools, the orchestration meta-tools and adapters for all 83
-> plugins of the suite are implemented and tested. New tools follow
+> **Status:** 1.3.1. The server has adapters for all 83 plugins of the suite; [Development](#development)
+> describes the tests and the CI matrix. New tools follow
 > [docs/adapter-contract.md](docs/adapter-contract.md).
 
-Contents: [Installation](#installation) · [Connecting a client](#connecting-a-client) ·
-[The requirement model](#the-requirement-model) · [Tool catalog](#tool-catalog) · [Results](#results) ·
-[Built-in tools](#built-in-tools) · [Orchestration meta-tools](#orchestration-meta-tools) ·
-[Configuration](#configuration) · [Security](#security) · [Development](#development) · [License](#license)
+Contents: [Installation](#installation), [Connecting a client](#connecting-a-client),
+[The requirement model](#the-requirement-model), [Tool catalog](#tool-catalog), [Results](#results),
+[Built-in tools](#built-in-tools), [Orchestration meta-tools](#orchestration-meta-tools),
+[Configuration](#configuration), [Security](#security), [Development](#development), [License](#license)
 
 ## Installation
 
@@ -100,8 +94,8 @@ On Windows (PowerShell), the same loop is
 
 The directory that holds the checkouts (`~/bn-extensions` above) is what `BN_EXTENSIONS_PATH` names.
 Plugins installed through Binary Ninja's Extension Manager live in directories named
-`<owner>_<repository>`, which the server does not search; point it at plain checkouts. A plugin that is
-not found does not stop the server: its tools stay listed and answer `plugin_unavailable`.
+`<owner>_<repository>`, which the server does not search; point it at plain checkouts. The tools of a
+plugin that is not found answer `plugin_unavailable` ([the requirement model](#the-requirement-model)).
 
 ### 2. The server
 
@@ -131,12 +125,12 @@ BN_EXTENSIONS_PATH=~/bn-extensions bn-orchestrator-mcp --check
 (PowerShell: `$env:BN_EXTENSIONS_PATH = "$HOME\bn-extensions"; bn-orchestrator-mcp --check`.)
 `--check` imports every plugin core and prints `orchestrator.status`; it exits with status 1 when a
 plugin that has tools is unavailable, and the `reason` of its row says why. `bn-orchestrator-mcp
---list-tools` prints the `tools/list` catalogue as JSON.
+--list-tools` prints the `tools/list` catalog as JSON.
 
-**Windows: the command is not found.** `pip` puts `bn-orchestrator-mcp.exe` into the `Scripts`
-directory of the Python installation or virtual environment it installed into, which an MCP client
-started from the Start menu often does not have on its `PATH`. Either give the client the full path
-(`python -c "import shutil; print(shutil.which('bn-orchestrator-mcp'))"` prints it, for example
+On Windows an MCP client may fail to find the command: `pip` puts `bn-orchestrator-mcp.exe` into the
+`Scripts` directory of the Python installation or virtual environment it installed into, and a client
+started from the Start menu often does not have that directory on its `PATH`. Either give the client the
+full path (`python -c "import shutil; print(shutil.which('bn-orchestrator-mcp'))"` prints it, for example
 `%LOCALAPPDATA%\Programs\Python\Python313\Scripts\bn-orchestrator-mcp.exe`), or run the
 module with that Python: command `C:\...\python.exe` with the arguments `-m bn_orchestrator`.
 
@@ -144,7 +138,7 @@ module with that Python: command `C:\...\python.exe` with the arguments `-m bn_o
 
 The server runs as a subprocess of the client and talks over stdin/stdout. Configure it with environment
 variables (see [Configuration](#configuration)); at least `BN_EXTENSIONS_PATH` (where the plugins are) and
-`BN_ORCH_ALLOWED_ROOTS` (which directories `raw_bytes` tools may read -- without it they answer
+`BN_ORCH_ALLOWED_ROOTS` (which directories `raw_bytes` tools may read; without it they answer
 `access_denied`). The examples use the server name `bn-orchestrator`.
 
 | variable | set it in the client configuration? | what for |
@@ -212,8 +206,7 @@ name is then 58 characters).
 
 ### Other clients
 
-Clients configured with an `mcpServers` object (most MCP clients) take the same command
-and environment:
+Clients that read an `mcpServers` object take the same command and environment:
 
 ```json
 {
@@ -281,7 +274,7 @@ calls between functions (`edges`) and, to name the nodes of its result, the func
 (`functions`). The tool names below are examples; use the ones your Binary Ninja MCP server offers. The
 model lists the functions with `list_methods` and the imports with `list_imports`, collects the calls of
 each function (from a callees tool such as `bn_callees` where the server has one, or from the call
-instructions that `get_il` shows), and passes only what it got, nothing it made up:
+instructions that `get_il` shows), and passes that data in `analysis`:
 
 ```json
 {
@@ -304,7 +297,8 @@ instructions that `get_il` shows), and passes only what it got, nothing it made 
 }
 ```
 
-The answer is computed by the call-paths core from exactly that graph, and says so:
+The call-paths core computes the answer from exactly that graph, and `meta.analysis_source` is
+`caller_supplied`:
 
 ```json
 {
@@ -336,7 +330,7 @@ Every tool carries a requirement tag, stated in its description, in its `_meta`
 | requirement   | what the caller passes | what the server does |
 |---------------|------------------------|----------------------|
 | `raw_bytes`   | `path`: an absolute path on the machine running the server | reads the file itself through the secure loader (read-only; never executed) |
-| `bn_analysis` | `analysis`: data obtained from Binary Ninja, for example through a Binary Ninja MCP server; the tool names the Binary Ninja tools that provide it (`bn_sources`) | runs the plugin core on exactly that data; results are labelled `meta.analysis_source = "caller_supplied"` and are only as complete as the data |
+| `bn_analysis` | `analysis`: data obtained from Binary Ninja, for example through a Binary Ninja MCP server; the tool names the Binary Ninja tools that provide it (`bn_sources`) | runs the plugin core on exactly that data; results are labeled `meta.analysis_source = "caller_supplied"` and are only as complete as the data |
 | `none`        | ordinary arguments (a mangled name, a hash value, a rule) | needs neither a file nor Binary Ninja data |
 
 A typical session: `orchestrator.list_capabilities` (every tool, what it needs and whether it can run
@@ -344,8 +338,8 @@ here), `orchestrator.analyze` on the file (a first look with the whole `raw_byte
 individual tools or `orchestrator.run_pipeline`, and `bn_analysis` tools fed with data fetched from
 Binary Ninja.
 
-A missing plugin never removes tools: `tools/list` always returns the complete catalogue, the tools of a
-plugin whose core is not found (or does not import) answer `plugin_unavailable`, and
+A missing plugin leaves its tools in place: `tools/list` always returns the complete catalog, the tools
+of a plugin whose core is not found (or does not import) answer `plugin_unavailable`, and
 `orchestrator.list_capabilities` and `orchestrator.status` say why.
 
 ## Tool catalog
@@ -657,10 +651,11 @@ column is its title.
 
 ### Windows local-IPC and kernel logic
 
-These adapters serve a Windows local-privilege-escalation and logic-flaw research workflow: RPC/COM
-attack-surface inventory and NDR wire-contract auditing over `raw_bytes`, and higher-order trust-boundary
-analyses (coercion gadgets, wire-identity trust, MTA races, IOCTL access-mode mismatches, mini-filter
-forced-access omissions, user-buffer double fetches) over Binary Ninja `bn_analysis` data.
+Tools in this group look for Windows local-privilege-escalation paths and logic flaws. The `raw_bytes`
+tools inventory the RPC/COM attack surface of a PE file and audit its NDR wire contracts. The
+`bn_analysis` tools run trust-boundary analyses over Binary Ninja facts the caller supplies: coercion
+gadgets, wire-identity trust, MTA races, IOCTL access-mode mismatches, mini-filter forced-access
+omissions and user-buffer double fetches.
 
 | plugin | tool | requirement | purpose |
 |--------|------|-------------|---------|
@@ -686,14 +681,14 @@ forced-access omissions, user-buffer double fetches) over Binary Ninja `bn_analy
 
 ### Windows logic-flaw verdicts (RPC, ALPC, registry, IOCTL, object manager)
 
-These adapters serve the same Windows logic-flaw research workflow at the verdict level: each composes
-Binary Ninja facts the caller supplies (`bn_analysis`) into a per-site or per-handler classification, so
-they never parse bytes. They cover RPC security-callback triviality, RPC transport reachability, RPC/DCOM
-server-identity pin gaps, RPC-endpoint and named-object squattability, custom ALPC dispatcher
-impersonation gaps, ALPC attribute-mask trust, registry REG_LINK confused-deputy sites, IOCTL
-access-effect divergence and state-gate sequencing, Ob-handle AccessMode confusion, reparse redirection
-guard posture, security-verdict discipline and trust-boundary provenance. A few also expose their
-classification tables as `none` tools.
+Each plugin in this group composes Binary Ninja facts the caller supplies (`bn_analysis`) into a
+per-site or per-handler verdict for one Windows logic-flaw class and parses no bytes. The plugins cover
+RPC security-callback triviality, RPC transport reachability, RPC/DCOM server-identity pin gaps,
+RPC-endpoint and named-object squattability, custom ALPC dispatcher impersonation gaps, ALPC
+attribute-mask trust, registry REG_LINK confused-deputy sites, IOCTL access-effect divergence and
+state-gate sequencing, Ob-handle AccessMode confusion, reparse redirection guard posture,
+security-verdict discipline and trust-boundary provenance. A few also expose their classification
+tables as `none` tools.
 
 | plugin | tool | requirement | purpose |
 |--------|------|-------------|---------|
@@ -734,8 +729,8 @@ Every tool returns the same JSON envelope, both as `structuredContent` and as JS
 - `ok` false means `data` is null and `error` holds a stable `code` (`invalid_input`, `invalid_path`,
   `file_not_found`, `access_denied`, `unsupported_binary`, `plugin_unavailable`, `analysis_failed`,
   `limit_exceeded`, `timeout`, `cancelled`, `unknown_tool`, `internal_error`) and a message.
-- `meta.truncated` true means `data` is incomplete (a page, or a list cut to the server limits; cuts are
-  listed in `meta.truncations`). Nothing is dropped silently.
+- `meta.truncated` true means `data` is incomplete (a page, or a list cut to the server limits); every
+  cut is listed in `meta.truncations`.
 - Output is deterministic (sorted keys); `meta.elapsed_ms` is the only run-dependent field and can be
   turned off. Addresses are hex strings; integers never exceed 2^53.
 - Integers in arguments are limited to +-(2^53-1), the range every JSON parser holds exactly (JSON
@@ -763,15 +758,15 @@ loader, data schemas, bounded envelopes), so they can do nothing a client could 
 
 | tool | requirement | purpose |
 |------|-------------|---------|
-| `orchestrator.list_capabilities` | `none` | the catalogue for planning: every tool with its plugin, requirement, title, description, availability on this host and an input summary (argument types, required arguments, defaults, allowed values, the fields of `analysis` with the Binary Ninja tools that provide them); which plugin cores are available or unavailable here, and why; the file access mode. Paged; filters by requirement, plugin and availability |
+| `orchestrator.list_capabilities` | `none` | the catalog for planning: every tool with its plugin, requirement, title, description, availability on this host and an input summary (argument types, required arguments, defaults, allowed values, the fields of `analysis` with the Binary Ninja tools that provide them); which plugin cores are available or unavailable here, and why; the file access mode. Paged; filters by requirement, plugin and availability |
 | `orchestrator.analyze` | `raw_bytes` | a first look at one file: a curated battery of read-only `raw_bytes` tools (container and format identification, entropy regions, debug identity, entry point and runtimes, PE triage, packers, imports, Rich header, driver triage, exception handling, UPX, Go, library fingerprints, anti-analysis signatures, system-call stubs, COM GUIDs, structured strings, IoCs) run on one shared read of the file; tools that do not apply to the format are skipped. Returns the file identity, a short synthesis (summary sentences, key facts, suggested next tools), findings deduplicated across tools with every tool that reported each one, the errors of tools that failed, and every tool's envelope |
 | `orchestrator.run_pipeline` | `none` | an ordered list of `{tool, arguments}` steps in one call. With `binary_path` the file is read once and shared: a step that takes `path` and omits it gets the file, and the value `"$binary"` stands for it in any top-level argument. Every step's envelope is returned |
 
 Bounds and isolation: steps run one after another inside the meta-tool's own call (one concurrency
 slot), each under its own time limit (`step_timeout_s`) within the call's deadline and with the client's
-cancellation; steps that could not start in time are reported as skipped. A failing step -- an error, a
-timeout, a missing plugin, even a defect -- is recorded with its error and never stops the others (a
-pipeline can ask to with `stop_on_error`). Step results are bounded (page sizes, list, string and
+cancellation; steps that could not start in time are reported as skipped. A failing step (an error, a
+timeout, a missing plugin or a defect) is recorded with its error, and the remaining steps still run
+unless the pipeline sets `stop_on_error`. Step results are bounded (page sizes, list, string and
 nesting limits) and, when the report would exceed `BN_ORCH_MAX_RESPONSE_BYTES`, compacted largest first
 (the report says which). Meta-tools never run meta-tools.
 
@@ -810,61 +805,79 @@ The test suite reads two more variables; the server ignores both:
 The server is meant to be pointed at hostile input: malware samples and other untrusted binaries, and
 tool arguments written by a model whose context may hold text planted in those binaries (prompt
 injection). It is built so that neither can make it do more than read the files it is allowed to read,
-within fixed limits:
+within fixed limits.
 
-- **File access is fail-closed.** Without `BN_ORCH_ALLOWED_ROOTS` (or an explicit
-  `BN_ORCH_ALLOW_ANY_PATH=1`), `raw_bytes` tools answer `access_denied`. With allowed roots, the fully
-  resolved path must lie inside one of them; this is checked before the file is touched.
-- **Paths are validated strictly**: absolute only; no `.`/`..` components; no symbolic links or
-  junctions; regular files only (no devices, FIFOs or directories); on Windows no UNC or device-namespace
-  paths, reserved device names or alternate data streams. Files are opened without following links and
-  without blocking, size-checked before reading, and refused if they change while being read. After the
-  open the path is resolved again: a directory swapped for a link or junction between the check and the
-  open is caught before any byte is read.
-- **Hard links are files.** A hard link is the file itself under another name, so nothing distinguishes a
-  hard link inside an allowed root from a file that lives there: a hard link to a file elsewhere (which
-  takes write access to the root, and on most systems access to the file, to create) reads that file. When
-  others can write into an allowed root, set `BN_ORCH_REFUSE_HARD_LINKS=1`: files with more than one link
-  are then refused (`access_denied`). Windows system files are hard links into `WinSxS`, so analyse copies
-  of them in that mode.
-- **Targets are data.** Files are only read; nothing from them is executed or imported.
-- **Tools are read-only.** No tool writes, renames or deletes a file. What a core produces from a file (an
-  unpacked image, a rebuilt PE, an extracted member, a symbol file) is reported by size, SHA-256 and
-  format, never written to disk and never returned in bulk.
-- **Plugin cores are isolated.** They are imported from their checkouts without modifying `sys.path` (a plugin
-  cannot shadow the standard library) and without running the plugins' Binary Ninja glue; while a core is
-  being imported, an attempt by it to import `binaryninja` fails. A missing or broken plugin makes its tools
-  report `plugin_unavailable`; it never takes the server down, and a core that is slow to import delays only
-  its own plugin's calls.
-- **Everything is bounded**: message size, argument depth and size, file size and files per call (4; each step
-  of `orchestrator.run_pipeline` counts its own), response size, list and string lengths, time per call and
-  concurrency. A call that overruns its time limit is abandoned: Python cannot stop a thread, so it runs on in
-  a daemon thread that keeps occupying its concurrency slot until its code returns (cores that take a stop
-  callback get one and stop at the deadline; a call runs on only in code that does not check), but it never
-  blocks the protocol and never keeps the process alive after the client disconnects. The same holds for a
-  call the client cancels. `orchestrator.status` lists the calls given up on that still run, and the "no
-  worker became free" error names them; if they hold every worker, restart the server (in Claude Code: `/mcp`,
-  then reconnect).
-- **Incoming messages are bounded before they are parsed.** A message with more than 1,000,000 objects and
-  arrays or 4,000,000 values is refused unparsed (`-32600`; brackets and commas inside strings do not count);
-  `tools/call` requests in progress are limited (by default 32 calls, or 8 per worker, and 128 MiB of
-  requests), and a request beyond that is answered at once with `-32000` (server busy); a request id still in
-  use is refused (`-32600`).
-- **Decompression and parsing are bounded.** Decompressed and unpacked data are capped: by
-  `BN_ORCH_MAX_FILE_BYTES` where a tool takes a size, and otherwise by the core's own limit (SSN databases 32
-  MiB, ordinal maps 16 MiB, mapped images 256 MiB); a gzip SSN database holds at most 64 gzip members; JSON
-  read from files (ordinal maps, SSN databases) is refused unparsed when it holds more objects and arrays than
-  a valid document can; whole-document parsers stop at `BN_ORCH_MAX_DOCUMENT_BYTES`.
-- **Long regular-expression calls are bounded in deep-search and in the adapters' own scans.** Python's regex
-  engine holds the GIL for a whole search, which stalls every other thread, the protocol included.
-  `deep-search` bounds the work of every regex call from the expression itself (smaller blocks, the start of
-  very long lines, for expressions that can rescan text from every start position) and refuses expressions too
-  costly for any useful buffer; argument schema patterns are anchored and repeat no group without a bound. The
-  adapters' own scans of whole code ranges (exception-flow) run in 1 MiB windows that overlap by the longest
-  match and check the deadline between windows; scans inside the plugin cores are bounded only by the cores
-  themselves.
-- The package never uses `eval`, `exec`, subprocesses, sockets or other network access.
-- Standard output is reserved for the protocol; stray output from any code goes to stderr.
+### File access
+
+File access is fail-closed. Without `BN_ORCH_ALLOWED_ROOTS` (or an explicit
+`BN_ORCH_ALLOW_ANY_PATH=1`), `raw_bytes` tools answer `access_denied`. With allowed roots, the fully
+resolved path must lie inside one of them; this is checked before the file is touched.
+
+A path must be absolute and must name a regular file. The loader refuses `.` and `..` components,
+symbolic links, junctions, devices, FIFOs and directories, and on Windows also UNC and device-namespace
+paths, reserved device names and alternate data streams. Files are opened without following links and
+without blocking, size-checked before reading, and refused if they change while being read. After the
+open the path is resolved again, so a directory swapped for a link or junction between the check and the
+open is caught before any byte is read.
+
+A hard link is the file itself under another name, so nothing distinguishes a hard link inside an
+allowed root from a file that lives there: a hard link to a file elsewhere (which takes write access to
+the root, and on most systems access to the file, to create) reads that file. When others can write into
+an allowed root, set `BN_ORCH_REFUSE_HARD_LINKS=1`: files with more than one link are then refused
+(`access_denied`). Windows system files are hard links into `WinSxS`, so analyze copies of them in that
+mode.
+
+### Targets and outputs
+
+Files are only read; nothing from them is executed or imported. No tool writes, renames or deletes a
+file. What a core produces from a file (an unpacked image, a rebuilt PE, an extracted member, a symbol
+file) is reported by size, SHA-256 and format; it is neither written to disk nor returned in bulk.
+
+### Plugin cores
+
+Plugin cores are imported from their checkouts without modifying `sys.path` (a plugin cannot shadow the
+standard library) and without running the plugins' Binary Ninja glue; while a core is being imported,
+an attempt by it to import `binaryninja` fails. A plugin that is missing or fails to import leaves the
+server running ([the requirement model](#the-requirement-model)), and a core that is slow to import
+delays only its own plugin's calls.
+
+### Limits
+
+Message size, argument depth and size, file size and files per call (4; each step of
+`orchestrator.run_pipeline` counts its own), response size, list and string lengths, time per call and
+concurrency are all bounded. A call that overruns its time limit is abandoned: Python cannot stop a
+thread, so it runs on in a daemon thread that keeps occupying its concurrency slot until its code
+returns (cores that take a stop callback get one and stop at the deadline; a call runs on only in code
+that does not check), but it does not block the protocol or keep the process alive after the client
+disconnects. The same holds for a call the client cancels. `orchestrator.status` lists the calls given up
+on that still run, and the "no worker became free" error names them; if they hold every worker, restart
+the server (reconnect it from the client).
+
+Incoming messages are bounded before they are parsed. A message with more than 1,000,000 objects and
+arrays or 4,000,000 values is refused unparsed (`-32600`; brackets and commas inside strings do not
+count). `tools/call` requests in progress are limited (by default 32 calls, or 8 per worker, and 128 MiB
+of requests), and a request beyond that is answered at once with `-32000` (server busy); a request id
+still in use is refused (`-32600`).
+
+Decompressed and unpacked data are capped: by `BN_ORCH_MAX_FILE_BYTES` where a tool takes a size, and
+otherwise by the core's own limit (SSN databases 32 MiB, ordinal maps 16 MiB, mapped images 256 MiB); a
+gzip SSN database holds at most 64 gzip members. JSON read from files (ordinal maps, SSN databases) is
+refused unparsed when it holds more objects and arrays than a valid document can, and whole-document
+parsers stop at `BN_ORCH_MAX_DOCUMENT_BYTES`.
+
+Python's regex engine holds the GIL for a whole search, which stalls every other thread, the protocol
+included, so long regular-expression calls are bounded in deep-search and in the adapters' own scans.
+`deep-search` bounds the work of every regex call from the expression itself (smaller blocks, the start
+of very long lines, for expressions that can rescan text from every start position) and refuses
+expressions too costly for any useful buffer; argument schema patterns are anchored and repeat no group
+without a bound. The adapters' own scans of whole code ranges (exception-flow) run in 1 MiB windows that
+overlap by the longest match and check the deadline between windows; scans inside the plugin cores are
+bounded only by the cores themselves.
+
+### Process
+
+The package uses no `eval`, `exec`, subprocesses, sockets or other network access. Standard output is
+reserved for the protocol; stray output from any code goes to stderr.
 
 ## Development
 
@@ -876,8 +889,8 @@ BN_EXTENSIONS_PATH=~/bn-extensions BN_ORCH_REAL_BINARIES=1 python -m pytest   # 
 ```
 
 Adapter tests need the plugin checkouts: they look in `BN_EXTENSIONS_PATH` and in the suite directory
-around this repository, and skip when a plugin is missing -- unless `BN_ORCH_REQUIRE_PLUGINS=1` is set
-(as CI does), which makes them fail instead. Tests that read uncontrolled system binaries run only with
+around this repository, and skip when a plugin is missing; with `BN_ORCH_REQUIRE_PLUGINS=1` (set in CI)
+they fail instead. Tests that read uncontrolled system binaries run only with
 `BN_ORCH_REAL_BINARIES=1`, and the test on real UPX output only with `UPX_UNPACKER_CORPUS` naming a
 directory of the upx-unpacker corpus files (which that plugin does not distribute; its
 `tests/corpus/PROVENANCE.md` says why); everything else uses bundled synthetic fixtures (`tests/fixtures/`). CI
