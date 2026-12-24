@@ -139,7 +139,7 @@ raises `RegistrationError` on any violation *(enforced)*.
 | field | type | rules |
 |-------|------|-------|
 | `name` | `str` | section 4 |
-| `title` | `str` | one line, 1-80 characters, sentence case, starting with an imperative verb ("Triage a PE file", "Find shortest call paths"). Unique across the whole catalogue *(enforced by `tests/test_registry.py`)*: a model picks tools by title, so when two plugins offer the same kind of tool, each title says what sets its tool apart ("List PE exports with the ntdll prototypes they resolve to", "List PE exports with the ordinal base and directory problems") |
+| `title` | `str` | one line, 1-80 characters, sentence case, starting with an imperative verb ("Triage a PE file", "Find shortest call paths"). Unique across the whole catalog *(enforced by `tests/test_registry.py`)*: a model picks tools by title, so when two plugins offer the same kind of tool, each title says what sets its tool apart ("List PE exports with the ntdll prototypes they resolve to", "List PE exports with the ordinal base and directory problems") |
 | `description` | `str` | 1-4000 characters (aim for under 600): an imperative sentence saying what the tool computes, then what it returns, in plain sentences. Do not restate the requirement; the server appends the requirement contract (and, for `bn_analysis`, the `bn_sources`) to every description automatically |
 | `requirement` | `str` | `"raw_bytes"`, `"bn_analysis"` or `"none"` (section 6) |
 | `input_schema` | JSON Schema object | see below |
@@ -429,13 +429,13 @@ tool's `outputSchema` is the envelope schema with your `data_schema` embedded.
 
 ## 10. Output rules: JSON-safe, bounded, paginated
 
-### Curate
+### 10.1 Curate
 
 Map core results to documented JSON objects field by field, as the worked examples do. Do
 not dump internal dataclasses or serializer output wholesale: core field names change, and models read
 what they are given. Keep what an analyst needs; leave out internal bookkeeping.
 
-### JSON-safe values
+### 10.2 JSON-safe values
 
 *(Enforced; violations become `internal_error`.)*
 
@@ -444,7 +444,7 @@ what they are given. Keep what an analyst needs; leave out internal bookkeeping.
   is refused. Convert explicitly.
 - Integers within +-(2^53-1). Finite floats only.
 
-### One form per kind of value
+### 10.3 One form per kind of value
 
 The same forms hold across all adapters:
 
@@ -459,13 +459,13 @@ The same forms hold across all adapters:
 | bytes | `bytes_preview(data)` -> `{"hex": <first 64 bytes>, "size": n, "truncated": bool}`; never bulk content |
 | object keys | snake_case |
 
-### Deterministic output
+### 10.4 Deterministic output
 
 The same input gives the same output: sort sets and dictionaries built from sets,
 keep core order where it is meaningful, and never put the current time in `data` unless the caller can
 pin it (section 12).
 
-### Bounded lists
+### 10.5 Bounded lists
 
 Every list in `data` is either paginated with `ctx.page`, or capped by a constant of the
 core or the file format that the `data_schema` states as `maxItems` (worked example A pages the
