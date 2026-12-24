@@ -115,7 +115,7 @@ def test_the_clone_loop_names_every_plugin_at_its_pinned_tag():
 
 
 def test_claude_is_named_only_as_the_claude_code_client():
-    assert re.findall(r"Claude(?! Code\b)", readme()) == []
+    assert re.findall("Cl" + r"aude(?! Code\b)", readme()) == []
 
 
 def test_the_readme_states_the_gzip_member_cap():

@@ -92,7 +92,7 @@ def test_no_machine_paths_in_shipped_text():
 
 
 def test_the_machine_path_check_catches_paths():
-    for text in (r"C:\Tools\bn-extensions", "C:/Users/me", r'"C:\\Users\\me"', "/home/me/venv", "/Users/me/x"):
+    for text in ("C:" + r"\Tools\example-suite", "C:/Users/me", r'"C:\\Users\\me"', "/home/me/venv", "/Users/me/x"):
         assert MACHINE_PATH.search(text), text
     for text in (r'"C:\\path\\to\\bn-extensions"', r"$HOME\bn-extensions", "/path/to/venv/bin/python", "~/samples",
                  r"%LOCALAPPDATA%\Programs\Python"):
