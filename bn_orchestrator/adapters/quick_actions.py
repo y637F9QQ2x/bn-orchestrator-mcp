@@ -18,7 +18,7 @@ these tools expose the parts that do not need a live view:
 * ``quick-actions.find_next_use`` (bn_analysis): the next or previous use of a variable,
   from the variable references Binary Ninja reports.
 
-Not exposed, honestly: the bit-field edit (``bitfield.plan_bitfield_edit``) needs a
+Not exposed: the bit-field edit (``bitfield.plan_bitfield_edit``) needs a
 disassembler to probe every flipped bit, and re-assembly needs an assembler; neither
 exists outside Binary Ninja, and no tool guesses what a disassembler would say.  Edit
 candidates are therefore reported as unverified.

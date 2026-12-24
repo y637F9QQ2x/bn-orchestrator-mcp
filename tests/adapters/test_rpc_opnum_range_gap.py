@@ -1,8 +1,8 @@
 """rpc-opnum-range-gap adapter tests (need a rpc-opnum-range-gap checkout: see the plugin_registry fixture).
 
 The registry is built from this adapter only, so the tests do not depend on which other adapters exist.
-Every input is a synthetic interface description built here, shaped like the structured guard facts the
-research workflow extracts for the ProcNum operand (bn_guards / bn_possible_values). The single tool is
+Every input is a synthetic interface description built here, shaped like the structured guard facts a
+caller extracts from Binary Ninja for the ProcNum operand (bn_guards / bn_possible_values). The single tool is
 bn_analysis and reads no file; the test that a path is refused needs no plugin checkout.
 """
 

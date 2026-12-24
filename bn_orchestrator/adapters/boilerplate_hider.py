@@ -1035,9 +1035,9 @@ TOOLS = [
         name="boilerplate-hider.find_boilerplate",
         title="Find compiler boilerplate in one function's HLIL",
         description=(
-            "Find the compiler boilerplate in one function's HLIL -- MSVC /GS stack-cookie setup and checks, "
+            "Find the compiler boilerplate in one function's HLIL (MSVC /GS stack-cookie setup and checks, "
             "GCC/Clang stack-protector canaries, Control Flow Guard check calls, stack probes, and optionally "
-            "/GS prolog helpers and /RTC checks -- and decide which statements can be hidden while the listing "
+            "/GS prolog helpers and /RTC checks) and decide which statements can be hidden while the listing "
             "stays coherent. Returns each recognised statement with its pattern and role, whether it is hidden "
             "or kept visible (and why), per-pattern counts, folded canary guards, hints, and optionally the "
             "cleaned HLIL listing."

@@ -1,8 +1,8 @@
 """Adapter for the go-recover plugin (Go Metadata Recovery): seven raw_bytes tools and one bn_analysis tool.
 
-The plugin recovers Go runtime metadata -- build info, the pclntab (function
-names, entry addresses, source positions, inlined calls), the moduledata,
-type descriptors and itabs -- from the bytes of a Go executable.  Its Binary
+The plugin recovers Go runtime metadata (build info, the pclntab with function
+names, entry addresses, source positions and inlined calls, the moduledata,
+type descriptors and itabs) from the bytes of a Go executable.  Its Binary
 Ninja glue (``go_recover/bn_adapter.py``) only copies the view's segments into
 a ``MemoryImage`` and calls ``core.recover.analyze_image``; the core's own
 file entry point ``core.recover.analyze_file`` does the same from the file
@@ -11,7 +11,7 @@ pointer fixups).  So every recovery tool here is ``raw_bytes``: it reads the
 file through the secure loader and calls ``analyze_file`` with the
 ``RecoverOptions`` the matching plugin command uses.
 
-One decision of the plugin genuinely depends on Binary Ninja state: which
+One decision of the plugin depends on Binary Ninja state: which
 functions to create, rename or leave alone (``bn_adapter.apply_metadata``
 only replaces analysis-generated names such as ``sub_401000``).  That is the
 ``bn_analysis`` tool ``go-recover.resolve_functions``: the caller supplies

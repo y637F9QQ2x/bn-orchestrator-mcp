@@ -322,7 +322,7 @@ def _find_go_table(ctx: CallContext, data: bytes, names: Sequence[str]) -> Tuple
 
 def _go_bases(ctx: CallContext, data: bytes, table: _GoTable, regions: Sequence[Region],
               text_start: Optional[int]) -> List[Tuple[str, int]]:
-    """Text bases for a Go 1.18+ table, best first -- the order the plugin uses (bn_adapter._go_bases)."""
+    """Text bases for a Go 1.18+ table, best first, in the order the plugin uses (bn_adapter._go_bases)."""
     gopclntab = _core(ctx, "gopclntab")
     errors = _core(ctx, "errors")
     bases: List[Tuple[str, int]] = []
@@ -879,7 +879,7 @@ def _info_from_analysis(models: Any, errors: Any, binary: Dict[str, Any]) -> Any
 
 
 def _header_from_file(ctx: CallContext, raw: Any, analysis: Dict[str, Any], notes: List[str]) -> Tuple[Optional[Any], int]:
-    """(the ``path`` file's header rebased to the caller's view, the rebase delta) -- (None, 0) when unreadable.
+    """(the ``path`` file's header rebased to the caller's view, the rebase delta), or (None, 0) when unreadable.
 
     The plugin rebases the header to the view's entry point (``bn_adapter.binary_info``); here the view's image
     base (or entry point) comes from ``analysis.binary``.
@@ -1089,9 +1089,9 @@ TOOLS = [
         name="entry-finder.find_entry_points",
         title="Find the program's main entry point",
         description=(
-            "Follow the C-runtime start-up code from the entry function to the program's own entry point -- "
-            "main, wmain, WinMain, wWinMain, DllMain, DriverEntry, Go main.main, a Rust, D or Nim main, a Delphi "
-            "program block or a UEFI entry -- by matching the supplied call lists against Main Finder's "
+            "Follow the C-runtime start-up code from the entry function to the program's own entry point "
+            "(main, wmain, WinMain, wWinMain, DllMain, DriverEntry, Go main.main, a Rust, D or Nim main, a Delphi "
+            "program block or a UEFI entry) by matching the supplied call lists against Main Finder's "
             "recognizers for glibc, musl, bionic, the BSDs, Mach-O crt1, Visual C++, MinGW-w64, Cygwin, the WDK, "
             "KMDF, EDK2 and more, also in stripped binaries. Pass path as well to read the header, the Go "
             "pclntab and the Rust evidence from the file as the plugin does. Returns every entry point found "

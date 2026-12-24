@@ -8,7 +8,7 @@ CVE-2022-30216.  The plugin folds the supplied guard facts into the enforced opn
 complement against the dispatch domain to find the opnums that escape the range restriction.
 
 The core never sees a file.  The dispatch-table opnum count and the ProcNum guard facts come from the
-research workflow's own deep analysis of the interface and the security callback (for example
+caller's Binary Ninja analysis of the interface and the security callback (for example
 ``bn_possible_values`` on the dispatch index and ``bn_guards`` on the callback), so the one tool here
 is ``bn_analysis``: the caller supplies that structured data and the adapter feeds it to the same core
 entry point, with the same combine semantics, as ``rpc_opnum_range_gap/bn_adapter.py`` does inside

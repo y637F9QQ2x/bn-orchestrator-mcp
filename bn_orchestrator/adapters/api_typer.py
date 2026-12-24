@@ -5,8 +5,8 @@ API Typer names the APIs a program resolves at run time (``GetProcAddress``, ``L
 binary as Binary Ninja's MLIL shows them (:class:`ResolutionCall`), per-function facts (control flow,
 returned values, pointer copies) and read access to the view's memory.  The orchestrator has no Binary
 Ninja, so ``api-typer.resolve_calls`` takes exactly that data from the caller (``bn_analysis``) and never
-derives calls or IL from bytes.  The core's helpers that need no binary at all -- API-name hashing, ordinal
-tables, name canonicalisation and the table of known resolution APIs -- are ``none`` tools.
+derives calls or IL from bytes.  The core's helpers that need no binary at all (API-name hashing, ordinal
+tables, name canonicalisation and the table of known resolution APIs) are ``none`` tools.
 
 Core API used (``api_typer/core``): ``models`` (``Value``, ``Dest``, ``StackArg``, ``ResolutionCall``,
 ``PointerCopy``, ``FunctionFacts``), ``reader.MemoryImage``, ``resolver.ResolutionEngine`` /
@@ -1734,8 +1734,8 @@ TOOLS = [
         name="api-typer.list_resolvers",
         title="List the known resolution APIs",
         description=(
-            "List the run-time resolution APIs the plugin recognises -- resolvers, module loaders, counted-string "
-            "initialisers and symbol forwarders -- with the 0-based argument positions of the name, module, "
+            "List the run-time resolution APIs the plugin recognizes (resolvers, module loaders, counted-string "
+            "initializers and symbol forwarders) with the 0-based argument positions of the name, module, "
             "ordinal, out-pointer and hash, and validate user-defined resolver definitions. Use it to decide "
             "which call sites to fetch from Binary Ninja for api-typer.resolve_calls."
         ),

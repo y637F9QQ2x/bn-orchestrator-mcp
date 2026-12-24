@@ -6,7 +6,7 @@ a file.  Nothing it does needs Binary Ninja analysis, so every tool here reads t
 loader:
 
 * ``container-pack.identify`` -- ``registry.detect`` plus the matched format's header rows (``Format.info``);
-  a file that is no supported container is an honest negative answer, not an error.
+  a file that is no supported container is a negative answer (``ok``), not an error.
 * ``container-pack.list_entries`` -- ``registry.analyze`` (tolerant, as the plugin's *Identify Container*
   command runs it) and ``registry.nested``: every member with size, file offset, SHA-256 and status, paged
   (a page is also shortened to a share of the response limit, with ``next_offset``, so hostile member names

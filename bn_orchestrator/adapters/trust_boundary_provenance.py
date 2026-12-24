@@ -1,6 +1,6 @@
 """Adapter for the trust-boundary-provenance plugin (Trust-Boundary Provenance Map): a bn_analysis tool.
 
-The plugin core composes the facts the research workflow reads from Binary Ninja for one component into a
+The plugin core composes the facts the caller reads from Binary Ninja for one component into a
 reusable per-handler trust-tier and boundary-read map. For each handler it classifies every input source
 into one of four ordered trust tiers (wire-untrusted, authenticated-caller, locally-derived, constant),
 plus an explicit unknown for a source whose provenance is not established, then forward-reaches each source

@@ -4,7 +4,7 @@ The orchestrator contains no Binary Ninja.  Each tool declares what it needs:
 ``raw_bytes`` tools read a file through the secure loader, ``bn_analysis`` tools
 consume analysis data the caller obtained from Binary Ninja (for example via a
 separate Binary Ninja MCP server), and ``none`` tools need nothing but their
-arguments.  Analysis is never fabricated: a tool that needs intermediate
+arguments.  Tools never synthesize analysis: a tool that needs intermediate
 language, cross-references or decompiler output only ever uses the data it was
 given.
 """

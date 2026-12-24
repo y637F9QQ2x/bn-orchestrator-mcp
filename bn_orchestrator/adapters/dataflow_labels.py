@@ -1,8 +1,8 @@
 """Adapter for the dataflow-labels plugin (Dataflow Labels): a bn_analysis tool and a none tool.
 
 The plugin propagates user-defined labels (taint) forward over MLIL SSA and reports where labeled data
-reaches a sink.  Its core consumes a program model built from Binary Ninja's MLIL SSA -- one definition
-per SSA variable, the call sites with their argument variables, and the analysed functions -- which no
+reaches a sink.  Its core consumes a program model built from Binary Ninja's MLIL SSA (one definition
+per SSA variable, the call sites with their argument variables, and the analysed functions), which no
 byte-level parser can produce.  So:
 
 * ``dataflow-labels.scan`` (``bn_analysis``) takes that model from the caller (the shape the plugin's
@@ -858,7 +858,7 @@ def _scan(args: Dict[str, Any], ctx: CallContext) -> ToolResult:
         raise InternalError("the propagation reported a cancellation although the call was not cancelled")
     if not stats.complete:
         ctx.mark_truncated(
-            f"the propagation stopped early ({stats.reason}); labels and alerts may be missing -- raise "
+            f"the propagation stopped early ({stats.reason}); labels and alerts may be missing; raise "
             "max_iterations or max_variables"
         )
     if analysis.seeds.flows_truncated:

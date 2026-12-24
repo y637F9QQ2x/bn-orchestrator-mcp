@@ -1,9 +1,9 @@
 """Adapter for the coercion-gadget-finder plugin (Coercion Gadget Finder): a bn_analysis tool.
 
 The plugin composes three facts a caller reads from Binary Ninja for one RPC
-interface -- each opnum's parameters (name plus NDR descriptor), the forward
+interface (each opnum's parameters with their NDR descriptors, the forward
 reach from a parameter to a sink, and the impersonation state in effect at that
-sink -- into a per-opnum forced-authentication / confused-deputy verdict (the
+sink) into a per-opnum forced-authentication / confused-deputy verdict (the
 MS-EFSR / MS-RPRN / MS-DFSNM coercion-gadget shape). The composition is the
 research artifact; it parses no bytes and sends no RPC.
 
@@ -327,9 +327,9 @@ TOOLS = [
         name="coercion-gadget-finder.scan",
         title="Find RPC forced-authentication coercion gadgets",
         description=(
-            "Compose the per-opnum facts a caller read from Binary Ninja for one RPC interface -- each "
+            "Compose the per-opnum facts a caller read from Binary Ninja for one RPC interface (each "
             "opnum's parameters with their NDR descriptors, the forward reach from a parameter to a sink, "
-            "and the impersonation state at that sink -- into a forced-authentication / confused-deputy "
+            "and the impersonation state at that sink) into a forced-authentication / confused-deputy "
             "coercion-gadget verdict for every opnum. Returns one row per opnum (verdict, 0-100 score, "
             "path-bearing parameters, reachable UNC-capable sinks, impersonation and a 'remote path "
             "stripped' flag), the verdict counts and the gadget opnums. Detection only: it names vulnerable "

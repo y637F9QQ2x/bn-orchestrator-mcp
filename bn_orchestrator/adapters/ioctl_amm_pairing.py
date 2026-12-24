@@ -12,7 +12,7 @@ The classifier runs over MLIL/HLIL facts a caller reads from Binary Ninja (call-
 previous-mode reads, access-check guards, the call graph and reachability edges), so the single tool is a
 ``bn_analysis`` tool: the orchestrator never lifts, disassembles or guesses any of this from bytes. The
 core (``ioctl_amm_pairing.core.analyze``) validates and bounds the supplied facts itself and reports a
-truncated analysis honestly ("at least N"); this adapter only translates the supplied data into the shape
+truncated analysis as "at least N"; this adapter only translates the supplied data into the shape
 the core consumes and curates the result into bounded JSON.
 """
 

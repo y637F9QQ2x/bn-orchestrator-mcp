@@ -1,10 +1,10 @@
 """Adapter for the impersonation-discipline plugin (Impersonation Discipline Verdict): a bn_analysis tool.
 
 The plugin consumes the facts a caller read from Binary Ninja for one privileged
-handler -- every impersonate, revert and sink site with its return-value
+handler (every impersonate, revert and sink site with its return-value
 classification, impersonation-level guard and calling mechanism, plus the
 dominance relation between those addresses and the token-liveness facts around the
-sinks -- and emits a per-region impersonation-discipline verdict drawn from a fixed
+sinks) and emits a per-region impersonation-discipline verdict drawn from a fixed
 taxonomy (ignored-return, wrong-level, revert-too-early, revert-too-late). The
 composition over the dominance and liveness relations is the research artifact; the
 core parses no bytes and reads no file.
@@ -256,10 +256,10 @@ TOOLS = [
         name="impersonation-discipline.classify",
         title="Classify a Windows handler's impersonation discipline",
         description=(
-            "Compose the facts a caller read from Binary Ninja for one privileged handler -- every "
+            "Compose the facts a caller read from Binary Ninja for one privileged handler (every "
             "impersonate, revert and sink site with its return-value classification, impersonation-level "
             "guard and calling mechanism, plus the dominance relation between those addresses and the "
-            "token-liveness facts -- into a per-region impersonation-discipline verdict. Returns findings "
+            "token-liveness facts) into a per-region impersonation-discipline verdict. Returns findings "
             "drawn from a fixed taxonomy (ignored-return, wrong-level, revert-too-early, revert-too-late), "
             "each with a severity, a one-line message and the site addresses it joins, plus the site counts "
             "and per-category and per-severity totals. Detection only: it names weak impersonation handling, "

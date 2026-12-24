@@ -5,9 +5,9 @@ function or import parameter at each call site -- runs on an interactive
 Binary Ninja oracle (``constant_use.core.trace`` asks the oracle to describe
 each IL expression on demand and walks live MLIL SSA, possible-value sets,
 thunk chains and wrapper callers).  That is not a pure snapshot, so it is not
-exposed; there is no honest ``bn_analysis`` variant of the tracer.
+exposed; there is no ``bn_analysis`` variant of the tracer, which needs live Binary Ninja queries.
 
-Only two genuinely standalone pure helpers of the core are exposed, both
+Only two standalone pure helpers of the core are exposed, both
 ``none``:
 
 * ``constant-use.decode_string``: decode a short ASCII, UTF-8 or UTF-16LE
