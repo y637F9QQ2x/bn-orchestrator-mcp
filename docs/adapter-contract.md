@@ -2,12 +2,12 @@
 
 Normative specification for authors of `bn_orchestrator/adapters/<module>.py`, contract version 1.
 
-An *adapter* exposes the analysis core of one plugin of the suite as MCP tools. It is a thin, honest
+An *adapter* exposes the analysis core of one plugin of the suite as MCP tools. It is a thin
 translation layer: it validates arguments, obtains its input (a file through the secure loader, or
 Binary Ninja data supplied by the caller), calls the plugin's pure-stdlib core, and converts the result
 into documented, bounded JSON. "MUST", "MUST NOT", "SHOULD" and "MAY" are used as in RFC 2119. Rules
-marked *(enforced)* are checked automatically -- at registration (the server refuses to start) or by
-the test suite -- so a violation cannot ship silently.
+marked *(enforced)* are checked automatically, at registration (the server refuses to start) or by
+the test suite, so a violation cannot ship silently.
 
 Contents
 
@@ -51,11 +51,11 @@ An adapter is done when every box holds:
       `ctx.page` or capped by a documented `maxItems`.
 - [ ] Expected failures raise the `OrchestratorError` subclass chosen by the "who can fix it" rule, with
       an actionable message (section 11); core cancellation is mapped with `ctx.check()` (section 12).
-- [ ] No file writes, no subprocess, no network, no `eval`/`exec`, no core function that takes a path
-      (section 13).
+- [ ] Uses none of what section 13 forbids: file writes, subprocesses, network access, `eval`/`exec`,
+      core functions that take a path.
 - [ ] `bn_orchestrator/manifest/<plugin-id>.json` lists exactly the tools (section 14).
 - [ ] `tests/adapters/test_<plugin_module>.py`; the adapter module has at least 90 % line+branch
-      coverage on its own; the whole suite passes on the CI matrix (section 15).
+      coverage on its own; the whole suite passes on every job of the CI matrix (section 15).
 
 ## 2. Where an adapter sits
 
@@ -125,7 +125,7 @@ nothing but `path`; renaming one of those tools or making another argument requi
 
 - `orchestrator.*` is reserved for the built-in tools (`bn_orchestrator/builtin.py`) and the orchestration
   meta-tools (`bn_orchestrator/adapters/_orchestrator.py`). *(enforced)*
-- Every name is unique across the whole catalogue, underscore aliases included: a collision stops the
+- Every name is unique across the whole catalog, underscore aliases included: a collision stops the
   server at start-up with a `RegistrationError` naming the tool. *(enforced)*
 - The underscore alias `<plugin-id>__<verb>` is derived automatically for clients that reject dots
   (`BN_ORCH_TOOL_NAME_STYLE=underscore`); both forms are accepted in calls. Do not define aliases
@@ -152,7 +152,7 @@ raises `RegistrationError` on any violation *(enforced)*.
 
 - A JSON Schema (draft 2020-12 dialect, no `$schema` key) of exactly this top-level form:
   `{"type": "object", "properties": {...}, "required": [...], "additionalProperties": false}`
-  (plus an optional `description`/`title`). No top-level `anyOf`/`oneOf`/`allOf` -- several clients
+  (plus an optional `description`/`title`). No top-level `anyOf`/`oneOf`/`allOf`: several clients
   reject them. Build it with `object_schema(properties, required)`.
 - Every argument name is snake_case and every argument schema has a non-empty `description`.
 - Self-contained: no `$ref`, `$defs`, `definitions`, `$id`, `$anchor`, `$dynamicRef`. (The same holds
@@ -162,17 +162,17 @@ raises `RegistrationError` on any violation *(enforced)*.
   exactly: clients whose JSON library reads numbers as doubles (JavaScript's) round larger ones before they
   arrive, so the server refuses any larger integer in the arguments *(enforced by `check_argument_bounds`)*
   and no schema may bound an integer beyond that range *(enforced at registration)*. An argument that can
-  hold a larger value -- an address, a 64-bit constant -- also accepts a decimal or `0x` hex string
+  hold a larger value (an address, a 64-bit constant) also accepts a decimal or `0x` hex string
   (`address_schema` does; a signed one adds an optional `-` to the pattern).
 - Top-level `default` values are filled in before your implementation runs (deep copies); nested
-  defaults are not -- read nested optional values with `.get(...)`.
+  defaults are not, so read nested optional values with `.get(...)`.
 - Bound everything the caller controls: `maxItems` on arrays, `maxLength` on strings, `minimum`/`maximum`
   on numbers. The schema is the first line of defence against oversized work.
 - The schema itself must validate in linear time: jsonschema runs every `pattern` with Python's regex
   engine, which holds the GIL for the whole call. Patterns are anchored (`^...$`) and repeat no group
   without a bound (`^[0-9a-f]*$`, not `^([0-9a-f]{2})*$`) *(enforced for the shipped tools by
   `tests/test_registry.py`)*; `uniqueItems` only on arrays of at most 256 items (jsonschema compares a list
-  it cannot sort, such as integers mixed with strings, pair by pair) *(enforced)* -- merge duplicates in code.
+  it cannot sort, such as integers mixed with strings, pair by pair) *(enforced)*; merge duplicates in code.
 - Reuse the fragments in `base`: `PATH_SCHEMA`, `address_schema(description)`, `offset_schema()`,
   `limit_schema(default, maximum)`, `hex_bytes_schema(description, max_bytes)`, `object_schema(...)`.
 
@@ -214,8 +214,8 @@ description, in `_meta["bn-orchestrator/requirement"]`, in `orchestrator.catalog
 - Check the format early: `ctx.binary.require_format("pe")` raises `unsupported_binary` for anything
   else. Formats (from the header sniff): `pe` (MZ with a PE signature), `mz` (DOS executable without
   one), `elf`, `macho`, `macho_fat`, `raw`, `empty`.
-- Files that Binary Ninja (or a plugin running inside it) exported -- a call-paths snapshot, a symbol
-  export -- are Binary Ninja analysis, not raw bytes. The framework has no input for them yet: do not
+- Files that Binary Ninja (or a plugin running inside it) exported (a call-paths snapshot, a symbol
+  export) are Binary Ninja analysis, not raw bytes. The framework has no input for them yet: do not
   route them through `path` or `<role>_path`. Offer the inline `analysis` form (section 6.2) and say in
   the manifest `note` that an export-file input is wanted.
 
@@ -223,7 +223,7 @@ description, in `_meta["bn-orchestrator/requirement"]`, in `orchestrator.catalog
 
 The orchestrator has no Binary Ninja. Tools whose cores consume intermediate language, cross-references,
 call graphs, types, decompiler output or Binary Ninja's string/function lists get that data from the
-caller -- typically an LLM that also drives a Binary Ninja MCP server.
+caller, typically an LLM that also drives a Binary Ninja MCP server.
 
 - MUST declare a required argument `analysis`: a closed object schema built with `object_schema(...)`
   (`additionalProperties: false`) that declares at least one field, every field snake_case and with a
@@ -238,9 +238,9 @@ caller -- typically an LLM that also drives a Binary Ninja MCP server.
   relay needs an export-file input, which the framework does not offer yet (section 6.1).
 - MUST NOT derive analysis from bytes. Never lift, disassemble, guess functions or synthesize IL, xrefs or
   call graphs from a file to "fill in" missing data. If the data is insufficient, fail with
-  `invalid_input` or answer honestly with what the data supports.
-- MAY additionally take an optional `path` when the core also needs raw bytes the caller cannot easily
-  ship (for example reading bytes at supplied addresses); the tool is still `bn_analysis`.
+  `invalid_input`, or answer with what the data supports and warn that it is incomplete.
+- MAY additionally take an optional `path` when the core also needs raw bytes that are impractical for the
+  caller to ship (for example reading bytes at supplied addresses); the tool is still `bn_analysis`.
 - Results are relative to the supplied data. Say so where it matters: warn when the data looks
   incomplete (unknown endpoints, edges to unknown functions, empty inputs), and phrase negative results
   as "not found in the supplied data". `meta.analysis_source = "caller_supplied"` is set automatically.
@@ -283,7 +283,7 @@ For tools that need neither a file nor Binary Ninja data: demangle a name, compu
 decode an IOCTL code, verify a rewrite rule, lint a supplied manifest text. They MUST NOT declare `path`
 or `analysis`. *(enforced)* Raw bytes in the arguments (a buffer to decode or hash) are always a
 `<role>_hex` argument built with `hex_bytes_schema(description, max_bytes)` and read with
-`parse_hex_bytes(args["data_hex"], "data_hex")` -- never base64, never arrays of integers.
+`parse_hex_bytes(args["data_hex"], "data_hex")`. Base64 and arrays of integers are not accepted for raw bytes.
 
 ### 6.4 Choosing
 
@@ -311,8 +311,8 @@ TOOLS = [define_tool(name="<plugin-id>.<verb>", title=..., description=..., requ
 ```
 
 The handler validates the arguments against `input_schema` (filling top-level defaults), loads `path`
-when declared, checks the deadline, runs `impl(args, ctx)`, and converts the return value -- or any
-exception -- into a finalized envelope. It never raises.
+when declared, checks the deadline, runs `impl(args, ctx)`, and converts the return value (or any
+exception) into a finalized envelope. It never raises.
 
 `impl` returns either plain data or `ToolResult(data, warnings=[...], meta={...})`. `ToolResult.meta`
 adds tool-specific `meta` keys; it MUST NOT use the orchestrator-owned keys `bytes_read`, `truncated`,
@@ -335,19 +335,18 @@ adds tool-specific `meta` keys; it MUST NOT use the orchestrator-owned keys `byt
 | `ctx.config` | the server configuration (limits); read-only |
 
 Calls run concurrently, each in its own worker thread (up to `BN_ORCH_MAX_CONCURRENCY`). Keep adapters
-stateless: no module-level mutable state, no caches shared between calls. The one exception is the
-immutable result of an expensive, pure precomputation over the plugin's bundled data, which every call
-would otherwise repeat: keep at most one, build it while holding a module-level lock with `ctx.hold(...)`
-(which also keeps concurrent calls from building several copies at once), replace it as a whole (a single
-reference assignment, so readers need no lock), and key it by the core module object it came from. No
-shipped adapter needs one today: the hashforge adapter kept its bundled corpus lookup this way until
-hashforge 1.0.1 dropped the bundled corpus; it now builds each call's corpus from the supplied export
-names and only serializes the builds with a module-level lock held with `ctx.hold(...)`, so that
-concurrent calls never hold several builds' memory at once. If a core keeps mutable
-module-level state (a cache, a registry it fills lazily), serialize the calls that touch it with a
-module-level `threading.Lock` in the adapter, held with `ctx.hold(...)` -- never a bare `with lock:`.
-A call abandoned at the hard time limit keeps running and may keep the lock; `ctx.hold` waits no longer
-than the call may run and then fails with `timeout`:
+stateless: module-level mutable state and caches shared between calls are not allowed. The one exception
+is the immutable result of an expensive, pure precomputation over the plugin's bundled data, which every
+call would otherwise repeat: keep at most one, build it while holding a module-level lock with
+`ctx.hold(...)` (which also keeps concurrent calls from building several copies at once), replace it as a
+whole (a single reference assignment, so readers need no lock), and key it by the core module object it
+came from. No shipped adapter keeps such a cache. hashforge builds each call's corpus from the supplied
+export names and serializes the builds with a module-level lock held with `ctx.hold(...)`, so concurrent
+calls hold at most one build's memory at a time. If a core keeps mutable module-level state (a cache, a
+registry it fills lazily), serialize the calls that touch it with a module-level `threading.Lock` in the
+adapter, held with `ctx.hold(...)` instead of a bare `with lock:`. A call abandoned at the hard time limit
+keeps running and may keep the lock; `ctx.hold` waits no longer than the call may run and then fails with
+`timeout`:
 
 ```python
 _CORE_LOCK = threading.Lock()
@@ -375,7 +374,7 @@ core = ctx.import_core("call-paths", "call_paths")       # <suite>/call-paths/ca
 `ctx.import_core` is `bn_orchestrator.plugins.import_core` (the process-wide `PluginManager`). Define
 the module constants `PLUGIN_ID` and `PACKAGE` once and use them in every call.
 
-- Import inside the implementation, at call time. NEVER import a plugin core at module level: a missing
+- Import inside the implementation, at call time. MUST NOT import a plugin core at module level: a missing
   plugin must still list its tools, and its calls must answer `plugin_unavailable` with the reason
   *(enforced by `tests/test_registry.py::test_adapters_are_discovered_without_importing_any_plugin_core`,
   which discovers every adapter in a fresh interpreter in which importing a core fails and checks that
@@ -430,18 +429,24 @@ tool's `outputSchema` is the envelope schema with your `data_schema` embedded.
 
 ## 10. Output rules: JSON-safe, bounded, paginated
 
-**Curate.** Map core results to documented JSON objects field by field, as the worked examples do. Do
+### Curate
+
+Map core results to documented JSON objects field by field, as the worked examples do. Do
 not dump internal dataclasses or serializer output wholesale: core field names change, and models read
 what they are given. Keep what an analyst needs; leave out internal bookkeeping.
 
-**JSON-safe** *(enforced; violations become `internal_error`)*:
+### JSON-safe values
+
+*(Enforced; violations become `internal_error`.)*
 
 - Plain values only: `dict` (string keys), `list`, `str`, `int`, `float`, `bool`, `None`. Tuples become
-  lists, enums their values, integer keys strings; anything else -- bytes, sets, dataclasses, objects --
+  lists, enums their values, integer keys strings; anything else (bytes, sets, dataclasses, objects)
   is refused. Convert explicitly.
 - Integers within +-(2^53-1). Finite floats only.
 
-**One form per kind of value**, across all adapters:
+### One form per kind of value
+
+The same forms hold across all adapters:
 
 | value | form |
 |-------|------|
@@ -454,14 +459,18 @@ what they are given. Keep what an analyst needs; leave out internal bookkeeping.
 | bytes | `bytes_preview(data)` -> `{"hex": <first 64 bytes>, "size": n, "truncated": bool}`; never bulk content |
 | object keys | snake_case |
 
-**Deterministic.** The same input gives the same output: sort sets and dictionaries built from sets,
+### Deterministic output
+
+The same input gives the same output: sort sets and dictionaries built from sets,
 keep core order where it is meaningful, and never put the current time in `data` unless the caller can
 pin it (section 12).
 
-**Bounded.** Every list in `data` is either paginated with `ctx.page`, or capped by a constant of the
+### Bounded lists
+
+Every list in `data` is either paginated with `ctx.page`, or capped by a constant of the
 core or the file format that the `data_schema` states as `maxItems` (worked example A pages the
 anomalies and caps `sections` at the core's 2048). A tool has one `offset`/`limit` pair and so pages
-one list -- the one that grows with the input; if two lists grow with it, cap one or split the tool.
+one list, the one that grows with the input; if two lists grow with it, cap one or split the tool.
 Paginate like this:
 
 ```python
@@ -484,7 +493,7 @@ paginated.
 
 Never raise out of a handler; `define_tool` guarantees it. Inside `impl`, raise the
 `bn_orchestrator.errors` class that tells the caller what to do; unexpected exceptions become
-`internal_error` (with a traceback in the server log) -- do not catch them generically.
+`internal_error` (with a traceback in the server log); do not catch them generically.
 
 | code | class | raise when |
 |------|-------|-----------|
@@ -494,17 +503,17 @@ Never raise out of a handler; `define_tool` guarantees it. Inside `impl`, raise 
 | `access_denied` | `AccessDeniedError` | (raised by the loader) |
 | `unsupported_binary` | `UnsupportedBinaryError` | the file is readable but not a format or architecture the tool handles |
 | `plugin_unavailable` | `PluginUnavailableError` | (raised by `import_core`) |
-| `analysis_failed` | `AnalysisError` | the file is in a format the tool handles, but malformed or truncated so the core cannot analyse it |
+| `analysis_failed` | `AnalysisError` | the file is in a format the tool handles, but malformed or truncated so the core cannot analyze it |
 | `limit_exceeded` | `LimitExceededError` | the input exceeds a hard cap of the core that the schema cannot bound |
 | `timeout` / `cancelled` | `DeadlineExceededError` / `CallCancelledError` | use `ctx.check()`, which picks the right one |
 | `internal_error` | `InternalError` | a defect (rarely raised explicitly) |
 
 When the input is bad, pick the code by asking **who can fix it**:
 
-1. The caller, by changing the arguments -- including supplied `analysis` data, text, `<role>_hex`
+1. The caller, by changing the arguments, including supplied `analysis` data, text, `<role>_hex`
    bytes or a mangled name that the core rejects as inconsistent or malformed -> `invalid_input`. Data
    the caller supplied is never `analysis_failed`.
-2. Nobody, because the file is not a kind the tool handles -- decide this from the format sniff or the
+2. Nobody, because the file is not a kind the tool handles; decide this from the format sniff or the
    headers before deep parsing, with `ctx.binary.require_format(...)` -> `unsupported_binary`.
 3. Nobody, because the file is the right kind but damaged, truncated or inconsistent -> `analysis_failed`.
 4. Nobody, because the input is valid but larger than a core limit the schema cannot express ->
@@ -534,14 +543,15 @@ precise.
   the call gets a worker; waiting for a free worker has a limit of the same length of its own, so queueing
   behind other calls never shortens a call's run. The server abandons a
   call that overruns it by a grace period: the call's daemon thread is not killed (Python cannot), it
-  runs on, holding its concurrency slot, until the core returns -- so a core that never checks for
-  cancellation costs a slot for as long as it runs. Cooperative cancellation is the only real stop. The
+  runs on, holding its concurrency slot, until the core returns, so a core that never checks for
+  cancellation costs a slot for as long as it runs. Only cooperative cancellation (a core that checks its
+  stop callback) ends the work early. The
   server records such calls, and calls the client cancelled that run on, in `Registry.abandoned`:
   `orchestrator.status` lists them and the "no worker became free" error names them, so an operator can
   restart a server whose workers they all hold.
 - Pass `ctx.should_stop` to every core that accepts a stop callback (names vary: `should_stop`,
   `cancelled`, `cancel`, `monitor`...). When the core then raises its cancellation exception, call
-  `ctx.check()` -- it raises `timeout` or `cancelled` -- and re-raise the original if it does not.
+  `ctx.check()` (it raises `timeout` or `cancelled`) and re-raise the original if it does not.
 - Call `ctx.check()` between expensive steps of an adapter loop.
 - If partial results are meaningful when time runs out, return them with
   `ctx.mark_truncated("stopped at the time limit after ...")` instead of failing.
@@ -551,10 +561,10 @@ precise.
 
 ## 13. Security rules
 
-- Tools are read-only: no file writes, no deletions, no changes outside the process. A core that produces
-  a binary artifact (unpacked image, rebuilt PE, extracted member, symbol file) is reported by size,
-  SHA-256 and format sniff (`bn_orchestrator.loader.sniff_format`), never written to disk and never
-  returned in bulk.
+- Tools are read-only: they do not write or delete files or change anything outside the process. A core
+  that produces a binary artifact (unpacked image, rebuilt PE, extracted member, symbol file) is reported
+  by size, SHA-256 and format sniff (`bn_orchestrator.loader.sniff_format`); it is neither written to disk
+  nor returned in bulk.
 - No `subprocess`, sockets or other network access, `ctypes`, `pickle`/`marshal`, `eval`/`exec`/`compile`
   *(enforced for the package by `tests/test_repo_hygiene.py`)*.
 - Adapter modules do not import `os`, `sys`, `pathlib`, `shutil`, `tempfile`, `glob`, `io`, `codecs`,
@@ -580,7 +590,7 @@ precise.
 - No single C-level call may run long on caller-controlled data: Python's regex engine, `Counter(data)` and
   similar calls hold the GIL throughout and freeze the whole server, event loop included. Feed them bounded
   slices (see `deep_search.regex_scan_limits` and `byte_atlas._shannon_entropy`). A scan inside a core that
-  the adapter cannot cut into pieces -- one regex call over the whole buffer -- is fixed in the core, by
+  the adapter cannot cut into pieces (one regex call over the whole buffer) is fixed in the core, by
   searching in windows that overlap by the longest match (a regex that repeats a unit without bound, such as
   printable-string extraction, follows a run that reaches the end of a window into the next one).
 
@@ -605,7 +615,7 @@ precise.
   adapter is tested against. CI clones exactly that tag (`git clone --branch <ref>`), so `ref` is a tag
   (or branch) name, never a commit hash. Bump `ref` when the adapter starts relying on a newer plugin
   release.
-- `tools`: exactly the adapter's tools -- names, requirements and `bn_sources` must match the `ToolSpec`s.
+- `tools`: exactly the adapter's tools; names, requirements and `bn_sources` must match the `ToolSpec`s.
   *(enforced by `tests/test_manifest.py`)*
 - A plugin whose core offers nothing meaningful outside a live Binary Ninja session gets a fragment with
   `"tools": []` and a `"note"` explaining why, and no adapter module. *(enforced)*
@@ -639,20 +649,20 @@ with file access restricted to `tests/fixtures` and the test's `tmp_path`, and t
   the schema already prevents) are tested with a stand-in core: `monkeypatch.setattr(plugins,
   "import_core", ...)` returning an object with the attributes the adapter uses (worked example B).
 - Tests that read uncontrolled system binaries are gated with `realbin.requires_real_binaries`
-  (`BN_ORCH_REAL_BINARIES=1`) and never carry coverage. No wall-clock assertions tighter than 30 s, no
-  network.
+  (`BN_ORCH_REAL_BINARIES=1`) and never carry coverage. Wall-clock assertions allow at least 30 s, and
+  tests do not use the network.
 - Coverage: every adapter module at least 90 % line+branch on its own, and the whole package at least
   90 % *(both enforced by CI: a dedicated step checks each `bn_orchestrator/adapters/*.py`)*. Check
   locally: `python -m coverage run -m pytest && python -m coverage report --include="*adapters/<module>.py"`.
 - Tests outside your adapter's test file must not assume which adapters exist: the whole suite has to
   stay green whatever the set of adapters is (build `Registry(builtin_tools(), config)` or a synthetic
-  adapter package when a test needs a fixed catalogue). The documentation is the exception: the README's
+  adapter package when a test needs a fixed catalog). The documentation is the exception: the README's
   tool catalog lists every tool with its requirement and title, and the counts it states follow the
-  catalogue *(enforced by `tests/test_readme.py`)*, so add your tools to the table of their area.
+  catalog *(enforced by `tests/test_readme.py`)*, so add your tools to the table of their area.
 - CI (`.github/workflows/ci.yml`) runs ubuntu/Windows x Python 3.10-3.13, clones every plugin named
   in a fragment with tools (at `source.ref`) into `BN_EXTENSIONS_PATH`, and sets
-  `BN_ORCH_REQUIRE_PLUGINS=1` so a missing checkout fails instead of skipping. Local green is not CI
-  green: watch for `pathlib` basename differences, CRLF, and Python-version behaviour.
+  `BN_ORCH_REQUIRE_PLUGINS=1` so a missing checkout fails instead of skipping. Tests that pass locally
+  can fail in CI: check `pathlib` basename differences, CRLF line endings and Python-version differences.
 
 ## 16. Worked example A: a raw_bytes tool (pe-triage)
 
@@ -912,8 +922,8 @@ These tests reach 100 % line+branch coverage of the adapter. A call with `limit:
 
 ## 17. Worked example B: a bn_analysis tool (call-paths)
 
-`call-paths` searches paths in a call graph. Its core cannot build that graph from a file -- the graph
-is Binary Ninja's analysis (functions and the calls inside them) -- so the tool takes it from the
+`call-paths` searches paths in a call graph. Its core cannot build that graph from a file: the graph
+is Binary Ninja's analysis (functions and the calls inside them), so the tool takes it from the
 caller. Core API used: `CallGraph(edges)`, `search_k_shortest(graph, src, dst, k, max_depth, *,
 should_stop)` returning `SearchResult(paths, truncated, reason, steps)`, and the exceptions
 `GraphError` and `SearchCancelled`, all re-exported by `call_paths.core`.
@@ -1066,8 +1076,8 @@ What it demonstrates: a precisely documented, closed `analysis` object using the
 bounds sized for what a model can relay and far below the core's own limits; semantic validation with
 precise
 `invalid_input` messages; `ctx.should_stop` passed to the core and its cancellation mapped through
-`ctx.check()`; the core's truncation surfaced as `meta.truncated` plus a warning; an honest empty answer
-that says how the supplied data can hide paths; hex addresses throughout.
+`ctx.check()`; the core's truncation surfaced as `meta.truncated` plus a warning; an empty answer with a
+warning that names how the supplied data can hide paths; hex addresses throughout.
 
 How an orchestrating model feeds it: list the functions with the Binary Ninja MCP server
 (`bn_functions`), collect each function's callees (`bn_callees`), turn them into `{caller, callee}`
@@ -1219,8 +1229,6 @@ cancellation the call did not ask for, a defect path). With `k: 1` on `GRAPH` th
 }
 ```
 
-Both examples were run against the real plugin cores at their 1.0.0 tags, with the tests above, when
-this document was first written; they are not kept in step with the shipped adapters.
 
 ## 18. The 83 plugins
 
@@ -1316,7 +1324,3 @@ against, with a note on what the adapter covers and what it leaves out.
 | work-list | work_list | 0 | 0 | 4 | 4 |
 | xref-inspector | xref_inspector | 0 | 3 | 0 | 3 |
 | **all 83** | | **117** | **78** | **82** | **277** |
-
-Before the adapters existed, this section held a survey of each core's public API as a starting point;
-the shipped adapters supersede it (for example `autosave` and `quick-actions`, once expected to offer
-no tools, offer 3 and 6).
