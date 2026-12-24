@@ -340,7 +340,7 @@ is the immutable result of an expensive, pure precomputation over the plugin's b
 call would otherwise repeat: keep at most one, build it while holding a module-level lock with
 `ctx.hold(...)` (which also keeps concurrent calls from building several copies at once), replace it as a
 whole (a single reference assignment, so readers need no lock), and key it by the core module object it
-came from. No shipped adapter keeps such a cache. hashforge builds each call's corpus from the supplied
+came from. No shipped adapter keeps such a cache. The hashforge adapter builds each call's corpus from the supplied
 export names and serializes the builds with a module-level lock held with `ctx.hold(...)`, so concurrent
 calls hold at most one build's memory at a time. If a core keeps mutable module-level state (a cache, a
 registry it fills lazily), serialize the calls that touch it with a module-level `threading.Lock` in the
@@ -1228,7 +1228,6 @@ cancellation the call did not ask for, a defect path). With `k: 1` on `GRAPH` th
   "meta": {"bytes_read": 0, "truncated": true, "analysis_source": "caller_supplied"}
 }
 ```
-
 
 ## 18. The 83 plugins
 
