@@ -1,7 +1,7 @@
 """Adapter for the coercion-gadget-finder plugin (Coercion Gadget Finder): a bn_analysis tool.
 
 The plugin composes three facts a caller reads from Binary Ninja for one RPC
-interface (each opnum's parameters with their NDR descriptors, the forward
+interface (each opnum's parameters by name and NDR descriptor, the forward
 reach from a parameter to a sink, and the impersonation state in effect at that
 sink) into a per-opnum forced-authentication / confused-deputy verdict (the
 MS-EFSR / MS-RPRN / MS-DFSNM coercion-gadget shape). The composition is the
