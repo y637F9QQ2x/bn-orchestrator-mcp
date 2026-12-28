@@ -1,6 +1,6 @@
 # bn-orchestrator-mcp
 
-An [MCP](https://modelcontextprotocol.io) server that lets an LLM orchestrate a suite of 83 Binary Ninja
+An [MCP](https://modelcontextprotocol.io) server that lets an LLM orchestrate a suite of 84 Binary Ninja
 reverse-engineering extensions (`pe-triage`, `deep-search`, `call-paths`,
 `go-recover`, ...). It exposes the pure-Python analysis cores of those plugins as MCP tools, so that one
 model, in one conversation, can triage a binary, recover its metadata, resolve API hashes, ordinals and
@@ -10,8 +10,8 @@ It speaks JSON-RPC 2.0 over stdio and is built on the official MCP Python SDK.
 The server does not include Binary Ninja and does not disassemble, lift or decompile code. A tool that
 needs Binary Ninja analysis takes it from the caller in its `analysis` argument.
 
-It offers **283 tools**: 6 `orchestrator.*` tools of its own and 277 tools over the cores of the 83
-plugins. By requirement, 119 tools read a file (`raw_bytes`), 78 take data from Binary Ninja
+It offers **291 tools**: 6 `orchestrator.*` tools of its own and 285 tools over the cores of the 84
+plugins. By requirement, 127 tools read a file (`raw_bytes`), 78 take data from Binary Ninja
 (`bn_analysis`) and 86 need only their arguments (`none`); the [tool catalog](#tool-catalog) lists them
 all, grouped by area.
 
@@ -32,10 +32,10 @@ you allow and keeps every resource within fixed limits ([security](#security)).
          |-- raw_bytes tools: read files under BN_ORCH_ALLOWED_ROOTS (read-only)
          |-- bn_analysis tools: compute on exactly the `analysis` data the model passes
          |                      (fetched from the Binary Ninja MCP server)
-         '-- runs the 83 plugin cores from the checkouts under BN_EXTENSIONS_PATH
+         '-- runs the 84 plugin cores from the checkouts under BN_EXTENSIONS_PATH
 ```
 
-> **Status:** 1.3.1. The server has adapters for all 83 plugins of the suite; [Development](#development)
+> **Status:** 1.4.0. The server has adapters for all 84 plugins of the suite; [Development](#development)
 > describes the tests and the CI matrix. New tools follow
 > [docs/adapter-contract.md](docs/adapter-contract.md).
 
@@ -82,7 +82,7 @@ for spec in alpc-attribute-mask-trust@1.0.1 alpc-custom-dispatcher-impgap@1.0.1 
     btf-import@1.0.2 constant-use@1.0.2 cortexm-bringup@1.0.2 crypto-finder@1.0.2 \
     enum-forge@1.0.5 func-patterns@1.0.2 jni-natives@1.0.2 jumptable-solver@1.0.2 \
     kernel-image-loader@1.0.2 map-import@1.0.2 net-order@1.0.5 nim-recover@1.0.5 \
-    proto-recover@1.0.5 qt-meta@1.0.5 ram-init-recover@1.0.2 swift-recover@1.0.2 \
+    pdb-export@1.0.0 proto-recover@1.0.5 qt-meta@1.0.5 ram-init-recover@1.0.2 swift-recover@1.0.2 \
     symbolic-constants@1.0.1 trace-replay@1.0.5 vtable-hunter@1.0.2; do
   id=${spec%@*}; ref=${spec#*@}
   git clone --quiet --depth 1 --branch "$ref" "https://github.com/y637F9QQ2x/$id.git" "$id"
@@ -344,10 +344,10 @@ of a plugin whose core is not found (or does not import) answer `plugin_unavaila
 
 ## Tool catalog
 
-283 tools: 6 `orchestrator.*` tools ([built-in tools](#built-in-tools) and
-[meta-tools](#orchestration-meta-tools)) and 277 plugin tools, of which 117 read a file (`raw_bytes`), 78
+291 tools: 6 `orchestrator.*` tools ([built-in tools](#built-in-tools) and
+[meta-tools](#orchestration-meta-tools)) and 285 plugin tools, of which 125 read a file (`raw_bytes`), 78
 take Binary Ninja data (`bn_analysis`) and 82 need only their arguments (`none`). Counting the
-orchestrator's own: 119 `raw_bytes`, 78 `bn_analysis`, 86 `none`. Each tool's description and argument
+orchestrator's own: 127 `raw_bytes`, 78 `bn_analysis`, 86 `none`. Each tool's description and argument
 schema (`tools/list`, `orchestrator.list_capabilities`) say exactly what it takes and returns; the purpose
 column is its title.
 
@@ -561,6 +561,14 @@ column is its title.
 |  | `symbol-exporter.list_symbols` | `raw_bytes` | List the symbols of an ELF symbol file |
 |  | `symbol-exporter.parse_map` | `raw_bytes` | Parse a linker map file |
 |  | `symbol-exporter.verify_script` | `none` | Verify a GDB or LLDB symbol-loading script |
+| pdb-export (PDB Export) | `pdb-export.parse_pdb` | `raw_bytes` | Parse a PDB file's identity, sections and symbol counts |
+|  | `pdb-export.list_functions` | `raw_bytes` | List the functions of a PDB file with their prototypes |
+|  | `pdb-export.list_variables` | `raw_bytes` | List the global variables of a PDB file |
+|  | `pdb-export.list_publics` | `raw_bytes` | List the public symbols of a PDB file |
+|  | `pdb-export.list_types` | `raw_bytes` | List the structures, unions and enumerations of a PDB file |
+|  | `pdb-export.list_typedefs` | `raw_bytes` | List the typedef names of a PDB file |
+|  | `pdb-export.decode_type` | `raw_bytes` | Decode a PDB type's members, bit-fields or enumerators |
+|  | `pdb-export.identify_image` | `raw_bytes` | Identify the PDB a PE image expects |
 | map-import (Symbol Map Import) | `map-import.detect` | `raw_bytes` | Identify a linker map or symbol list dialect |
 |  | `map-import.plan` | `bn_analysis` | Plan a symbol map import onto a view layout |
 | func-patterns (Function Start Patterns) | `func-patterns.scan` | `raw_bytes` | Scan code bytes for Ghidra function-start patterns |
@@ -747,7 +755,7 @@ Every tool returns the same JSON envelope, both as `structuredContent` and as JS
 
 | tool | requirement | purpose |
 |------|-------------|---------|
-| `orchestrator.status` | `none` | server version, configuration, and for each of the 83 plugins whether its core is available, where it was found and which tools use it; the tool calls the server gave up on (time limit or cancellation) that still occupy a worker |
+| `orchestrator.status` | `none` | server version, configuration, and for each of the 84 plugins whether its core is available, where it was found and which tools use it; the tool calls the server gave up on (time limit or cancellation) that still occupy a worker |
 | `orchestrator.catalog` | `none` | every tool with its requirement, `bn_sources` and arguments |
 | `orchestrator.file_info` | `raw_bytes` | format (PE, MZ, ELF, Mach-O, fat Mach-O, raw, empty) with header facts, size and MD5/SHA-1/SHA-256, without returning content |
 
@@ -781,7 +789,7 @@ being ignored.
 | `BN_ORCH_ALLOW_ANY_PATH` | `1` to allow any absolute path instead (mutually exclusive with the above) | `0` |
 | `BN_ORCH_REFUSE_HARD_LINKS` | `1` to refuse files that have more than one hard link (see [Security](#security)) | `0` |
 | `BN_ORCH_MAX_FILE_BYTES` | largest file a tool may read; also the most decompressed or unpacked data one call may hold (`container-pack.list_entries`, `upx-unpacker.unpack` lower larger requests) | 268435456 (256 MiB) |
-| `BN_ORCH_MAX_DOCUMENT_BYTES` | largest text or JSON document a tool parses whole into memory (coverage files, JSON timelines, patch files, FLIRT signatures): parsed, such documents take up to ~50 times their size | 16777216 (16 MiB) |
+| `BN_ORCH_MAX_DOCUMENT_BYTES` | largest document a tool parses whole into memory (coverage files, JSON timelines, patch files, FLIRT signatures, PDB files): parsed, such documents take up to ~50 times their size | 16777216 (16 MiB) |
 | `BN_ORCH_TOOL_TIMEOUT_S` | time limit of one tool call | 120 |
 | `BN_ORCH_MAX_CONCURRENCY` | tool calls running at once (each may hold the file it reads in memory) | 4 |
 | `BN_ORCH_MAX_RESPONSE_BYTES` | largest result returned | 2097152 (2 MiB) |

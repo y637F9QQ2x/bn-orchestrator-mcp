@@ -28,7 +28,7 @@ Contents
 15. [Tests, coverage and CI](#15-tests-coverage-and-ci)
 16. [Worked example A: a raw_bytes tool (pe-triage)](#16-worked-example-a-a-raw_bytes-tool-pe-triage)
 17. [Worked example B: a bn_analysis tool (call-paths)](#17-worked-example-b-a-bn_analysis-tool-call-paths)
-18. [The 83 plugins](#18-the-83-plugins)
+18. [The 84 plugins](#18-the-84-plugins)
 
 ---
 
@@ -88,7 +88,7 @@ For a plugin with id `<plugin-id>` and package `<pkg>` (see `bn_orchestrator.plu
 The registry discovers adapter modules automatically, and the server lists their tools. For a plugin
 already in `KNOWN_PLUGINS`, also add its README catalog rows and update the section-18 table and the
 README counts (`tests/test_readme.py` checks them). A plugin new to the suite also needs a `KNOWN_PLUGINS`
-entry, an `<plugin-id>@<tag>` entry in the README clone loop, and every plugin count (83) and tool count
+entry, an `<plugin-id>@<tag>` entry in the README clone loop, and every plugin count (84) and tool count
 updated. Modules named `base` or starting with `_` are not adapters (use `_<name>.py` for private helpers
 shared by adapters, if ever needed). The one exception is `_orchestrator.py`: it holds the orchestration
 meta-tools (`orchestrator.list_capabilities`, `orchestrator.analyze`, `orchestrator.run_pipeline`), which
@@ -108,7 +108,7 @@ nothing but `path`; renaming one of those tools or making another argument requi
   tool-name limit of common LLM APIs. *(enforced)* Aim for at most 40: clients prefix MCP tool names
   (for example `mcp__<server>__<tool>`), and every character of yours is one they cannot use.
 - `<verb>` is an imperative verb, optionally followed by its object. Use the vocabulary below, so that
-  tools of the same kind have the same verb across all 83 plugins; coin a new verb only when none fits.
+  tools of the same kind have the same verb across all 84 plugins; coin a new verb only when none fits.
   Names are API: renaming one is a breaking change.
 
 | verb | use it for |
@@ -1229,7 +1229,7 @@ cancellation the call did not ask for, a defect path). With `k: 1` on `GRAPH` th
 }
 ```
 
-## 18. The 83 plugins
+## 18. The 84 plugins
 
 Every plugin of the suite has an adapter. The table counts each plugin's tools by requirement; the
 [tool catalog in the README](../README.md#tool-catalog) lists every tool with its requirement and purpose,
@@ -1292,6 +1292,7 @@ against, with a note on what the adapter covers and what it leaves out.
 | ob-handle-accessmode-confusion | ob_handle_accessmode_confusion | 0 | 1 | 0 | 1 |
 | ordinal-resolver | ordinal_resolver | 4 | 1 | 0 | 5 |
 | patch-ledger | patch_ledger | 4 | 0 | 1 | 5 |
+| pdb-export | pdb_export | 8 | 0 | 0 | 8 |
 | pe-rebuilder | pe_rebuilder | 4 | 2 | 0 | 6 |
 | pe-triage | pe_triage | 5 | 0 | 0 | 5 |
 | plugin-devkit | plugin_devkit | 1 | 0 | 6 | 7 |
@@ -1322,4 +1323,4 @@ against, with a note on what the adapter covers and what it leaves out.
 | wire-identity-trust | wire_identity_trust | 0 | 2 | 2 | 4 |
 | work-list | work_list | 0 | 0 | 4 | 4 |
 | xref-inspector | xref_inspector | 0 | 3 | 0 | 3 |
-| **all 83** | | **117** | **78** | **82** | **277** |
+| **all 84** | | **125** | **78** | **82** | **285** |

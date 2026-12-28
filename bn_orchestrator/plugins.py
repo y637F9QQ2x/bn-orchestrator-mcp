@@ -204,6 +204,7 @@ KNOWN_PLUGINS: Mapping[str, str] = MappingProxyType(
         "ob-handle-accessmode-confusion": "ob_handle_accessmode_confusion",
         "ordinal-resolver": "ordinal_resolver",
         "patch-ledger": "patch_ledger",
+        "pdb-export": "pdb_export",
         "pe-rebuilder": "pe_rebuilder",
         "pe-triage": "pe_triage",
         "plugin-devkit": "plugin_devkit",

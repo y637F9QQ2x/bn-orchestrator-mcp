@@ -1,0 +1,52 @@
+{
+  "manifest_version": 1,
+  "plugin_id": "pdb-export",
+  "package": "pdb_export",
+  "source": {
+    "repo": "y637F9QQ2x/pdb-export",
+    "ref": "1.0.0"
+  },
+  "tools": [
+    {
+      "name": "pdb-export.parse_pdb",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "pdb-export.list_functions",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "pdb-export.list_variables",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "pdb-export.list_publics",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "pdb-export.list_types",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "pdb-export.list_typedefs",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "pdb-export.decode_type",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    },
+    {
+      "name": "pdb-export.identify_image",
+      "requirement": "raw_bytes",
+      "bn_sources": []
+    }
+  ],
+  "note": "PDB Export. The plugin writes the names, prototypes and types that Binary Ninja recovered into a PDB matched to the analysed PE image. Two parts of its pure core read file bytes, so every tool is raw_bytes and takes path: the bounds-checked PDB reader (core.reader.read_pdb, which reads MSF 7.0 PDBs: the plugin's own output and Microsoft's and LLVM's PDBs) and the PE identity (core.identity.read_pe_image). parse_pdb: the GUID, ages, machine, named streams, feature codes and copied section headers of a PDB, with counts of its functions, variables, public symbols, type definitions, typedef names and procedure references. list_functions, list_variables and list_publics: the function records (prototype text and parameter records), the global and static variable records and the public symbols, sorted by RVA (paged, with a name filter). list_types and list_typedefs: the definitions of structures, classes, interfaces, unions and enumerations, and the typedef names (paged, with a name filter). decode_type: one type by name or type index, with its definition's members, bit-fields and enumerators (paged). identify_image: a PE image's machine, PE32 or PE32+, image base, time stamp, section headers and CodeView (RSDS) record (GUID, age, PDB path and symbol-server key), the identity a debugger matches a PDB against. The reader gives each file one work budget; results it cuts short are marked truncated. PDB files larger than BN_ORCH_MAX_DOCUMENT_BYTES are refused (the reader holds every record in memory), and the reader's strict hash-table checks refuse some PDBs that debuggers accept (analysis_failed). Writing or exporting a PDB (the Export PDB command, PdbModel and write_pdb) needs the functions, data variables and type graph collected from a live Binary Ninja view, so it is live-Binary-Ninja only and not exposed; the plugin changes nothing in the view."
+}
