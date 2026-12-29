@@ -88,7 +88,7 @@ For a plugin with id `<plugin-id>` and package `<pkg>` (see `bn_orchestrator.plu
 The registry discovers adapter modules automatically, and the server lists their tools. For a plugin
 already in `KNOWN_PLUGINS`, also add its README catalog rows and update the section-18 table and the
 README counts (`tests/test_readme.py` checks them). A plugin new to the suite also needs a `KNOWN_PLUGINS`
-entry, an `<plugin-id>@<tag>` entry in the README clone loop, and every plugin count (84) and tool count
+entry, an `<plugin-id>@<tag>` entry in the README clone loop, and every plugin count (81) and tool count
 updated. Modules named `base` or starting with `_` are not adapters (use `_<name>.py` for private helpers
 shared by adapters, if ever needed). The one exception is `_orchestrator.py`: it holds the orchestration
 meta-tools (`orchestrator.list_capabilities`, `orchestrator.analyze`, `orchestrator.run_pipeline`), which

@@ -662,8 +662,8 @@ column is its title.
 Tools in this group look for Windows local-privilege-escalation paths and logic flaws. The `raw_bytes`
 tools inventory the RPC/COM attack surface of a PE file and audit its NDR wire contracts. The
 `bn_analysis` tools run trust-boundary analyses over Binary Ninja facts the caller supplies: coercion
-gadgets, wire-identity trust, MTA races, IOCTL access-mode mismatches, mini-filter forced-access
-omissions and user-buffer double fetches.
+gadgets, wire-identity trust, MTA races, IOCTL access-mode mismatches and mini-filter forced-access
+omissions.
 
 | plugin | tool | requirement | purpose |
 |--------|------|-------------|---------|
@@ -689,9 +689,9 @@ omissions and user-buffer double fetches.
 Each plugin in this group composes Binary Ninja facts the caller supplies (`bn_analysis`) into a
 per-site or per-handler verdict for one Windows logic-flaw class and parses no bytes. The plugins cover
 RPC security-callback triviality, RPC transport reachability, RPC/DCOM server-identity pin gaps,
-RPC-endpoint and named-object squattability, custom ALPC dispatcher impersonation gaps, ALPC
-attribute-mask trust, registry REG_LINK confused-deputy sites, IOCTL access-effect divergence and
-state-gate sequencing, Ob-handle AccessMode confusion, reparse redirection guard posture,
+RPC-endpoint and named-object squattability, custom ALPC dispatcher impersonation gaps, registry
+REG_LINK confused-deputy sites, IOCTL access-effect divergence, Ob-handle AccessMode confusion, reparse
+redirection guard posture,
 security-verdict discipline and trust-boundary provenance. A few also expose their classification
 tables as `none` tools.
 
