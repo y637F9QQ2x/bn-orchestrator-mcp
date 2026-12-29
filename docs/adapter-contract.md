@@ -28,7 +28,7 @@ Contents
 15. [Tests, coverage and CI](#15-tests-coverage-and-ci)
 16. [Worked example A: a raw_bytes tool (pe-triage)](#16-worked-example-a-a-raw_bytes-tool-pe-triage)
 17. [Worked example B: a bn_analysis tool (call-paths)](#17-worked-example-b-a-bn_analysis-tool-call-paths)
-18. [The 84 plugins](#18-the-84-plugins)
+18. [The 81 plugins](#18-the-81-plugins)
 
 ---
 
@@ -108,7 +108,7 @@ nothing but `path`; renaming one of those tools or making another argument requi
   tool-name limit of common LLM APIs. *(enforced)* Aim for at most 40: clients prefix MCP tool names
   (for example `mcp__<server>__<tool>`), and every character of yours is one they cannot use.
 - `<verb>` is an imperative verb, optionally followed by its object. Use the vocabulary below, so that
-  tools of the same kind have the same verb across all 84 plugins; coin a new verb only when none fits.
+  tools of the same kind have the same verb across all 81 plugins; coin a new verb only when none fits.
   Names are API: renaming one is a breaking change.
 
 | verb | use it for |
@@ -1229,7 +1229,7 @@ cancellation the call did not ask for, a defect path). With `k: 1` on `GRAPH` th
 }
 ```
 
-## 18. The 84 plugins
+## 18. The 81 plugins
 
 Every plugin of the suite has an adapter. The table counts each plugin's tools by requirement; the
 [tool catalog in the README](../README.md#tool-catalog) lists every tool with its requirement and purpose,
@@ -1239,7 +1239,6 @@ against, with a note on what the adapter covers and what it leaves out.
 
 | plugin id | package | `raw_bytes` | `bn_analysis` | `none` | tools |
 |-----------|---------|------------:|--------------:|-------:|------:|
-| alpc-attribute-mask-trust | alpc_attribute_mask_trust | 0 | 1 | 2 | 3 |
 | alpc-custom-dispatcher-impgap | alpc_custom_dispatcher_impgap | 0 | 1 | 0 | 1 |
 | anti-analysis-seeker | anti_analysis | 1 | 1 | 1 | 3 |
 | api-typer | api_typer | 0 | 1 | 5 | 6 |
@@ -1258,7 +1257,6 @@ against, with a note on what the adapter covers and what it leaves out.
 | crypto-finder | crypto_finder | 1 | 1 | 1 | 3 |
 | dataflow-labels | dataflow_labels | 0 | 1 | 1 | 2 |
 | deep-search | deep_search | 1 | 2 | 1 | 4 |
-| double-fetch-userbuffer | double_fetch_userbuffer | 0 | 1 | 2 | 3 |
 | driver-triage | driver_triage | 2 | 2 | 1 | 5 |
 | endpoint-object-squattability | endpoint_object_squattability | 0 | 1 | 0 | 1 |
 | entry-finder | entry_finder | 3 | 1 | 0 | 4 |
@@ -1274,7 +1272,6 @@ against, with a note on what the adapter covers and what it leaves out.
 | ioc-harvester | ioc_harvester | 1 | 1 | 2 | 4 |
 | ioctl-access-effect-divergence | ioctl_access_effect_divergence | 0 | 1 | 0 | 1 |
 | ioctl-amm-pairing | ioctl_amm_pairing | 0 | 1 | 0 | 1 |
-| ioctl-state-sequence | ioctl_state_sequence | 0 | 1 | 0 | 1 |
 | jni-natives | jni_natives | 1 | 0 | 2 | 3 |
 | jumptable-solver | jumptable_solver | 0 | 1 | 2 | 3 |
 | kernel-image-loader | kernel_image_loader | 3 | 0 | 0 | 3 |
@@ -1323,4 +1320,4 @@ against, with a note on what the adapter covers and what it leaves out.
 | wire-identity-trust | wire_identity_trust | 0 | 2 | 2 | 4 |
 | work-list | work_list | 0 | 0 | 4 | 4 |
 | xref-inspector | xref_inspector | 0 | 3 | 0 | 3 |
-| **all 84** | | **125** | **78** | **82** | **285** |
+| **all 81** | | **125** | **75** | **78** | **278** |

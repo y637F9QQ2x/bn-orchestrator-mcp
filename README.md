@@ -10,9 +10,9 @@ It speaks JSON-RPC 2.0 over stdio and is built on the official MCP Python SDK.
 The server does not include Binary Ninja and does not disassemble, lift or decompile code. A tool that
 needs Binary Ninja analysis takes it from the caller in its `analysis` argument.
 
-It offers **291 tools**: 6 `orchestrator.*` tools of its own and 285 tools over the cores of the 84
-plugins. By requirement, 127 tools read a file (`raw_bytes`), 78 take data from Binary Ninja
-(`bn_analysis`) and 86 need only their arguments (`none`); the [tool catalog](#tool-catalog) lists them
+It offers **284 tools**: 6 `orchestrator.*` tools of its own and 278 tools over the cores of the 81
+plugins. By requirement, 127 tools read a file (`raw_bytes`), 75 take data from Binary Ninja
+(`bn_analysis`) and 82 need only their arguments (`none`); the [tool catalog](#tool-catalog) lists them
 all, grouped by area.
 
 Each plugin core becomes a group of tools named `<plugin-id>.<verb>` (`pe-triage.scan`,
@@ -35,7 +35,7 @@ you allow and keeps every resource within fixed limits ([security](#security)).
          '-- runs the 84 plugin cores from the checkouts under BN_EXTENSIONS_PATH
 ```
 
-> **Status:** 1.4.0. The server has adapters for all 84 plugins of the suite; [Development](#development)
+> **Status:** 1.4.1. The server has adapters for all 81 plugins of the suite; [Development](#development)
 > describes the tests and the CI matrix. New tools follow
 > [docs/adapter-contract.md](docs/adapter-contract.md).
 
@@ -58,15 +58,15 @@ directory named after its plugin id:
 
 ```sh
 mkdir -p ~/bn-extensions && cd ~/bn-extensions
-for spec in alpc-attribute-mask-trust@1.0.1 alpc-custom-dispatcher-impgap@1.0.1 \
+for spec in alpc-custom-dispatcher-impgap@1.0.1 \
     anti-analysis-seeker@1.0.5 api-typer@1.0.4 autosave@1.0.4 boilerplate-hider@1.0.4 \
     byte-atlas@1.0.4 call-paths@1.0.3 coercion-gadget-finder@1.0.1 com-guid-resolver@1.0.5 \
     com-mta-race@1.0.1 container-pack@1.0.4 coverage-explorer@1.0.6 dataflow-labels@1.0.4 \
-    deep-search@1.0.3 double-fetch-userbuffer@1.0.1 driver-triage@1.0.3 \
+    deep-search@1.0.3 driver-triage@1.0.3 \
     endpoint-object-squattability@1.0.1 entry-finder@1.0.4 \
     exception-flow@1.1.4 flirt-loader@1.0.4 go-recover@1.2.3 hashforge@1.0.5 heap-lens@1.0.4 \
     il-rewrite-rules@1.0.4 impersonation-discipline@1.0.1 ioc-harvester@1.0.4 \
-    ioctl-access-effect-divergence@1.0.1 ioctl-amm-pairing@1.0.1 ioctl-state-sequence@1.0.1 \
+    ioctl-access-effect-divergence@1.0.1 ioctl-amm-pairing@1.0.1 \
     legacy-demangler@1.0.4 \
     lib-fingerprint@1.2.4 log-timeline@1.0.4 magic-strings@1.0.5 minifilter-forced-access@1.0.1 \
     ndr-count-invariant@1.0.1 ndr-union-discriminant@1.0.1 nt-types@1.1.4 \
@@ -242,7 +242,7 @@ or, running the module with a particular Python (useful when the console script 
 
 ### Together with a Binary Ninja MCP server
 
-The 78 `bn_analysis` tools need data that only Binary Ninja has: functions, call graphs, cross-references,
+The 75 `bn_analysis` tools need data that only Binary Ninja has: functions, call graphs, cross-references,
 IL, decompiler output, strings. Run a Binary Ninja MCP server next to this one and let the model fetch the
 data there and hand it over in the `analysis` argument. Every `bn_analysis` tool names Binary Ninja MCP
 tools that provide its data (its `bn_sources`, shown in its description and by `orchestrator.catalog`),
@@ -344,10 +344,10 @@ of a plugin whose core is not found (or does not import) answer `plugin_unavaila
 
 ## Tool catalog
 
-291 tools: 6 `orchestrator.*` tools ([built-in tools](#built-in-tools) and
-[meta-tools](#orchestration-meta-tools)) and 285 plugin tools, of which 125 read a file (`raw_bytes`), 78
-take Binary Ninja data (`bn_analysis`) and 82 need only their arguments (`none`). Counting the
-orchestrator's own: 127 `raw_bytes`, 78 `bn_analysis`, 86 `none`. Each tool's description and argument
+284 tools: 6 `orchestrator.*` tools ([built-in tools](#built-in-tools) and
+[meta-tools](#orchestration-meta-tools)) and 278 plugin tools, of which 125 read a file (`raw_bytes`), 75
+take Binary Ninja data (`bn_analysis`) and 78 need only their arguments (`none`). Counting the
+orchestrator's own: 127 `raw_bytes`, 75 `bn_analysis`, 82 `none`. Each tool's description and argument
 schema (`tools/list`, `orchestrator.list_capabilities`) say exactly what it takes and returns; the purpose
 column is its title.
 
@@ -683,9 +683,6 @@ omissions and user-buffer double fetches.
 | ioctl-amm-pairing (Access-Mode-Mismatch Pairing) | `ioctl-amm-pairing.find_pairings` | `bn_analysis` | Find access-mode-mismatch IOCTL open/handler pairings |
 | minifilter-forced-access (Mini-Filter Forced-Access-Check Omission) | `minifilter-forced-access.list_sites` | `bn_analysis` | List mini-filter re-opens with their access-check state |
 |  | `minifilter-forced-access.scan` | `bn_analysis` | Find forced-access-check omissions in mini-filter re-opens |
-| double-fetch-userbuffer (User-Buffer Double-Fetch Finder) | `double-fetch-userbuffer.classify_carriers` | `none` | Classify user-buffer carrier tags |
-|  | `double-fetch-userbuffer.list_carriers` | `none` | List the user-buffer carrier taxonomy |
-|  | `double-fetch-userbuffer.scan` | `bn_analysis` | Find validate-then-reopen user-buffer double fetches |
 
 ### Windows logic-flaw verdicts (RPC, ALPC, registry, IOCTL, object manager)
 
@@ -700,13 +697,9 @@ tables as `none` tools.
 
 | plugin | tool | requirement | purpose |
 |--------|------|-------------|---------|
-| alpc-attribute-mask-trust (ALPC Attribute Mask Trust Audit) | `alpc-attribute-mask-trust.audit` | `bn_analysis` | Audit ALPC attribute-mask trust in a message-attribute handler |
-|  | `alpc-attribute-mask-trust.classify_flags` | `none` | Classify ALPC message-attribute flag names by trust category |
-|  | `alpc-attribute-mask-trust.list_flags` | `none` | List the recognized ALPC message-attribute flags |
 | alpc-custom-dispatcher-impgap (Custom ALPC Dispatcher Impersonation Gap) | `alpc-custom-dispatcher-impgap.scan` | `bn_analysis` | Audit custom ALPC dispatchers for an impersonation gap |
 | endpoint-object-squattability (Endpoint And Named-Object Squattability Map) | `endpoint-object-squattability.scan` | `bn_analysis` | Map RPC-endpoint and named-object first-writer squattability |
 | ioctl-access-effect-divergence (IOCTL Access-Effect Divergence) | `ioctl-access-effect-divergence.scan` | `bn_analysis` | Scan IOCTL handlers for declared-access vs wielded-effect divergence |
-| ioctl-state-sequence (IOCTL State Sequencing) | `ioctl-state-sequence.scan` | `bn_analysis` | Scan a driver's IOCTL handlers for state-gate bypasses |
 | ob-handle-accessmode-confusion (Ob-Handle AccessMode Confusion) | `ob-handle-accessmode-confusion.scan` | `bn_analysis` | Find Ob-handle AccessMode KernelMode confusions |
 | registry-reglink-deputy (Registry REG_LINK Confused-Deputy Sites) | `registry-reglink-deputy.scan` | `bn_analysis` | Scan registry key opens for REG_LINK confused-deputy sites |
 | reparse-redirection-guard-posture (Reparse Redirection Guard Posture) | `reparse-redirection-guard-posture.scan` | `bn_analysis` | Assess a binary's reparse-follow and Redirection Guard posture |
@@ -755,7 +748,7 @@ Every tool returns the same JSON envelope, both as `structuredContent` and as JS
 
 | tool | requirement | purpose |
 |------|-------------|---------|
-| `orchestrator.status` | `none` | server version, configuration, and for each of the 84 plugins whether its core is available, where it was found and which tools use it; the tool calls the server gave up on (time limit or cancellation) that still occupy a worker |
+| `orchestrator.status` | `none` | server version, configuration, and for each of the 81 plugins whether its core is available, where it was found and which tools use it; the tool calls the server gave up on (time limit or cancellation) that still occupy a worker |
 | `orchestrator.catalog` | `none` | every tool with its requirement, `bn_sources` and arguments |
 | `orchestrator.file_info` | `raw_bytes` | format (PE, MZ, ELF, Mach-O, fat Mach-O, raw, empty) with header facts, size and MD5/SHA-1/SHA-256, without returning content |
 

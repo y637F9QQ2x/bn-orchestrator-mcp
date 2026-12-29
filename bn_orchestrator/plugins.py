@@ -151,7 +151,6 @@ def lock_wait_limit(seconds: Optional[float], stop: Optional[Callable[[], bool]]
 #: it is never derived.
 KNOWN_PLUGINS: Mapping[str, str] = MappingProxyType(
     {
-        "alpc-attribute-mask-trust": "alpc_attribute_mask_trust",
         "alpc-custom-dispatcher-impgap": "alpc_custom_dispatcher_impgap",
         "anti-analysis-seeker": "anti_analysis",
         "api-typer": "api_typer",
@@ -170,7 +169,6 @@ KNOWN_PLUGINS: Mapping[str, str] = MappingProxyType(
         "crypto-finder": "crypto_finder",
         "dataflow-labels": "dataflow_labels",
         "deep-search": "deep_search",
-        "double-fetch-userbuffer": "double_fetch_userbuffer",
         "driver-triage": "driver_triage",
         "endpoint-object-squattability": "endpoint_object_squattability",
         "entry-finder": "entry_finder",
@@ -186,7 +184,6 @@ KNOWN_PLUGINS: Mapping[str, str] = MappingProxyType(
         "ioc-harvester": "ioc_harvester",
         "ioctl-access-effect-divergence": "ioctl_access_effect_divergence",
         "ioctl-amm-pairing": "ioctl_amm_pairing",
-        "ioctl-state-sequence": "ioctl_state_sequence",
         "jni-natives": "jni_natives",
         "jumptable-solver": "jumptable_solver",
         "kernel-image-loader": "kernel_image_loader",
